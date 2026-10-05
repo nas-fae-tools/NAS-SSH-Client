@@ -1,0 +1,2253 @@
+/* 主逻辑：连接管理、会话渲染、状态联动 */
+(() => {
+  const sessions = {}; // sid -> {sid,name,host,port,username,status,last_error}
+  const order = [];    // sid 顺序数组，驱动左侧列表与顶部标签页的排列，支持拖拽重排
+  const LS_SESSION_ORDER = "ugreen-nas-ssh-session-order";
+  const LS_KEY = "ugreen-nas-ssh-saved-conns";
+  let savedConns = []; // 改为从后端持久化文件加载
+
+  // ---------- 界面百分比设置 ----------
+  const FONT_BASE = 12;
+  const DEFAULTS_PCT = { sidebar: 22, sftp: 32, font: 108 };
+  const UI_RANGES = { sidebar: [10, 45], sftp: [15, 60], font: [50, 300] };
+  let uiPctTemp = { ...DEFAULTS_PCT };
+  // v1.81：UI 百分比的内存真值——data-settings 只在页面加载时注入一次，
+  // 拖拽分栏后若只写后端文件，窗口 resize 时 readUiSettings() 会重新解析到
+  // 过期注入值，把分栏位置打回旧值（拉伸位置被还原的根因）。
+  let uiPctCache = null;
+
+  // 从后端注入的 <html data-settings> 读取持久化 UI 状态（避免 WebView2 localStorage 不可靠）
+  function readAppSettings() {
+    try {
+      const raw = document.documentElement.dataset.settings;
+      if (raw) {
+        // 后端已对 & " 做 HTML 转义，这里先反转义再 JSON.parse，避免属性损坏
+        const decoded = raw.replace(/&quot;/g, '"').replace(/&amp;/g, "&");
+        const obj = JSON.parse(decoded);
+        return obj && typeof obj === "object" ? obj : {};
+      }
+    } catch (e) {
+      console.warn("[readAppSettings] 解析失败，使用默认设置：", e);
+    }
+    return {};
+  }
+
+  // 增量持久化 UI 状态到后端 settings.json（前端每次调整布局都调用）
+  function saveUiState(patch) {
+    try {
+      if (window.pywebview?.api?.save_ui_state) {
+        window.pywebview.api.save_ui_state(patch);
+      }
+    } catch (e) {}
+  }
+
+  function readUiSettings() {
+    // v1.81：内存缓存优先（拖拽/设置变更后即为真值），仅首次从注入的 data-settings 读
+    if (uiPctCache) return { ...uiPctCache };
+    const s = readAppSettings();
+    const up = s.ui_pct;
+    if (up && typeof up.sidebar === "number" && typeof up.sftp === "number" && typeof up.font === "number") {
+      uiPctCache = { sidebar: up.sidebar, sftp: up.sftp, font: up.font };
+      return { ...uiPctCache };
+    }
+    uiPctCache = { ...DEFAULTS_PCT };
+    return { ...uiPctCache };
+  }
+
+  function pctToPixels(opts) {
+    const winW = window.innerWidth || 1180;
+    const sidebarPx = Math.max(180, Math.min(Math.round(winW * 0.45), Math.round(winW * opts.sidebar / 100)));
+    const sftpPx = Math.max(220, Math.min(Math.round(winW * 0.6), Math.round(winW * opts.sftp / 100)));
+    const fontPx = Math.max(8, Math.min(32, Math.round(FONT_BASE * opts.font / 100)));
+    return { sidebar: sidebarPx, sftp: sftpPx, font: fontPx };
+  }
+
+  function writeUiPctFromPixels(sidebarPx, sftpPx) {
+    try {
+      const winW = window.innerWidth || 1180;
+      const cur = readUiSettings();
+      const next = {
+        sidebar: Math.max(UI_RANGES.sidebar[0], Math.min(UI_RANGES.sidebar[1], Math.round(sidebarPx / winW * 100))),
+        sftp: Math.max(UI_RANGES.sftp[0], Math.min(UI_RANGES.sftp[1], Math.round(sftpPx / winW * 100))),
+        font: cur.font,
+      };
+      uiPctCache = next;        // v1.81：同步内存真值
+      uiPctTemp = { ...next };  // v1.81：设置面板显示同步
+      saveUiState({ ui_pct: next });
+    } catch (e) {}
+  }
+
+  function applyUiSettings(opts) {
+    opts = opts || readUiSettings();
+    const px = pctToPixels(opts);
+    const sidebar = document.querySelector(".sidebar");
+    const sftpPane = document.getElementById("sftp-pane");
+    if (sidebar) sidebar.style.width = px.sidebar + "px";
+    if (sftpPane) sftpPane.style.width = px.sftp + "px";
+    try { TermMgr.setFontSize(px.font); } catch (e) {}
+  }
+
+  // 把后端 SSH 错误信息转成更友好的中文提示
+  function friendlyConnError(msg) {
+    if (!msg) return msg;
+    const m = String(msg);
+    // 账号被关闭交互式 shell：认证能过但 exec/shell 被拒绝
+    if (/currently not available|当前账号为普通用户/i.test(m)) {
+      return "当前账号为普通用户，请改为管理员";
+    }
+    if (/Permission denied|密码错误|账号或密码错误|password/i.test(m)) {
+      return "账号或密码错误";
+    }
+    return m;
+  }
+
+  // 密码显示/隐藏开关（仅新建连接弹窗可用；编辑已保存连接时隐藏，避免泄露）
+  function resetPwdToggle() {
+    const input = document.getElementById("f-pass");
+    const btn = document.getElementById("f-pass-toggle");
+    if (!input || !btn) return;
+    input.type = "password";
+    btn.title = "显示密码";
+    btn.textContent = "👁";
+  }
+  function setPwdToggleVisible(show) {
+    const btn = document.getElementById("f-pass-toggle");
+    if (btn) btn.style.display = show ? "flex" : "none";
+  }
+  document.getElementById("f-pass-toggle").addEventListener("click", () => {
+    const input = document.getElementById("f-pass");
+    const btn = document.getElementById("f-pass-toggle");
+    if (input.type === "password") {
+      input.type = "text";
+      btn.title = "隐藏密码";
+      btn.textContent = "🙈";
+    } else {
+      input.type = "password";
+      btn.title = "显示密码";
+      btn.textContent = "👁";
+    }
+  });
+
+  // ---------- 工具 ----------
+  function parseConn(text) {
+    text = (text || "").trim();
+    if (!text) throw new Error("连接串为空");
+    let start = text.indexOf("{");
+    let end = text.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      const obj = JSON.parse(text.slice(start, end + 1));
+      const host = obj.ip || obj.host || obj.hostname;
+      const port = obj.port || obj.ports;
+      if (!host) throw new Error("JSON 缺少 ip / host");
+      if (port == null) throw new Error("JSON 缺少 port");
+      return withCreds({ host: String(host).trim(), port: parseInt(port, 10) }, text);
+    }
+    const m = text.match(/^\s*([^:\s]+)\s*:?\s*(\d{1,5})\s*$/);
+    if (m) return withCreds({ host: m[1].trim(), port: parseInt(m[2], 10) }, text);
+    throw new Error("无法识别，请用 {\"ip\":\"...\",\"port\":...} 或 host:port");
+  }
+
+  // v1.93：联动「复制 SSH 信息」——识别尾随的 用户名：/密码： 两行（全角/半角冒号
+  // 均可），一并返回；没有这两行时行为与旧版完全一致（仅 host/port）
+  function withCreds(res, text) {
+    const um = text.match(/^\s*用户名[:：]\s*(.+)$/m);
+    const pm = text.match(/^\s*密码[:：]\s*(.+)$/m);
+    if (um) res.username = um[1].trim();
+    if (pm) res.password = pm[1].trim();
+    return res;
+  }
+
+  function dotClass(status) {
+    return status === "connected" ? "dot-green"
+      : status === "error" ? "dot-red"
+      : status === "connecting" ? "dot-amber"
+      : "dot-gray";
+  }
+
+  // 终端状态实时同步到左侧会话列表 / 标签页
+  window.addEventListener("termstatus", (ev) => {
+    const { sid, status } = ev.detail || {};
+    if (!sid || !sessions[sid]) return;
+    sessions[sid].status = status;
+    // 当前正在查看的会话断开时，通知设备信息面板停止刷新并保留最后内容
+    if (sid === current) {
+      try { DeviceInfo.setSessionStatus(status); } catch (e) {}
+    }
+    render();
+  });
+
+  // 后端在连接成功 / sudo 提权完成后主动推送的设备信息，立即渲染到面板
+  window.addEventListener("devicedata", (ev) => {
+    const { sid, data } = ev.detail || {};
+    if (!sid) return;
+    try { DeviceInfo.renderData(sid, data); } catch (e) {}
+  });
+  function statusText(s) {
+    return { connected: "已连接", error: "连接失败", connecting: "连接中…", init: "初始化", closed: "已停止", stopped: "已停止" }[s] || s;
+  }
+
+  // ---------- 弹窗 ----------
+  const modal = document.getElementById("conn-modal");
+  let editingSavedKey = null; // 非空表示正在编辑某条已保存连接
+  const saveWrap = document.getElementById("f-save-wrap");
+  function clearConnForm() {
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    set("f-name", "");
+    set("f-conn", "");
+    set("f-host", "");
+    set("f-port", "22");
+    set("f-user", "");
+    set("f-pass", "");
+    set("f-key", "");
+    set("f-keypass", "");
+    resetPwdToggle();
+    const parseR = document.getElementById("f-parse-result");
+    if (parseR) { parseR.textContent = ""; parseR.className = "parse-result"; }
+    const sud = document.getElementById("f-auto-sudo");
+    if (sud) sud.checked = true;
+    const lt = document.getElementById("f-light");
+    if (lt) lt.checked = false;
+    const sv = document.getElementById("f-save");
+    if (sv) sv.checked = false;
+  }
+  function openModal() {
+    modal.classList.add("show");
+    editingSavedKey = null;
+    clearConnForm();
+    setPwdToggleVisible(true);   // 新建连接允许显示密码做对比
+    if (saveWrap) saveWrap.style.display = "";
+    document.getElementById("f-name").focus();
+  }
+  function closeModal() { modal.classList.remove("show"); editingSavedKey = null; if (saveWrap) saveWrap.style.display = ""; }
+
+  document.getElementById("btn-new").addEventListener("click", openModal);
+  document.getElementById("conn-close").addEventListener("click", closeModal);
+  document.getElementById("conn-cancel").addEventListener("click", closeModal);
+
+  // 连接弹窗内按 Enter 直接触发连接
+  modal.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+      const btn = document.getElementById("conn-submit");
+      if (btn && !btn.disabled) btn.click();
+    }
+  });
+
+  // 右侧分栏切换：文件传输 / 设备信息 / 工具
+  (function initPaneTabs() {
+    const tabs = document.querySelectorAll(".pane-tab");
+    tabs.forEach((t) => {
+      t.addEventListener("click", () => {
+        const target = t.dataset.tab;
+        tabs.forEach((x) => x.classList.toggle("active", x === t));
+        document.getElementById("body-sftp").hidden = target !== "sftp";
+        document.getElementById("body-device").hidden = target !== "device";
+        document.getElementById("body-tool").hidden = target !== "tool";
+        if (target === "device") {
+          try { DeviceInfo.onVisible(); } catch (e) {}
+        } else if (target === "tool") {
+          try { DeviceInfo.stopAutoRefresh(); } catch (e) {}
+          try { TermMgr.refitAll(); } catch (e) {}
+        } else {
+          try { DeviceInfo.stopAutoRefresh(); } catch (e) {}
+          try { TermMgr.refitAll(); } catch (e) {}
+        }
+      });
+    });
+
+    const detectBtn = document.getElementById("tool-detect");
+    if (detectBtn) detectBtn.addEventListener("click", () => { try { Tool.detect(); } catch (e) {} });
+  })();
+
+  // 面板拖拽拉伸 + 记忆宽度（以窗口百分比保存，缩放后自动适配）
+  (function initResizers() {
+    const resizer = document.getElementById("pane-resizer");
+    const sftpPane = document.getElementById("sftp-pane");
+    const sidebarResizer = document.getElementById("sidebar-resizer");
+    const sidebar = document.querySelector(".sidebar");
+    applyUiSettings();
+
+    let rStartX = 0, rStartW = 0, rDragging = false;
+    resizer.addEventListener("mousedown", (e) => {
+      rDragging = true;
+      rStartX = e.clientX;
+      rStartW = sftpPane.offsetWidth;
+      resizer.classList.add("dragging");
+      document.body.style.userSelect = "none";
+      e.preventDefault();
+    });
+
+    let lStartX = 0, lStartW = 0, lDragging = false;
+    sidebarResizer.addEventListener("mousedown", (e) => {
+      lDragging = true;
+      lStartX = e.clientX;
+      lStartW = sidebar.offsetWidth;
+      sidebarResizer.classList.add("dragging");
+      document.body.style.userSelect = "none";
+      e.preventDefault();
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (rDragging) {
+        const delta = rStartX - e.clientX; // 向左拖动为负，sftp 变窄
+        let w = rStartW + delta;
+        if (w < 220) w = 220;
+        if (w > window.innerWidth * 0.6) w = window.innerWidth * 0.6;
+        sftpPane.style.width = w + "px";
+        try { TermMgr.refitAll(); } catch (e) {}
+      }
+      if (lDragging) {
+        const delta = e.clientX - lStartX; // 向右拖动为正，sidebar 变宽
+        let w = lStartW + delta;
+        if (w < 180) w = 180;
+        if (w > window.innerWidth * 0.45) w = window.innerWidth * 0.45;
+        sidebar.style.width = w + "px";
+        try { TermMgr.refitAll(); } catch (e) {}
+      }
+    });
+    window.addEventListener("mouseup", () => {
+      if (rDragging) {
+        rDragging = false;
+        resizer.classList.remove("dragging");
+        try { writeUiPctFromPixels(sidebar.offsetWidth, sftpPane.offsetWidth); } catch (e) {}
+      }
+      if (lDragging) {
+        lDragging = false;
+        sidebarResizer.classList.remove("dragging");
+        try { writeUiPctFromPixels(sidebar.offsetWidth, sftpPane.offsetWidth); } catch (e) {}
+      }
+      if (rDragging || lDragging) {
+        document.body.style.userSelect = "";
+        rDragging = lDragging = false;
+      }
+    });
+    window.addEventListener("resize", () => { try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {} });
+  })();
+
+  // 连接串实时自动识别（v1.53：不完整时给出中性灰字提示，不再完全静默）
+  // 粘贴 / 输入 / 剪切均实时触发（input 事件覆盖粘贴与拖放输入）
+  function applyConnText() {
+    const r = document.getElementById("f-parse-result");
+    const raw = document.getElementById("f-conn").value;
+    if (!raw.trim()) { r.className = "parse-result"; r.textContent = ""; return; }
+    try {
+      const { host, port, username, password } = parseConn(raw);
+      document.getElementById("f-host").value = host;
+      document.getElementById("f-port").value = port;
+      // v1.93：连接串带「用户名：/密码：」两行（同事复制的 SSH 信息）时自动填账号密码
+      if (username) document.getElementById("f-user").value = username;
+      if (password) document.getElementById("f-pass").value = password;
+      r.className = "parse-result";
+      r.textContent = `✓ 已自动识别：${host}:${port}` + (username ? `（${username}@，账号密码已填入）` : "");
+    } catch (e) {
+      // 格式未成型（如 JSON 只粘了一半）：中性提示等待补全，不打红字
+      r.className = "parse-result hint";
+      r.textContent = "⏳ 连接串不完整，输入完成后自动填充 IP / 端口";
+    }
+  }
+  document.getElementById("f-conn").addEventListener("input", applyConnText);
+
+  document.getElementById("f-probe").addEventListener("click", async () => {
+    const r = document.getElementById("f-parse-result");
+    const host = document.getElementById("f-host").value.trim();
+    const port = parseInt(document.getElementById("f-port").value, 10);
+    if (!host || !port) { r.className = "parse-result err"; r.textContent = "请先填写主机与端口"; return; }
+    r.className = "parse-result"; r.textContent = "测试中…";
+    try {
+      const resp = await fetch("/api/probe", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host, port }),
+      });
+      const j = await resp.json();
+      const d = j.data || {};
+      if (j.ok && d.reachable) {
+        r.className = "parse-result"; r.textContent = `✓ 目标可达 (${host}:${port})`;
+      } else {
+        r.className = "parse-result err";
+        r.textContent = "✗ 不可达：" + (d.reason || "未知原因");
+      }
+    } catch (e) {
+      r.className = "parse-result err"; r.textContent = "✗ 测试失败：" + e.message;
+    }
+  });
+
+  document.getElementById("conn-submit").addEventListener("click", async () => {
+    const payload = {
+      name: document.getElementById("f-name").value.trim(),
+      connStr: document.getElementById("f-conn").value.trim(),
+      host: document.getElementById("f-host").value.trim(),
+      port: document.getElementById("f-port").value.trim(),
+      username: document.getElementById("f-user").value.trim(),
+      password: document.getElementById("f-pass").value,
+      privateKey: document.getElementById("f-key").value.trim() || null,
+      passphrase: document.getElementById("f-keypass").value.trim() || null,
+      autoSudo: document.getElementById("f-auto-sudo").checked,
+      light: document.getElementById("f-light").checked,
+    };
+    if (!payload.username) { Status.toast("校验", "请填写用户名", "err"); return; }
+    const saveChecked = document.getElementById("f-save").checked;
+    const btn = document.getElementById("conn-submit");
+    btn.disabled = true; btn.textContent = "连接中…";
+    try {
+      const resp = await fetch("/api/sessions", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      const j = await resp.json();
+      if (!j.ok) throw new Error(j.message);
+      addSession(j.data);
+      // 先记住正在编辑的保存连接 key，因为 closeModal() 会把它清空
+      const editingKey = editingSavedKey;
+      closeModal();
+      selectSession(j.data.sid);
+      // v1.80：连接已定，立即关掉「连接中」过程提示，避免与「已连接」堆叠
+      Status.dismiss("连接中");
+      Status.toast("已连接", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
+      // SFTP 子系统不可用时，提示用户文件面板会自动走终端视图（v1.45：轻量连接本就不建 SFTP，不提示）
+      if (j.data.sftpAvailable === false && !j.data.lightMode) {
+        if (j.data.sftpAuto === false) {
+          // v1.70：设置关闭了 SFTP 默认连接（非设备不支持），提示手动连接入口
+          // v1.83：只提示「SFTP 未连接」，正文去掉，轻提示小号
+          Status.toast(
+            "SFTP 未连接",
+            "",
+            "info",
+            4000,
+            { compact: true }
+          );
+        } else {
+          Status.toast(
+            "SFTP 不可用",
+            "该设备未提供 SFTP 子系统，文件浏览/传输已自动切换为「终端视图」（需密码）。终端可正常使用。",
+            "warn",
+            10000
+          );
+        }
+      }
+      // 若正在编辑已保存连接，直接更新该条记录，不再弹窗询问
+      if (editingKey) {
+        const idx = savedConns.findIndex((x) => `${x.host}:${x.port}:${x.username}` === editingKey);
+        if (idx >= 0) {
+          const updated = {
+            name: payload.name || `${payload.username}@${payload.host}`,
+            host: payload.host,
+            port: parseInt(payload.port, 10),
+            username: payload.username,
+            password: payload.password,
+            privateKey: payload.privateKey,
+            passphrase: payload.passphrase,
+            autoSudo: payload.autoSudo,
+            light: payload.light,
+          };
+          savedConns[idx] = updated;
+          await saveOneConn(updated, editingKey);
+          Status.toast("已更新", "保存的连接信息已同步修改", "ok");
+        }
+      } else if (saveChecked) {
+        promptSave({
+          name: payload.name || `${payload.username}@${payload.host}`,
+          host: payload.host,
+          port: parseInt(payload.port, 10),
+          username: payload.username,
+          password: payload.password,
+          privateKey: payload.privateKey,
+          passphrase: payload.passphrase,
+          autoSudo: payload.autoSudo,
+          light: payload.light,
+        });
+      }
+    } catch (e) {
+      const displayMsg = friendlyConnError(e.message);
+      Status.dismiss("连接中"); // v1.80：失败即关过程提示
+      Status.toast("连接失败", displayMsg, "err");
+      if (!/(账号或密码错误|当前账号为普通用户)/.test(displayMsg) && /Connection closed|仅允许本地网络访问|Connection lost|Connection reset|Broken pipe/i.test(e.message)) {
+        Status.toast("排查建议", "请检查目标 NAS：控制面板 → 终端机 → 高级设置 → 「仅允许本地网络访问」是否关闭（公网/非本地网段 SSH 会被直接断开）。", "warn", 12000);
+      }
+    } finally {
+      btn.disabled = false; btn.textContent = "连接";
+    }
+  });
+
+  // ---------- 渲染 ----------
+  function addSession(s) {
+    sessions[s.sid] = s;
+    if (!order.includes(s.sid)) order.push(s.sid);
+    render();
+  }
+
+  function loadOrder() {
+    try {
+      const raw = localStorage.getItem(LS_SESSION_ORDER);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          order.length = 0;
+          arr.forEach((sid) => { if (typeof sid === "string") order.push(sid); });
+        }
+      }
+    } catch (e) {}
+  }
+  function persistOrder() {
+    try { localStorage.setItem(LS_SESSION_ORDER, JSON.stringify(order)); } catch (e) {}
+  }
+  // 把有效（仍存在）的 sid 按 order 顺序取出，order 中不存在的新会话补到末尾
+  function orderedIds() {
+    const ids = order.filter((sid) => sessions[sid]);
+    Object.keys(sessions).forEach((sid) => { if (!ids.includes(sid)) ids.push(sid); });
+    return ids;
+  }
+
+  function render() {
+    const ids = orderedIds();
+    const list = document.getElementById("session-list");
+    if (!ids.length) {
+      list.innerHTML = '<li class="empty" id="session-empty">还没有连接，点击左上角「＋ 新建连接」。</li>';
+    } else {
+      list.innerHTML = "";
+      ids.forEach((sid) => {
+        const s = sessions[sid];
+        const li = document.createElement("li");
+        li.className = "session-item" + (sid === current ? " active" : "");
+        li.dataset.sid = sid;
+        li.draggable = true;
+        const showStop = s.status === "connected" || s.status === "connecting";
+        const showReconn = s.status === "closed" || s.status === "error" || s.status === "stopped";
+        li.innerHTML =
+          `<span class="drag-grip" title="拖拽排序">⋮⋮</span>` +
+          `<span class="dot ${dotClass(s.status)}"></span>` +
+          `<div class="meta"><div class="name"></div><div class="sub"></div></div>` +
+          (showStop ? `<span class="stop" title="停止连接">⏹</span>` : "") +
+          (showReconn ? `<span class="reconn" title="重新连接">↻</span>` : "") +
+          `<span class="close" title="删除记录">×</span>`;
+        li.querySelector(".name").textContent = s.name;
+        li.querySelector(".sub").textContent = `${s.username}@${s.host}:${s.port} · ${statusText(s.status)}`;
+        li.addEventListener("click", (e) => {
+          if (e.target.classList.contains("close") || e.target.classList.contains("stop") || e.target.classList.contains("reconn")) return;
+          selectSession(sid);
+        });
+        if (showStop) {
+          li.querySelector(".stop").addEventListener("click", (e) => {
+            e.stopPropagation(); stopSession(sid);
+          });
+        }
+        if (showReconn) {
+          li.querySelector(".reconn").addEventListener("click", (e) => {
+            e.stopPropagation(); reconnectSession(sid);
+          });
+        }
+        li.querySelector(".close").addEventListener("click", (e) => {
+          e.stopPropagation(); removeSession(sid);
+        });
+        // v1.46：右键会话 → 复制连接（多开）
+        li.addEventListener("contextmenu", (e) => {
+          e.preventDefault(); e.stopPropagation();
+          showSessionCtxMenu(e.clientX, e.clientY, sid);
+        });
+        bindDrag(li, sid);
+        list.appendChild(li);
+      });
+    }
+    // tabs（与左侧列表同一顺序，拖拽重排后顶部窗口同步变化）
+    const tabs = document.getElementById("tabs");
+    tabs.innerHTML = "";
+    ids.forEach((sid) => {
+      const s = sessions[sid];
+      const t = document.createElement("div");
+      t.className = "tab" + (sid === current ? " active" : "");
+      t.dataset.sid = sid;
+      t.innerHTML = `<span class="tdot ${dotClass(s.status)}"></span>${escapeHtml(s.name)}`;
+      t.addEventListener("click", () => selectSession(sid));
+      tabs.appendChild(t);
+    });
+    // 状态栏
+    const total = ids.length;
+    const connected = ids.filter((k) => sessions[k].status === "connected").length;
+    Status.setSessions(total, connected);
+  }
+
+  // ---------- 拖拽重排 ----------
+  let dragSid = null;
+  function bindDrag(li, sid) {
+    li.addEventListener("dragstart", (e) => {
+      dragSid = sid;
+      li.classList.add("dragging");
+      try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", sid); } catch (err) {}
+    });
+    li.addEventListener("dragend", () => {
+      dragSid = null;
+      li.classList.remove("dragging");
+      document.querySelectorAll(".session-item.drag-over").forEach((x) => x.classList.remove("drag-over"));
+    });
+    li.addEventListener("dragover", (e) => {
+      if (!dragSid || dragSid === sid) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = "move"; } catch (err) {}
+      li.classList.add("drag-over");
+    });
+    li.addEventListener("dragleave", () => {
+      li.classList.remove("drag-over");
+    });
+    li.addEventListener("drop", (e) => {
+      e.preventDefault();
+      li.classList.remove("drag-over");
+      if (!dragSid || dragSid === sid) return;
+      const ids = orderedIds();
+      const from = ids.indexOf(dragSid);
+      const to = ids.indexOf(sid);
+      if (from < 0 || to < 0) return;
+      // 从当前顺序数组移动元素，再同步回 order
+      ids.splice(to, 0, ids.splice(from, 1)[0]);
+      order.length = 0;
+      ids.forEach((x) => order.push(x));
+      persistOrder();
+      render();
+    });
+  }
+
+  // ---------- v1.46：会话右键菜单（复制连接多开）；v1.85：+复制 SSH 信息 ----------
+  let ctxMenuEl = null;
+  function hideSessionCtxMenu() {
+    if (ctxMenuEl) { ctxMenuEl.remove(); ctxMenuEl = null; }
+  }
+  // v1.85：统一拼装复制格式（第一行机器可读 JSON，后面人读的账号密码明文）
+  function buildSshInfoText(o) {
+    return `{"port":${Number(o.port) || 22},"ip":"${o.host || ""}"}`
+      + `\n用户名：${o.username || ""}`
+      + `\n密码：${o.password || ""}`;
+  }
+  async function copySshInfo(o) {
+    try {
+      await navigator.clipboard.writeText(buildSshInfoText(o));
+      Status.toast("已复制 SSH 信息", `${o.username || ""}@${o.host || ""}:${o.port || ""}`, "ok", 3000);
+    } catch (e) {
+      Status.toast("复制失败", e.message || "无 clipboard 权限", "err");
+    }
+  }
+  function showSessionCtxMenu(x, y, sid) {
+    hideSessionCtxMenu();
+    const src = sessions[sid];
+    if (!src) return;
+    ctxMenuEl = document.createElement("div");
+    ctxMenuEl.className = "ctx-menu";
+    ctxMenuEl.innerHTML =
+      `<div class="ctx-item" data-act="dup">复制连接（多开）</div>`
+      + `<div class="ctx-item" data-act="copyinfo">复制 SSH 信息</div>`
+      + `<div class="ctx-item" data-act="editinfo">编辑连接信息</div>`;
+    ctxMenuEl.addEventListener("click", async (e) => {
+      const item = e.target.closest(".ctx-item");
+      if (!item) return;
+      hideSessionCtxMenu();
+      if (item.dataset.act === "dup") {
+        try {
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}/duplicate`, { method: "POST" });
+          const j = await resp.json();
+          if (!j.ok) throw new Error(j.message);
+          addSession(j.data);
+          selectSession(j.data.sid);
+          Status.toast("已复制连接", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
+        } catch (err) {
+          Status.toast("复制失败", err.message, "err");
+        }
+      } else if (item.dataset.act === "copyinfo") {
+        // v1.85：临时会话内存里不存密码明文回传，走后端 conn-info 接口取
+        try {
+          const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}/conn-info`);
+          const j = await resp.json();
+          if (!j.ok) throw new Error(j.message);
+          await copySshInfo(j.data);
+        } catch (err) {
+          Status.toast("复制失败", err.message, "err");
+        }
+      } else if (item.dataset.act === "editinfo") {
+        // v1.90：编辑连接信息（IP/端口/账号/密码），保存后用新信息重连，仅临时生效
+        editSessionInfo(sid);
+      }
+    });
+    document.body.appendChild(ctxMenuEl);
+    // 视口内收敛，避免菜单溢出窗口
+    const rect = ctxMenuEl.getBoundingClientRect();
+    ctxMenuEl.style.left = Math.min(x, window.innerWidth - rect.width - 6) + "px";
+    ctxMenuEl.style.top = Math.min(y, window.innerHeight - rect.height - 6) + "px";
+  }
+  // v1.85：保存连接右键菜单（savedConns 里密码本就是后端解密后的明文，直接本地拼装）
+  function showSavedCtxMenu(x, y, conn) {
+    hideSessionCtxMenu();
+    if (!conn) return;
+    ctxMenuEl = document.createElement("div");
+    ctxMenuEl.className = "ctx-menu";
+    ctxMenuEl.innerHTML = `<div class="ctx-item" data-act="copyinfo">复制 SSH 信息</div>`;
+    ctxMenuEl.addEventListener("click", async (e) => {
+      const item = e.target.closest(".ctx-item");
+      if (!item) return;
+      hideSessionCtxMenu();
+      if (item.dataset.act === "copyinfo") await copySshInfo(conn);
+    });
+    document.body.appendChild(ctxMenuEl);
+    const rect = ctxMenuEl.getBoundingClientRect();
+    ctxMenuEl.style.left = Math.min(x, window.innerWidth - rect.width - 6) + "px";
+    ctxMenuEl.style.top = Math.min(y, window.innerHeight - rect.height - 6) + "px";
+  }
+  document.addEventListener("click", hideSessionCtxMenu);
+  document.addEventListener("contextmenu", (e) => {
+    // 右键其他区域时关闭会话右键菜单（终端区域自己的粘贴逻辑不受影响）
+    if (ctxMenuEl && !ctxMenuEl.contains(e.target)) hideSessionCtxMenu();
+  });
+  window.addEventListener("blur", hideSessionCtxMenu);
+
+  // ── v1.90：临时会话「编辑连接信息」——改 IP/端口/账号/密码后用新信息重连 ──
+  // 仅临时生效：只改内存会话，不动已保存连接，关闭程序即清除。
+  // 后端策略：新信息连接成功才替换（沿用 sid），失败原会话原样保留（仍在线）。
+  async function editSessionInfo(sid) {
+    const s = sessions[sid];
+    if (!s) return;
+    let cur;
+    try {
+      const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}/conn-info`);
+      const j = await resp.json();
+      if (!j.ok) throw new Error(j.message);
+      cur = j.data;
+    } catch (err) {
+      Status.toast("读取连接信息失败", err.message, "err");
+      return;
+    }
+    showEditConnModal(sid, cur);
+  }
+
+  function showEditConnModal(sid, cur) {
+    hideSessionCtxMenu();
+    let ov = document.getElementById("edit-conn-mask");
+    if (ov) ov.remove();
+    ov = document.createElement("div");
+    ov.className = "modal-mask show";
+    ov.id = "edit-conn-mask";
+    ov.innerHTML = `
+      <div class="modal">
+        <div class="modal-head">
+          <span>编辑连接信息（临时）</span>
+          <button class="modal-close" id="ec-close">×</button>
+        </div>
+        <div class="modal-body">
+          <label class="fld">
+            <span>连接串（自动提取 IP / 端口）</span>
+            <textarea id="ec-conn" rows="3" placeholder='{"port":42607,"ip":"43.248.128.15"}'></textarea>
+          </label>
+          <div class="row2">
+            <button class="btn btn-sm" id="ec-probe" type="button">连通性测试</button>
+            <span id="ec-parse" class="parse-result"></span>
+          </div>
+          <div class="row2">
+            <label class="fld">
+              <span>主机 / IP / 域名</span>
+              <input type="text" id="ec-host" value="${escapeHtml(cur.host || "")}" />
+            </label>
+            <label class="fld">
+              <span>端口</span>
+              <input type="number" id="ec-port" value="${Number(cur.port) || 22}" />
+            </label>
+          </div>
+          <label class="fld">
+            <span>用户名</span>
+            <input type="text" id="ec-user" value="${escapeHtml(cur.username || "")}" />
+          </label>
+          <label class="fld">
+            <span>密码</span>
+            <input type="text" id="ec-pass" value="${escapeHtml(cur.password || "")}" placeholder="留空则沿用原密码" />
+          </label>
+          <div class="parse-result">保存后立即用新信息重连；仅对本次临时会话生效，不影响已保存连接，关闭程序后清除。</div>
+          <div class="row2" style="justify-content:flex-end;margin-top:6px">
+            <button class="btn btn-sm" id="ec-cancel" type="button">取消</button>
+            <button class="btn btn-sm btn-primary" id="ec-submit" type="button">保存并重连</button>
+          </div>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelector("#ec-close").addEventListener("click", close);
+    ov.querySelector("#ec-cancel").addEventListener("click", close);
+    ov.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+      if (e.key === "Enter" && !e.shiftKey) ov.querySelector("#ec-submit").click();
+    });
+    ov.querySelector("#ec-host").focus();
+    // v1.92：连接串实时解析（复用新建连接的 parseConn，同一套格式/提示话术）
+    const applyEcConn = () => {
+      const r = ov.querySelector("#ec-parse");
+      const raw = ov.querySelector("#ec-conn").value;
+      if (!raw.trim()) { r.className = "parse-result"; r.textContent = ""; return; }
+      try {
+        // v1.93 定稿：编辑弹窗的连接串只识别 IP/端口（用户定：账号密码联动仅做在新建连接）
+        const { host, port } = parseConn(raw);
+        ov.querySelector("#ec-host").value = host;
+        ov.querySelector("#ec-port").value = port;
+        r.className = "parse-result";
+        r.textContent = `✓ 已自动识别：${host}:${port}`;
+      } catch (e) {
+        r.className = "parse-result hint";
+        r.textContent = "⏳ 连接串不完整，输入完成后自动填充 IP / 端口";
+      }
+    };
+    ov.querySelector("#ec-conn").addEventListener("input", applyEcConn);
+    // 连通性测试（与新建连接一致，走 /api/probe）
+    ov.querySelector("#ec-probe").addEventListener("click", async () => {
+      const r = ov.querySelector("#ec-parse");
+      const host = ov.querySelector("#ec-host").value.trim();
+      const port = parseInt(ov.querySelector("#ec-port").value, 10);
+      if (!host || !port) { r.className = "parse-result err"; r.textContent = "请先填写主机与端口"; return; }
+      r.className = "parse-result"; r.textContent = "测试中…";
+      try {
+        const resp = await fetch("/api/probe", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ host, port }),
+        });
+        const j = await resp.json();
+        const d = j.data || {};
+        if (j.ok && d.reachable) {
+          r.className = "parse-result"; r.textContent = `✓ 目标可达 (${host}:${port})`;
+        } else {
+          r.className = "parse-result err";
+          r.textContent = "✗ 不可达：" + (d.reason || "未知原因");
+        }
+      } catch (e) {
+        r.className = "parse-result err"; r.textContent = "✗ 测试失败：" + e.message;
+      }
+    });
+    ov.querySelector("#ec-submit").addEventListener("click", async () => {
+      const host = ov.querySelector("#ec-host").value.trim();
+      const port = parseInt(ov.querySelector("#ec-port").value, 10);
+      const username = ov.querySelector("#ec-user").value.trim();
+      const password = ov.querySelector("#ec-pass").value;
+      if (!host) { Status.toast("缺少主机", "请填写主机 / IP / 域名", "err"); return; }
+      if (!(port >= 1 && port <= 65535)) { Status.toast("端口无效", "端口需为 1-65535 的数字", "err"); return; }
+      if (!username) { Status.toast("缺少用户名", "请填写用户名", "err"); return; }
+      const btn = ov.querySelector("#ec-submit");
+      btn.disabled = true;
+      btn.textContent = "连接中…";
+      try {
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(sid)}/edit-info`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ host, port, username, password }),
+        });
+        const j = await resp.json();
+        if (!j.ok) throw new Error(j.message);
+        close();
+        // 成功：后端已沿用旧 sid 替换会话对象，前端同步内存并重连终端与面板
+        const old = sessions[sid] || {};
+        sessions[sid] = { ...old, ...j.data };
+        render();
+        TermMgr.reconnect(sid);
+        const rs = sessions[sid];
+        if (!(rs && rs.lightMode)) {
+          if (rs && rs.sftpAvailable === false && rs.sftpAuto === false) renderSftpNotConnected(sid);
+          else SFTP.open(sid, { defaultShellView: !(rs && rs.username === "root") });
+        }
+        if (sid === current) {
+          document.getElementById("term-title").textContent = `终端 — ${rs.name} (${rs.username}@${rs.host}:${rs.port})`;
+          try { DeviceInfo.setSid(sid, rs.status); } catch (e) {}
+          try { Tool.drop(sid); } catch (e) {}       // 换机器了：旧机器的工具面板状态作废
+          try { delete smartCache[sid]; } catch (e) {}  // 换机器了：旧机器的 SMART 缓存作废
+        }
+        Status.toast("连接信息已更新", `${rs.name} (${rs.host}:${rs.port})`, "ok");
+      } catch (err) {
+        Status.toast("更新失败", friendlyConnError(err.message), "err");
+        btn.disabled = false;
+        btn.textContent = "保存并重连";
+      }
+    });
+  }
+
+
+  let current = null;
+  function selectSession(sid) {
+    current = sid;
+    window.__currentSid = sid;
+    render();
+    const s = sessions[sid];
+    document.getElementById("term-title").textContent = `终端 — ${s.name} (${s.username}@${s.host}:${s.port})`;
+    TermMgr.attach(sid);
+    TermMgr.show(sid);
+    // v1.45：轻量连接会话未建立 SFTP 通道，文件面板直接置为不可用状态，
+    // 不发起列目录请求（否则会触发「SFTP 不可用/错误」toast）
+    if (s && s.lightMode) {
+      SFTP.setSid(null);
+      const ltList = document.getElementById("sftp-list");
+      const ltPath = document.getElementById("sftp-path");
+      const ltFoot = document.getElementById("sftp-foot");
+      if (ltList) ltList.innerHTML = '<div class="sftp-empty">轻量连接（仅终端）：此会话未建立 SFTP 通道，不支持文件浏览 / 传输。</div>';
+      if (ltPath) ltPath.value = "";
+      if (ltFoot) ltFoot.textContent = "轻量连接（仅终端）";
+    } else if (s && s.sftpAvailable === false && s.sftpAuto === false) {
+      // v1.70：设置里关闭了「SFTP 默认连接」的新会话——文件面板置为未连接态，
+      // 提供「连接 SFTP」手动入口；不发起列目录请求（后端 SFTP 通道未建立会报错）。
+      renderSftpNotConnected(sid);
+    } else {
+      // v1.48：root 直登会话默认普通 SFTP 视图（终端视图 find -printf 旧系统 BusyBox 不支持）
+      SFTP.open(sid, { defaultShellView: !(s.username === "root") });
+    }
+    try { DeviceInfo.setSid(sid, s.status); } catch (e) {}
+    try { Tool.show(sid); } catch (e) {}  // 切换会话时恢复该会话独立的工具面板（保留各自进度）
+    try { smartOnSessionChange(); } catch (e) {}  // v1.43：硬盘健康弹窗跟随切换到当前机器的数据
+  }
+
+  // v1.70：文件面板「SFTP 未连接」态（设置关闭了默认连接的新会话）
+  function renderSftpNotConnected(sid) {
+    SFTP.setSid(null);
+    const s = sessions[sid];
+    const ltList = document.getElementById("sftp-list");
+    const ltPath = document.getElementById("sftp-path");
+    const ltFoot = document.getElementById("sftp-foot");
+    if (ltList) {
+      ltList.innerHTML =
+        '<div class="sftp-empty">SFTP 未连接（设置中已关闭「SFTP 默认连接」，仅对设置后的新连接生效）。</div>'
+        + '<div class="sftp-empty"><button class="btn btn-sm" id="sftp-manual-connect">🔌 连接 SFTP</button></div>';
+      const btn = document.getElementById("sftp-manual-connect");
+      if (btn) btn.addEventListener("click", () => manualConnectSftp(sid));
+    }
+    if (ltPath) ltPath.value = "";
+    if (ltFoot) ltFoot.textContent = "SFTP 未连接" + (s ? ` — ${s.name}` : "");
+  }
+
+  // v1.70：手动为当前会话建立 SFTP 通道（后端 POST /api/sessions/{sid}/sftp-enable）
+  async function manualConnectSftp(sid) {
+    const footEl = document.getElementById("sftp-foot");
+    if (footEl) footEl.textContent = "SFTP 连接中…";
+    try {
+      const r = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/sftp-enable", { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message);
+      if (sessions[sid]) sessions[sid].sftpAvailable = true;
+      SFTP.open(sid, { defaultShellView: !(sessions[sid] && sessions[sid].username === "root") });
+      Status.toast("SFTP 已连接", "文件传输面板已就绪", "ok");
+    } catch (e) {
+      if (footEl) footEl.textContent = "SFTP 连接失败：" + e.message;
+      Status.toast("SFTP 连接失败", e.message, "err");
+    }
+  }
+
+  async function stopSession(sid) {
+    try {
+      const resp = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/stop", { method: "POST" });
+      const j = await resp.json();
+      if (!j.ok) throw new Error(j.message);
+      sessions[sid].status = "closed";
+      TermMgr.stop(sid);
+      try { Tool.drop(sid); } catch (e) {}  // 停止后清理该会话独立的工具状态
+      if (sid === current) { try { DeviceInfo.setSessionStatus("closed"); } catch (e) {} }
+      render();
+      Status.toast("已停止", `${sessions[sid].name} 连接已停止`, "ok");
+    } catch (e) {
+      Status.toast("停止失败", e.message, "err");
+    }
+  }
+
+  async function reconnectSession(sid) {
+    const s = sessions[sid];
+    if (!s) return;
+    try {
+      sessions[sid].status = "connecting";
+      render();
+      const resp = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/reconnect", { method: "POST" });
+      const j = await resp.json();
+      if (!j.ok) throw new Error(j.message);
+      sessions[sid].status = j.data.status;
+      // v1.70：重连后以后端实际状态为准（重连会重新按会话创建时的 sftp_auto 快照决定是否建 SFTP 通道）
+      if (typeof j.data.sftpAvailable === "boolean") sessions[sid].sftpAvailable = j.data.sftpAvailable;
+      if (typeof j.data.sftpAuto === "boolean") sessions[sid].sftpAuto = j.data.sftpAuto;
+      TermMgr.reconnect(sid);
+      // v1.48：轻量连接不触发文件面板；v1.70：关闭默认连接的会话重连后仍为未连接态；root 直登默认普通 SFTP 视图
+      const rs = sessions[sid];
+      if (!(rs && rs.lightMode)) {
+        if (rs && rs.sftpAvailable === false && rs.sftpAuto === false) renderSftpNotConnected(sid);
+        else SFTP.open(sid, { defaultShellView: !(rs && rs.username === "root") });
+      }
+      if (sid === current) { try { DeviceInfo.setSessionStatus(j.data.status); } catch (e) {} }
+      render();
+      Status.toast("已重连", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
+    } catch (e) {
+      sessions[sid].status = "error";
+      sessions[sid].last_error = e.message;
+      render();
+      Status.toast("重连失败", friendlyConnError(e.message), "err");
+    }
+  }
+
+  async function removeSession(sid) {
+    try {
+      await fetch("/api/sessions/" + encodeURIComponent(sid), { method: "DELETE" });
+    } catch (e) {}
+    delete sessions[sid];
+    const oi = order.indexOf(sid);
+    if (oi >= 0) order.splice(oi, 1);
+    persistOrder();
+    TermMgr.dispose(sid);
+    try { Tool.drop(sid); } catch (e) {}  // 删除会话后清理独立的工具状态
+    try { delete smartCache[sid]; } catch (e) {}  // v1.43：清理该机器的 SMART 缓存
+    if (current === sid) current = Object.keys(sessions)[0] || null;
+    if (current) selectSession(current); else { render(); document.getElementById("term-title").textContent = "终端"; SFTP.setSid(null); try { DeviceInfo.setSid(null, "closed"); } catch (e) {} }
+  }
+
+  function escapeHtml(s) {
+    return (s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  // ---------- 已保存连接（持久化到本地文件，退出后仍在）----------
+  async function loadSaved() {
+    try {
+      const r = await fetch("/api/saved");
+      const j = await r.json();
+      if (j.ok && Array.isArray(j.data)) return j.data;
+    } catch (e) {}
+    return [];
+  }
+  async function saveSaved() {
+    try {
+      await fetch("/api/saved", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conn: savedConns[savedConns.length - 1] }),
+      });
+    } catch (e) {}
+    renderSaved();
+  }
+  async function saveOneConn(conn, oldKey) {
+    // 精确保存/更新某一条连接；若 oldKey 存在，先按旧 key 删除再保存（用于编辑时改 IP/端口/账号）
+    try {
+      const payload = { conn };
+      if (oldKey) payload.oldKey = oldKey;
+      const r = await fetch("/api/saved", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message);
+    } catch (e) {
+      Status.toast("保存失败", e.message, "err");
+    }
+    renderSaved();
+  }
+  // 全量同步（删除时调用）
+  async function syncSavedAll() {
+    // 后端是按整份保存的，逐条删除后需要把剩余列表整体写回；
+    // 这里直接调用一个 PUT 式逻辑：用 save 接口不方便，改为分别处理。
+    // 简化：删除由后端单次 delete 完成，无需整体回写。
+    renderSaved();
+  }
+  function renderSaved() {
+    const list = document.getElementById("saved-list");
+    if (!list) return;
+    if (!savedConns.length) {
+      list.innerHTML = '<li class="empty">暂无保存连接。</li>';
+      return;
+    }
+    list.innerHTML = "";
+    savedConns.forEach((c, idx) => {
+      const li = document.createElement("li");
+      li.className = "saved-item";
+      li.draggable = true;
+      li.dataset.idx = String(idx);
+      li.innerHTML =
+        `<span class="drag-grip" title="拖拽排序">⋮⋮</span>` +
+        `<div class="meta"><div class="name"></div><div class="sub"></div></div>` +
+        `<div class="actions">` +
+        `<span class="rename" title="重命名">✏</span>` +
+        `<span class="edit" title="编辑连接信息">⚙</span>` +
+        `<span class="del" title="删除保存">×</span>` +
+        `</div>`;
+      li.querySelector(".name").textContent = c.name || `${c.username}@${c.host}`;
+      li.querySelector(".sub").textContent = `${c.username}@${c.host}:${c.port}`;
+      li.addEventListener("click", (e) => {
+        if (e.target.classList.contains("del") || e.target.classList.contains("rename") || e.target.classList.contains("edit")) return;
+        connectFromSaved(c);
+      });
+      li.querySelector(".del").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openDelModal(c);
+      });
+      li.querySelector(".rename").addEventListener("click", (e) => {
+        e.stopPropagation();
+        openRenameModal(c);
+      });
+      li.querySelector(".edit").addEventListener("click", (e) => {
+        e.stopPropagation();
+        editSaved(c);
+      });
+      // v1.85：右键保存连接 → 复制 SSH 信息
+      li.addEventListener("contextmenu", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        showSavedCtxMenu(e.clientX, e.clientY, c);
+      });
+      bindSavedDrag(li, c);
+      list.appendChild(li);
+    });
+  }
+
+  // 已保存连接列表拖拽重排（拖完序后整列回写后端，刷新后顺序保留）
+  let savedDragConn = null;
+  function bindSavedDrag(li, conn) {
+    li.addEventListener("dragstart", (e) => {
+      savedDragConn = conn;
+      li.classList.add("dragging");
+      try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(savedConns.indexOf(conn))); } catch (err) {}
+    });
+    li.addEventListener("dragend", () => {
+      savedDragConn = null;
+      li.classList.remove("dragging");
+      document.querySelectorAll(".saved-item.drag-over").forEach((x) => x.classList.remove("drag-over"));
+    });
+    li.addEventListener("dragover", (e) => {
+      if (!savedDragConn || savedDragConn === conn) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = "move"; } catch (err) {}
+      li.classList.add("drag-over");
+    });
+    li.addEventListener("dragleave", () => {
+      li.classList.remove("drag-over");
+    });
+    li.addEventListener("drop", (e) => {
+      e.preventDefault();
+      li.classList.remove("drag-over");
+      if (!savedDragConn || savedDragConn === conn) return;
+      const from = savedConns.indexOf(savedDragConn);
+      const to = savedConns.indexOf(conn);
+      if (from < 0 || to < 0) return;
+      savedConns.splice(to, 0, savedConns.splice(from, 1)[0]);
+      renderSaved();
+      // 整列回写，确保刷新/重开后顺序仍在
+      try {
+        fetch("/api/saved", {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conns: savedConns }),
+        }).catch(() => {});
+      } catch (e2) {}
+    });
+  }
+  async function connectFromSaved(c) {
+    // 点击已保存连接：先给一个右下角"连接中"反馈（toast 容器默认 fixed 右下角）
+    Status.toast("连接中", `正在连接 ${c.username}@${c.host}:${c.port}…`, "info", 3000);
+    const payload = {
+      name: c.name || `${c.username}@${c.host}`,
+      connStr: "",
+      host: c.host,
+      port: c.port,
+      username: c.username,
+      password: c.password || "",
+      privateKey: c.privateKey || null,
+      passphrase: c.passphrase || null,
+      autoSudo: c.autoSudo,
+      light: !!c.light,
+    };
+    try {
+      const resp = await fetch("/api/sessions", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      const j = await resp.json();
+      if (!j.ok) throw new Error(j.message);
+      addSession(j.data);
+      selectSession(j.data.sid);
+      // v1.80：连接已定，立即关掉「连接中」过程提示，避免与「已连接」堆叠
+      Status.dismiss("连接中");
+      Status.toast("已连接", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
+      // SFTP 子系统不可用时，提示用户文件面板会自动走终端视图（v1.45：轻量连接本就不建 SFTP，不提示）
+      if (j.data.sftpAvailable === false && !j.data.lightMode) {
+        if (j.data.sftpAuto === false) {
+          // v1.70：设置关闭了 SFTP 默认连接（非设备不支持），提示手动连接入口
+          // v1.83：只提示「SFTP 未连接」，正文去掉，轻提示小号
+          Status.toast(
+            "SFTP 未连接",
+            "",
+            "info",
+            4000,
+            { compact: true }
+          );
+        } else {
+          Status.toast(
+            "SFTP 不可用",
+            "该设备未提供 SFTP 子系统，文件浏览/传输已自动切换为「终端视图」（需密码）。终端可正常使用。",
+            "warn",
+            10000
+          );
+        }
+      }
+    } catch (e) {
+      // 连接失败：把保存的配置回填到新建连接弹窗，方便用户修改 IP/端口/账号密码后重连
+      const displayMsg = friendlyConnError(e.message);
+      Status.toast("连接失败", "已为你载入原配置，可修改后重连：" + displayMsg, "err");
+      if (!/(账号或密码错误|当前账号为普通用户)/.test(displayMsg) && /Connection closed|仅允许本地网络访问|Connection lost|Connection reset|Broken pipe/i.test(e.message)) {
+        Status.toast("排查建议", "请检查目标 NAS：控制面板 → 终端机 → 高级设置 → 「仅允许本地网络访问」是否关闭（公网/非本地网段 SSH 会被直接断开）。", "warn", 12000);
+      }
+      editSaved(c, "连接失败：" + displayMsg + "（IP/端口/账号密码可能已变更）");
+    }
+  }
+  function editSaved(c, hint) {
+    editingSavedKey = `${c.host}:${c.port}:${c.username}`;
+    document.getElementById("f-name").value = c.name || `${c.username}@${c.host}`;
+    document.getElementById("f-conn").value = "";
+    document.getElementById("f-host").value = c.host || "";
+    document.getElementById("f-port").value = c.port != null ? c.port : 22;
+    document.getElementById("f-user").value = c.username || "";
+    document.getElementById("f-pass").value = c.password || "";
+    resetPwdToggle();
+    setPwdToggleVisible(false);  // 编辑已保存连接时不允许显示密码，防止他人直接查看
+    document.getElementById("f-key").value = c.privateKey || "";
+    document.getElementById("f-keypass").value = c.passphrase || "";
+    document.getElementById("f-auto-sudo").checked = !!c.autoSudo;
+    document.getElementById("f-light").checked = !!c.light;
+    document.getElementById("f-save").checked = false;
+    if (saveWrap) saveWrap.style.display = "none"; // 编辑模式下不显示「保存此连接信息」
+    modal.classList.add("show");
+    document.getElementById("f-name").focus();
+    if (hint) Status.toast("请检查并修改", hint, "warn");
+  }
+  let pendingSaveConn = null;
+  const saveModal = document.getElementById("save-modal");
+  function openSaveModal() { saveModal.classList.add("show"); }
+  function closeSaveModal() { saveModal.classList.remove("show"); pendingSaveConn = null; }
+  document.getElementById("save-close").addEventListener("click", closeSaveModal);
+  document.getElementById("save-cancel").addEventListener("click", closeSaveModal);
+  document.getElementById("save-confirm").addEventListener("click", async () => {
+    if (!pendingSaveConn) return;
+    const conn = pendingSaveConn;
+    const key = `${conn.host}:${conn.port}:${conn.username}`;
+    const idx = savedConns.findIndex((x) => `${x.host}:${x.port}:${x.username}` === key);
+    if (idx >= 0) savedConns[idx] = conn;
+    else savedConns.push(conn);
+    await saveSaved();
+    Status.toast("已保存", `${conn.name || conn.username + "@" + conn.host} 的连接信息已保存到本机`, "ok");
+    closeSaveModal();
+  });
+  function promptSave(conn) {
+    pendingSaveConn = conn;
+    document.getElementById("save-name").textContent = conn.name || `${conn.username}@${conn.host}`;
+    openSaveModal();
+  }
+
+  // 重命名弹窗
+  let pendingRenameConn = null;
+  const renameModal = document.getElementById("rename-modal");
+  const renameInput = document.getElementById("rename-input");
+  function openRenameModal(c) {
+    pendingRenameConn = c;
+    renameInput.value = c.name || `${c.username}@${c.host}`;
+    renameModal.classList.add("show");
+    setTimeout(() => renameInput.focus(), 50);
+  }
+  function closeRenameModal() { renameModal.classList.remove("show"); pendingRenameConn = null; }
+  async function doRename() {
+    if (!pendingRenameConn) return;
+    const c = pendingRenameConn;
+    const newName = renameInput.value.trim();
+    const cur = c.name || `${c.username}@${c.host}`;
+    if (!newName || newName === cur) { closeRenameModal(); return; }
+    try {
+      const r = await fetch("/api/saved/rename", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: c.host, port: c.port, username: c.username, name: newName }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message);
+      c.name = newName;
+      renderSaved();
+      Status.toast("已重命名", `连接名称已更新为「${newName}」`, "ok");
+    } catch (e2) {
+      Status.toast("重命名失败", e2.message, "err");
+    }
+    closeRenameModal();
+  }
+  document.getElementById("rename-close").addEventListener("click", closeRenameModal);
+  document.getElementById("rename-cancel").addEventListener("click", closeRenameModal);
+  document.getElementById("rename-confirm").addEventListener("click", doRename);
+  renameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") doRename(); });
+
+  // ---------- 终端滚动缓冲（scrollback）滑动条 ----------
+  function readScrollback() {
+    const s = readAppSettings();
+    let v = (typeof s.scrollback === "number") ? s.scrollback : 5000;
+    if (v < 500 || v > 20000) v = 5000;
+    return v;
+  }
+  function initScrollback() {
+    const range = document.getElementById("scrollback-range");
+    const valEl = document.getElementById("scrollback-value");
+    const cur = readScrollback();
+    try { TermMgr._scrollback = cur; } catch (e) {}
+    if (range) {
+      range.value = String(cur);
+      range.addEventListener("input", () => {
+        const v = parseInt(range.value, 10);
+        if (valEl) valEl.textContent = v + " 行";
+        try { TermMgr.setScrollback(v); } catch (e) {}
+        saveUiState({ scrollback: v });
+      });
+    }
+    if (valEl) valEl.textContent = cur + " 行";
+  }
+
+  function initSidebarResizer() {
+    const sidebar = document.getElementById("sidebar");
+    const savedList = document.getElementById("saved-list");
+    const resizer = document.getElementById("saved-list-resizer");
+    if (!sidebar || !savedList || !resizer) return;
+
+    // 恢复上次保存的比例（已保存连接区域占左侧栏高度百分比）
+    try {
+      const s = readAppSettings();
+      if (typeof s.saved_ratio === "number") {
+        savedList.style.flexBasis = s.saved_ratio + "%";
+      }
+    } catch (e) {}
+
+    let isDragging = false;
+    resizer.addEventListener("mousedown", (e) => {
+      isDragging = true;
+      resizer.classList.add("dragging");
+      document.body.style.cursor = "row-resize";
+      e.preventDefault();
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (!isDragging) return;
+      const rect = sidebar.getBoundingClientRect();
+      // 计算鼠标在 sidebar 内的相对位置百分比，限制在 15%~60% 之间
+      const ratio = ((e.clientY - rect.top) / rect.height) * 100;
+      const clamped = Math.max(15, Math.min(60, ratio));
+      savedList.style.flexBasis = clamped + "%";
+    });
+
+    document.addEventListener("mouseup", () => {
+      if (!isDragging) return;
+      isDragging = false;
+      resizer.classList.remove("dragging");
+      document.body.style.cursor = "";
+      try {
+        const cur = parseFloat(savedList.style.flexBasis);
+        if (!isNaN(cur)) saveUiState({ saved_ratio: cur });
+      } catch (e) {}
+    });
+  }
+
+  // ---------- 主题皮肤（v1.75：深/浅扩展为多套经典主题） ----------
+  // 主题由 Python 端从 theme.json 注入到 <html data-theme>，
+  // 前端以此为唯一真值，不再依赖 WebView2 localStorage（不稳定）。
+  // 深色系主题共享 style.css 的 :is() 结构规则组，变量块各自覆盖。
+  const DARK_THEMES = ["dark", "catppuccin", "dracula", "nord", "tokyonight", "teal"];
+  // v1.76：浅色系皮肤（浅色基线在 :root，新主题只覆盖变量块，不进深色结构规则组）
+  const LIGHT_THEMES = ["light", "mint", "everforest", "solarized"];
+  function applyTheme(theme) {
+    // 容错：未知主题名回退深色（不可能出现，防御 Python 端注入异常值）
+    const t = DARK_THEMES.includes(theme) || LIGHT_THEMES.includes(theme) ? theme : "dark";
+    document.documentElement.dataset.theme = t;
+    const sel = document.getElementById("theme-select");
+    if (sel && sel.value !== t) sel.value = t;
+    try { TermMgr.setTheme(); } catch (e) {}
+    // 持久化到后端 theme.json（重启由 index 路由注入；Python 端兼容接收字符串）
+    try {
+      if (window.pywebview?.api?.set_theme) {
+        window.pywebview.api.set_theme(t);
+      }
+    } catch (e) {}
+  }
+  function initTheme() {
+    // 以 HTML 上已注入的 data-theme 为准
+    applyTheme(document.documentElement.dataset.theme || "light");
+    const sel = document.getElementById("theme-select");
+    if (sel && !sel.dataset.bound) {
+      sel.dataset.bound = "1";
+      sel.addEventListener("change", () => applyTheme(sel.value));
+    }
+  }
+
+  // ---------- 自定义标题栏按钮（frameless 窗口） ----------
+  function initTitlebar() {
+    const min = document.getElementById("tb-min");
+    const max = document.getElementById("tb-max");
+    const close = document.getElementById("tb-close");
+    const bind = (el, fn) => { if (el) el.addEventListener("click", fn); };
+    bind(min, () => { try { window.pywebview.api.window_minimize(); } catch (e) {} });
+    bind(max, () => { try { window.pywebview.api.window_toggle_maximize(); } catch (e) {} });
+    bind(close, () => { try { window.pywebview.api.window_close(); } catch (e) {} });
+
+    // 双击标题栏（拖拽区或整个标题栏）= 普通工作区最大化 / 还原切换，与系统标题栏行为一致
+    const titlebarEl = document.getElementById("titlebar");
+    const doToggleMax = (e) => {
+      // 点在按钮上不触发（按钮自身有 click）
+      if (e && e.target && e.target.closest && e.target.closest(".titlebar-actions")) return;
+      e && e.preventDefault();
+      try { window.pywebview.api.window_toggle_maximize(); } catch (err) {}
+    };
+    const titleDrag = document.getElementById("titlebar-drag");
+    if (titleDrag) titleDrag.addEventListener("dblclick", doToggleMax);
+    if (titlebarEl) {
+      // 标题栏空白处双击也触发（drag-region 不影响 dblclick）
+      titlebarEl.addEventListener("dblclick", doToggleMax);
+    }
+
+    // 根据最大化状态切换按钮图标（▢ 方框 = 可最大化；🗗/⤢ 双框 = 可还原）
+    function setMaxIcon(maximized) {
+      if (!max) return;
+      max.textContent = maximized ? "🗗" : "▢";
+      max.title = maximized ? "还原" : "最大化";
+    }
+    window.__setMaxIcon = setMaxIcon;
+
+    // 监听后端 maximize/restore 事件，保持图标与窗口实际状态同步
+    try {
+      if (window.pywebview && window.pywebview.api) {
+        // 通过 pywebview 的事件桥接（若支持）同步；否则由 toggle 返回值驱动
+      }
+    } catch (e) {}
+  }
+
+  // ---------- frameless 窗口边缘拖拽缩放 ----------
+  // 无边框窗口没有系统自带的边缘缩放。这里手写：鼠标靠近窗口四边/四角时显示对应缩放光标，
+  // 拖拽时把「方向 + 绝对目标几何」交给后端，由 ctypes SetWindowPos 直接设完整外框。
+  //
+  // 关键设计（彻底消除闪 + 松手位置偏差）：
+  //   1) 命中判定在内容区(innerWidth/innerHeight)做——鼠标本来就在 WebView2 内容区里，没问题。
+  //   2) 拖拽基准改为「后端 GetWindowRect 真实外框(物理像素)」+「鼠标屏幕位移」直接算目标几何。
+  //      全程在同一坐标系(物理像素)下，不混用 pywebview 逻辑像素与内容区像素，
+  //      因此左/上/左上/左下/右上这些需要移动原点的方向也不会错位。
+  //   3) 后端 SetWindowPos 吃物理像素，与 GetWindowRect 同坐标系，任意 DPI 缩放比下 0 偏差。
+  //   4) v1.35：mousedown 用 capture 阶段监听并在命中缩放方向时 stopPropagation()，
+  //      从源头阻断 pywebview 的标题栏拖动（见下方 mousedown 处注释），上边缘/上角不再闪。
+  function initWindowResizer() {
+    const EDGE = 8;        // 边缘命中阈值(px)，角上 8x8 更容易命中
+    const MIN_W = 900, MIN_H = 620;
+    const CURSORS = {
+      e: "ew-resize", w: "ew-resize",
+      s: "ns-resize", n: "ns-resize",
+      nw: "nwse-resize", ne: "nesw-resize",
+      se: "nwse-resize", sw: "nesw-resize",
+    };
+
+    let dir = "";          // 当前命中方向: n/s/e/w/ne/nw/se/sw
+    let resizing = false;
+    // 鼠标起点（屏幕坐标，来自 e.screenX/screenY，与 GetWindowRect 同坐标系）
+    let startScreenX = 0, startScreenY = 0;
+    // 拖拽开始时的真实外框几何（来自后端 GetWindowRect，物理像素），作为绝对基准
+    let startX = 0, startY = 0, startOW = 0, startOH = 0;
+    let rafId = null;
+
+    // 命中方向：四边 + 四角。cx/cy 为视口内坐标（内容区）。
+    function hitDir(cx, cy) {
+      const w = window.innerWidth, h = window.innerHeight;
+      const inL = cx <= EDGE, inR = cx >= w - EDGE;
+      const inT = cy <= EDGE, inB = cy >= h - EDGE;
+      if (inL && inT) return "nw";
+      if (inR && inT) return "ne";
+      if (inL && inB) return "sw";
+      if (inR && inB) return "se";
+      if (inL) return "w";
+      if (inR) return "e";
+      if (inT) return "n";
+      if (inB) return "s";
+      return "";
+    }
+
+    // 根据方向 + 鼠标屏幕位移，算出「绝对目标几何(物理像素)」：固定边不动，拖拽边跟随鼠标。
+    // v1.35 恢复 Windows 原生缩放行为：n/nw/ne 顶部跟随鼠标、底部固定。
+    // （此前「顶部 Y 恒定、窗口从底部伸缩」是绕开与 pywebview 标题栏拖动冲突的旧折中，
+    //   闪动根因已在 mousedown capture+stopPropagation 处修复，不再需要妥协。）
+    function computeGeometry(dx, dy) {
+      let nx = startX, ny = startY, nw = startOW, nh = startOH;
+      if (dir.includes("e")) nw = startOW + dx;
+      if (dir.includes("w")) nw = startOW - dx;
+      if (dir.includes("s")) nh = startOH + dy;
+      if (dir.includes("n")) nh = startOH - dy;
+      // 钳制最小尺寸
+      if (nw < MIN_W) nw = MIN_W;
+      if (nh < MIN_H) nh = MIN_H;
+      // 固定边反推原点：拖左(w/nw)右边固定；拖上(n/nw/ne)底部固定——与系统原生边缘缩放一致
+      if (dir.includes("w")) nx = (startX + startOW) - nw;
+      if (dir.includes("n")) ny = (startY + startOH) - nh;
+      return { x: nx, y: ny, w: nw, h: nh };
+    }
+
+    function sendResize(dx, dy) {
+      rafId = null;
+      const g = computeGeometry(dx, dy);
+      try {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
+      } catch (e2) {}
+    }
+
+    document.addEventListener("mousemove", (e) => {
+      if (resizing) return;
+      const d = hitDir(e.clientX, e.clientY);
+      if (d) {
+        document.body.style.cursor = CURSORS[d] || "default";
+      } else if (document.body.style.cursor && document.body.style.cursor !== "default") {
+        document.body.style.cursor = "";
+      }
+    });
+
+    // ── v1.42 窗口拖动 + 边缘缩放（统一自研，彻底摆脱 pywebview 拖动） ──
+    // 历史教训：pywebview 的 JS 拖动（customize.js 的 mousemove → window.move()）在本机
+    // WebView2 上不可靠——v1.40/1.41 实测无法移动窗口；v1.35~v1.41 期间靠"放行 pywebview
+    // 拖动"的方案全部失败。现改用与边缘缩放同一套久经验证的路径：
+    //   前端 mousedown 记录 GetWindowRect 基准 → mousemove 算目标几何 →
+    //   后端 resize_from_edge（ctypes SetWindowPos）一次性设完整外框。
+    // 规则（与 Windows 原生习惯一致）：
+    //   - 标题栏（非按钮、非边缘 8px）→ 拖动窗口
+    //   - 视口边缘 8px / 四角（含标题栏顶边）→ 缩放
+    //   - 标题栏按钮 → 放行（click 等正常触发）
+    // 两种场景都 stopPropagation 阻断 pywebview 的 JS 拖动，杜绝机制打架。
+    let dragging = false;
+    let dragStartSX = 0, dragStartSY = 0;
+    let dragBaseX = 0, dragBaseY = 0, dragW = 0, dragH = 0;
+    let dragRaf = null;
+    // v1.87：最大化→还原延迟到首次真实拖动（位移超阈值）才触发，单击标题栏不还原
+    let dragPrepared = false, dragPreparing = false;
+
+    function sendDragMove(nx, ny) {
+      dragRaf = null;
+      try {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+          window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
+      } catch (e2) {}
+    }
+
+    document.addEventListener("mousedown", async (e) => {
+      // 标题栏按钮（最小化/最大化/关闭）：放行，不拦截
+      if (e.target && e.target.closest && e.target.closest(".titlebar-actions")) return;
+      const d = hitDir(e.clientX, e.clientY);
+      const onTitlebar = !!(e.target && e.target.closest && e.target.closest(".titlebar"));
+      if (!d && !onTitlebar) return;   // 既不在边缘也不在标题栏：与本模块无关
+      e.preventDefault();
+      e.stopPropagation();  // 统一阻断 pywebview JS 拖动（无论缩放还是自研拖动）
+      if (d) {
+        // ── 边缘缩放（v1.35 逻辑原样恢复：含标题栏顶边/左上/右上热区）──
+        resizing = true;
+        dir = d;
+        startScreenX = e.screenX; startScreenY = e.screenY;
+        document.body.classList.add("resizing");
+        try {
+          const g = await window.pywebview.api.get_window_geometry();
+          startX = g.x || 0; startY = g.y || 0;
+          startOW = g.w || window.innerWidth; startOH = g.h || window.innerHeight;
+        } catch (e2) {
+          startX = 0; startY = 0;
+          startOW = window.innerWidth; startOH = window.innerHeight;
+        }
+        document.body.style.cursor = CURSORS[d] || "default";
+      } else {
+        // ── 标题栏拖动（v1.42 自研）──
+        dragging = true;
+        dragPrepared = false; dragPreparing = false;
+        dragStartSX = e.screenX; dragStartSY = e.screenY;
+        try {
+          // 指针捕获：拖出窗口边界后 mousemove 仍持续送达，拖动不中断
+          if (e.target.setPointerCapture && e.pointerId !== undefined) {
+            try { e.target.setPointerCapture(e.pointerId); } catch (err) {}
+          }
+          // v1.87：mousedown 只取当前几何作基准，不做最大化还原——
+          // 还原改到 mousemove 首次超阈值时走 window_drag_prepare（光标锚定），
+          // 避免单击标题栏就触发还原（Windows 惯例：点击不还原，拖动才还原）
+          const g = await window.pywebview.api.get_window_geometry();
+          dragBaseX = g.x || 0; dragBaseY = g.y || 0;
+          dragW = g.w || window.innerWidth; dragH = g.h || window.innerHeight;
+        } catch (e2) {
+          dragging = false;
+          return;
+        }
+        document.body.style.cursor = "default";
+      }
+    }, true);  // capture：先于 pywebview 在 body(bubble) 上的拖动监听触发
+
+    document.addEventListener("mousemove", (e) => {
+      if (dragging) {
+        // v1.87：未准备阶段——位移超过阈值才算真实拖动，此时才做最大化还原锚定
+        if (!dragPrepared) {
+          if (Math.hypot(e.screenX - dragStartSX, e.screenY - dragStartSY) < 4) return;
+          dragPrepared = true; dragPreparing = true;
+          const ev = e;
+          (async () => {
+            try {
+              if (window.pywebview && window.pywebview.api && window.pywebview.api.window_drag_prepare) {
+                const g2 = await window.pywebview.api.window_drag_prepare();
+                if (dragging && g2 && g2.w
+                    && (g2.x !== dragBaseX || g2.y !== dragBaseY || g2.w !== dragW || g2.h !== dragH)) {
+                  // 最大化 → 已还原：以还原几何为新基准，拖动起点重置为当前光标
+                  dragBaseX = g2.x || 0; dragBaseY = g2.y || 0;
+                  dragW = g2.w || window.innerWidth; dragH = g2.h || window.innerHeight;
+                  dragStartSX = ev.screenX; dragStartSY = ev.screenY;
+                }
+              }
+            } catch (e3) {}
+            dragPreparing = false;
+          })();
+          return;
+        }
+        if (dragPreparing) return;   // 准备中（await 往返）：本帧不动，防旧基准外发
+        const nx = dragBaseX + (e.screenX - dragStartSX);
+        const ny = dragBaseY + (e.screenY - dragStartSY);
+        if (dragRaf === null) dragRaf = requestAnimationFrame(() => sendDragMove(nx, ny));
+        return;
+      }
+      if (!resizing) return;
+      const dx = e.screenX - startScreenX;
+      const dy = e.screenY - startScreenY;
+      if (rafId === null) rafId = requestAnimationFrame(() => sendResize(dx, dy));
+    });
+
+    document.addEventListener("mouseup", (e) => {
+      if (dragging) {
+        // v1.87：未超阈值（单击）或还原准备中松手——不外发移动，窗口保持原状
+        const wasPrepared = dragPrepared && !dragPreparing;
+        dragging = false;
+        dragPrepared = false; dragPreparing = false;
+        if (dragRaf !== null) { cancelAnimationFrame(dragRaf); dragRaf = null; }
+        if (!wasPrepared) { document.body.style.cursor = ""; return; }
+        // 松手时确保最终位置精确落点（覆盖最后一帧节流丢的位移）
+        const nx = dragBaseX + (e.screenX - dragStartSX);
+        const ny = dragBaseY + (e.screenY - dragStartSY);
+        try {
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+            window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
+        } catch (e2) {}
+        document.body.style.cursor = "";
+        return;
+      }
+      if (!resizing) return;
+      resizing = false;
+      if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+      document.body.classList.remove("resizing");
+      const dx = e.screenX - startScreenX;
+      const dy = e.screenY - startScreenY;
+      const g = computeGeometry(dx, dy);
+      try {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
+      } catch (e2) {}
+      dir = "";
+      document.body.style.cursor = "";
+      try {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.save_window_size)
+          window.pywebview.api.save_window_size();
+      } catch (e2) {}
+    });
+  }
+
+  // ---------- 界面设置（百分比按钮调节） ----------
+  const settingsModal = document.getElementById("settings-modal");
+
+  function renderPctDisplays() {
+    document.getElementById("setting-sidebar-pct").textContent = uiPctTemp.sidebar + "%";
+    document.getElementById("setting-sftp-pct").textContent = uiPctTemp.sftp + "%";
+    document.getElementById("setting-font-pct").textContent = uiPctTemp.font + "%";
+  }
+
+  function openSettingsModal() {
+    uiPctTemp = readUiSettings();
+    renderPctDisplays();
+    const cd = document.getElementById("set-confirm-delete");
+    if (cd) cd.checked = confirmDelete !== false;
+    const sa = document.getElementById("set-sftp-auto");
+    if (sa) sa.checked = sftpAutoConnect;
+    settingsModal.classList.add("show");
+  }
+  function closeSettingsModal() { settingsModal.classList.remove("show"); }
+  document.getElementById("btn-settings").addEventListener("click", openSettingsModal);
+  document.getElementById("settings-close").addEventListener("click", closeSettingsModal);
+  document.getElementById("settings-cancel").addEventListener("click", closeSettingsModal);
+
+  document.querySelectorAll(".pct-control").forEach((ctrl) => {
+    ctrl.querySelectorAll(".step").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = ctrl.dataset.target;
+        const step = parseInt(btn.dataset.step, 10);
+        const [min, max] = UI_RANGES[target];
+        let val = uiPctTemp[target] + step;
+        val = Math.max(min, Math.min(max, val));
+        uiPctTemp[target] = val;
+        renderPctDisplays();
+        applyUiSettings(uiPctTemp);
+      });
+    });
+  });
+
+  document.getElementById("settings-confirm").addEventListener("click", () => {
+    uiPctCache = { ...uiPctTemp }; // v1.81：同步内存真值
+    saveUiState({ ui_pct: uiPctTemp });
+    const cd = document.getElementById("set-confirm-delete");
+    confirmDelete = !!(cd && cd.checked);
+    saveUiState({ confirm_delete: confirmDelete });
+    // v1.70：SFTP 默认连接开关持久化（后端在新会话创建时读取该值快照）
+    const sa = document.getElementById("set-sftp-auto");
+    sftpAutoConnect = !!(sa && sa.checked);
+    saveUiState({ sftp_auto_connect: sftpAutoConnect });
+    applyUiSettings(uiPctTemp);
+    closeSettingsModal();
+    Status.toast("设置已应用", "已应用", "ok");
+  });
+  document.getElementById("settings-reset").addEventListener("click", () => {
+    uiPctTemp = { ...DEFAULTS_PCT };
+    uiPctCache = { ...DEFAULTS_PCT }; // v1.81：同步内存真值
+    renderPctDisplays();
+    saveUiState({ ui_pct: uiPctTemp });
+    confirmDelete = true;
+    saveUiState({ confirm_delete: true });
+    const cd = document.getElementById("set-confirm-delete");
+    if (cd) cd.checked = true;
+    sftpAutoConnect = true;  // v1.70：SFTP 默认连接恢复默认（开启）
+    saveUiState({ sftp_auto_connect: true });
+    const sa = document.getElementById("set-sftp-auto");
+    if (sa) sa.checked = true;
+    applyUiSettings(uiPctTemp);
+    Status.toast("已恢复默认", "界面尺寸已重置", "ok");
+  });
+
+  // ---------- NAS 服务监控 ----------
+  // v1.74：断连提示条（服务监控 / 硬盘健康弹窗共用）——检测失败时置顶提示，
+  // 并保留该会话最后一次成功的数据（短话术，一行放得下）
+  function srvBannerHtml() {
+    return '<div class="srv-disconnect-banner" style="margin:0 0 10px;padding:8px 12px;' +
+      'border:1px solid #b45309;background:rgba(180,83,9,.16);color:#fbbf24;' +
+      'border-radius:8px;font-size:12.5px;line-height:1.5;">' +
+      '⚠ 连接异常：以下为最后一次数据，请重新连接会话</div>';
+  }
+  const servicesModal = document.getElementById("services-modal");
+  const servicesCache = {};  // v1.74: sid -> { html, summaryText, summaryCls } 最后一次成功结果
+  function openServicesModal() {
+    if (!current) {
+      Status.toast("请先选择会话", "左侧选择已连接的 NAS 会话后再检测", "warn");
+      return;
+    }
+    servicesModal.classList.add("show");
+    document.getElementById("services-summary").textContent = "";
+    document.getElementById("services-result").innerHTML =
+      '<div class="srv-empty">点击「开始检测」扫描当前会话所连 NAS。</div>';
+  }
+  function closeServicesModal() { servicesModal.classList.remove("show"); }
+  document.getElementById("btn-services").addEventListener("click", openServicesModal);
+  document.getElementById("services-close").addEventListener("click", closeServicesModal);
+  document.getElementById("services-cancel").addEventListener("click", closeServicesModal);
+  document.getElementById("services-check").addEventListener("click", async () => {
+    if (!current) {
+      Status.toast("请先选择会话", "左侧选择已连接的 NAS 会话后再检测", "warn");
+      return;
+    }
+    const box = document.getElementById("services-result");
+    const summary = document.getElementById("services-summary");
+    box.innerHTML = '<div class="srv-empty">检测中…（通过 sudo 执行 systemctl / docker 等）</div>';
+    summary.textContent = "";
+    try {
+      const r = await fetch("/api/services?sid=" + encodeURIComponent(current));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message);
+      const d = j.data || {};
+      const svc = d.services || [];
+      const notes = d.notes || [];
+      const app = svc.filter((s) => s.category === "app");
+      const sys = svc.filter((s) => s.category === "system");
+      const docker = svc.filter((s) => s.category === "docker" || s.type === "docker");
+      const appFail = app.length;
+      const sysFail = sys.length;
+      const dockerFail = docker.length;
+      summary.textContent = svc.length
+        ? `应用服务 ${appFail} 个异常，系统服务 ${sysFail} 个异常${dockerFail ? "，Docker 容器 " + dockerFail + " 个异常" : ""}`
+        : "✓ 未检测到失败或异常退出的服务";
+      summary.className = "srv-summary" + (svc.length ? " bad" : " good");
+      if (!svc.length) {
+        box.innerHTML = '<div class="srv-empty good">✓ 一切正常，没有发现启动失败或异常退出的服务/容器。<br>（正常 stop 的服务不会出现在此列表）</div>';
+      } else {
+        let html = "";
+        const display = [];
+        const pushSection = (title, items, tag, tagClass) => {
+          if (!items.length) return;
+          html += `<div class="srv-section-title">${title}（${items.length}）</div>`;
+          items.forEach((s) => {
+            display.push(s);
+            html += `<div class="srv-item"><span class="srv-tag srv-${tagClass}">${tag}</span>` +
+              `<span class="srv-name"></span><span class="srv-detail"></span></div>`;
+          });
+        };
+        pushSection("应用服务", app, "应用", "app");
+        pushSection("系统服务", sys, "系统", "system");
+        pushSection("Docker 容器", docker, "容器", "docker");
+        box.innerHTML = html;
+        const items = box.querySelectorAll(".srv-item");
+        display.forEach((s, i) => {
+          if (items[i]) {
+            items[i].querySelector(".srv-name").textContent = s.name;
+            items[i].querySelector(".srv-detail").textContent = s.detail || "";
+          }
+        });
+      }
+      if (notes.length) {
+        const noteHtml = notes.map((n) => `<div class="srv-note"></div>`).join("");
+        box.insertAdjacentHTML("beforeend", '<div class="srv-notes-title">提示</div>' + noteHtml);
+        const notesEls = box.querySelectorAll(".srv-note");
+        notes.forEach((n, i) => { if (notesEls[i]) notesEls[i].textContent = "· " + n; });
+      }
+      // v1.74：缓存本次成功结果，断连失败时恢复展示
+      servicesCache[current] = { html: box.innerHTML, summaryText: summary.textContent, summaryCls: summary.className };
+    } catch (e) {
+      // v1.74：失败时置顶断连提示 + 恢复上次成功数据（有缓存时）
+      const c = servicesCache[current];
+      if (c) {
+        box.innerHTML = srvBannerHtml() + c.html;
+        summary.textContent = c.summaryText;
+        summary.className = c.summaryCls;
+      } else {
+        box.innerHTML = srvBannerHtml() + '<div class="srv-empty bad">检测失败：' + escapeHtml(e.message) + '</div>';
+        summary.textContent = "检测失败";
+        summary.className = "srv-summary bad";
+      }
+    }
+  });
+
+  // ---------- SMART 硬盘健康检测（v1.39 新增；v1.43 按会话独立显示） ----------
+  const smartModal = document.getElementById("smart-modal");
+  const smartCache = {};  // sid -> { data, ts }：每台机器（会话）独立缓存检测结果
+  // v1.43 修复：此前检测结果不跟会话走——切换机器后弹窗仍显示上一台的数据，容易误导。
+  // 现在每次打开弹窗/切换会话都渲染当前会话自己的缓存（未检测过则显示空态提示）。
+
+  function smartMachineLabel(sid) {
+    const s = sessions[sid];
+    return s ? (s.name || `${s.username}@${s.host}`) : "未知机器";
+  }
+
+  function smartRenderResult(d, sid) {
+    const box = document.getElementById("smart-result");
+    const summary = document.getElementById("smart-summary");
+    // 顶部数据归属提示：明确显示这是哪台机器的结果、何时检测的
+    const label = smartMachineLabel(sid);
+    const ts = smartCache[sid] ? new Date(smartCache[sid].ts) : null;
+    const tsStr = ts ? ts.toLocaleTimeString("zh-CN", { hour12: false }) : "";
+    let head = `<div class="smart-machine">🖥 ${escapeHtml(label)}` +
+      (tsStr ? ` · 检测于 ${tsStr}` : "") + `</div>`;
+    const disks = d.disks || [];
+    const warnDisks = disks.filter((x) => (x.warnings || []).length > 0 || (x.health || "").toUpperCase() !== "PASSED"
+      || (x.farm && x.farm.verdict === "mismatch"));
+    summary.textContent = disks.length
+      ? (warnDisks.length ? `【${label}】⚠ ${disks.length} 块硬盘中 ${warnDisks.length} 块存在告警` : `【${label}】✓ ${disks.length} 块硬盘全部健康`)
+      : "未检测到硬盘";
+    summary.className = "srv-summary" + (warnDisks.length ? " bad" : " good");
+    if (!d.smartctl_available) {
+      box.innerHTML = head + '<div class="srv-empty bad">远端未安装 smartctl（smartmontools），无法检测。<br>可在 NAS 上执行: <code>apt install smartmontools</code> 后重试。</div>';
+      summary.textContent = "不可用";
+      summary.className = "srv-summary bad";
+      return;
+    }
+    if (!disks.length) {
+      box.innerHTML = head + '<div class="srv-empty">未扫描到硬盘（smartctl --scan 无输出）。</div>';
+      return;
+    }
+    box.innerHTML = head + disks.map(() => '<div class="smart-disk"></div>').join("");
+    const els = box.querySelectorAll(".smart-disk");
+      disks.forEach((dk, i) => {
+        if (!els[i]) return;
+        const bad = (dk.warnings || []).length > 0 || (dk.health || "").toUpperCase() !== "PASSED";
+        const rows = [
+          ["健康状态", dk.health || "未知"],
+          ["接口", dk.interface || ""],
+          ["型号", dk.model || "—"],
+          ["SN", dk.serial || "—"],
+          ["容量", dk.capacity || "—"],
+          ["温度", dk.temperature || "—"],
+          ["通电时间", dk.power_on_hours ? dk.power_on_hours + " 小时" : "—"],
+        ];
+        if (dk.pct_used) rows.push(["已磨损", dk.pct_used]);
+        let html = `<div class="smart-disk-head"><span class="smart-disk-dev"></span>` +
+          `<span class="smart-disk-tag ` + (bad ? "bad" : "good") + `">` + (bad ? "⚠ 告警" : "✓ 健康") + `</span></div>`;
+        html += '<div class="smart-disk-rows">' + rows.map((r) =>
+          `<div class="srow"><span class="k"></span><span class="v"></span></div>`).join("") + "</div>";
+        if (dk.warnings && dk.warnings.length) {
+          html += '<div class="smart-warns">' + dk.warnings.map(() => '<div class="smart-warn"></div>').join("") + "</div>";
+        }
+        // v1.49: FARM 交叉校验（SMART vs 厂商 FARM 日志，识别翻新盘）
+        const f = dk.farm;
+        const farmCmp = f && (f.verdict === "mismatch" || f.verdict === "ok" || f.verdict === "nodata");
+        if (farmCmp) {
+          const vTxt = f.verdict === "mismatch" ? "⚠ FARM 交叉校验不匹配：硬盘可能为翻新盘或 SMART 数据被篡改"
+            : f.verdict === "ok" ? "✓ FARM 交叉校验：关键参数与 SMART 一致"
+            : "FARM 日志可读，但未找到可对比字段，已跳过交叉校验";
+          const vCls = f.verdict === "mismatch" ? "bad" : f.verdict === "ok" ? "good" : "muted";
+          html += '<div class="farm-block' + (f.verdict === "mismatch" ? " bad" : "") + '">'
+            + '<div class="farm-verdict ' + vCls + '">' + vTxt + '</div>';
+          if (f.verdict !== "nodata") {
+            html += '<table class="farm-table"><thead><tr><th>参数</th><th>SMART</th><th>FARM</th><th>结果</th></tr></thead><tbody>';
+            (f.compare || []).forEach(() => {
+              html += '<tr><td></td><td class="mono"></td><td class="mono"></td><td class="res"></td></tr>';
+            });
+            html += '</tbody></table>';
+          }
+          html += '<div class="farm-toggle" data-disk-idx="' + i + '">▸ FARM 原始日志</div>'
+            + '<pre class="farm-raw" data-disk-idx="' + i + '" style="display:none"></pre></div>';
+        } else {
+          html += '<div class="farm-skip">' + escapeHtml((f && f.reason) || "该盘不支持 FARM 日志，已跳过交叉校验") + '</div>';
+        }
+        // v1.40: 详细参数按钮 + 折叠表格
+        const attrs = dk.attributes || [];
+        if (attrs.length) {
+          const isSata = (dk.interface || "").toUpperCase() === "SATA";
+          html += '<div class="smart-detail-toggle" data-disk-idx="' + i + '">'
+            + '▸ 详细参数（' + attrs.length + ' 项）</div>';
+          html += '<div class="smart-detail" data-disk-idx="' + i + '" style="display:none">';
+          html += '<div class="smart-detail-actions">'
+            + '<button class="btn btn-sm smart-copy-btn" data-disk-idx="' + i + '">复制为文本</button>'
+            + '<button class="btn btn-sm smart-csv-btn" data-disk-idx="' + i + '">导出 CSV</button>'
+            + '</div>';
+          if (isSata) {
+            html += '<table class="smart-attr"><thead><tr>'
+              + '<th>ID#</th><th>ATTRIBUTE_NAME</th><th>FLAG</th>'
+              + '<th>VALUE</th><th>WORST</th><th>THRESH</th>'
+              + '<th>TYPE</th><th>UPDATED</th><th>WHEN_FAILED</th><th>RAW_VALUE</th>'
+              + '</tr></thead><tbody>';
+            attrs.forEach((a) => {
+              html += '<tr>'
+                + `<td class="mono"></td><td class="mono"></td><td class="mono"></td>`
+                + `<td class="mono"></td><td class="mono"></td><td class="mono"></td>`
+                + `<td></td><td></td><td></td><td class="mono raw"></td>`
+                + '</tr>';
+            });
+            html += '</tbody></table>';
+          } else {
+            // NVMe: key/value 列表
+            html += '<table class="smart-attr nvme"><tbody>';
+            attrs.forEach((a) => {
+              html += '<tr><td class="mono"></td><td class="v-cell mono"></td></tr>';
+            });
+            html += '</tbody></table>';
+          }
+          html += '</div>';
+        }
+        els[i].innerHTML = html;
+        els[i].classList.add(bad ? "bad" : "good");
+        els[i].querySelector(".smart-disk-dev").textContent = `${dk.device} · ${dk.model || dk.interface || ""}`;
+        const rowEls = els[i].querySelectorAll(".srow");
+        rows.forEach((r, k) => {
+          if (rowEls[k]) {
+            rowEls[k].querySelector(".k").textContent = r[0];
+            rowEls[k].querySelector(".v").textContent = r[1];
+          }
+        });
+        const warnEls = els[i].querySelectorAll(".smart-warn");
+        (dk.warnings || []).forEach((w, k) => { if (warnEls[k]) warnEls[k].textContent = "⚠ " + w; });
+        // v1.49: 填充 FARM 交叉校验表 + 原始日志
+        const farmBlock = els[i].querySelector(".farm-block");
+        if (farmBlock && dk.farm) {
+          const ftrs = farmBlock.querySelectorAll("tbody tr");
+          (dk.farm.compare || []).forEach((r, k) => {
+            const tds = ftrs[k]?.querySelectorAll("td");
+            if (!tds || tds.length < 4) return;
+            tds[0].textContent = r.name;
+            tds[1].textContent = r.smart ?? "—";
+            tds[2].textContent = r.farm ?? "—";
+            tds[3].textContent = r.match === false ? "✗ 不一致" : r.match === true ? "✓ 一致" : "—";
+            if (r.match === false) ftrs[k].classList.add("mismatch");
+          });
+          const rawEl = farmBlock.querySelector(".farm-raw");
+          if (rawEl) rawEl.textContent = dk.farm.raw || "";
+        }
+        // 填表：sata 10 列
+        if ((dk.interface || "").toUpperCase() === "SATA") {
+          const trs = els[i].querySelectorAll(".smart-detail .smart-attr tbody tr");
+          attrs.forEach((a, k) => {
+            const tds = trs[k]?.querySelectorAll("td");
+            if (!tds || tds.length < 10) return;
+            tds[0].textContent = a.id; tds[1].textContent = a.name; tds[2].textContent = a.flag;
+            tds[3].textContent = a.value; tds[4].textContent = a.worst; tds[5].textContent = a.thresh;
+            tds[6].textContent = a.type; tds[7].textContent = a.updated; tds[8].textContent = a.when_failed;
+            tds[9].textContent = a.raw;
+          });
+        } else {
+          const trs = els[i].querySelectorAll(".smart-detail .smart-attr tbody tr");
+          attrs.forEach((a, k) => {
+            const tds = trs[k]?.querySelectorAll("td");
+            if (!tds || tds.length < 2) return;
+            tds[0].textContent = a.name;
+            tds[1].textContent = a.value;
+          });
+        }
+      });
+      // 折叠/展开 + 复制 + CSV 导出（事件委托）
+      box.querySelectorAll(".smart-detail-toggle").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const i = btn.getAttribute("data-disk-idx");
+          const det = box.querySelector('.smart-detail[data-disk-idx="' + i + '"]');
+          if (!det) return;
+          const shown = det.style.display !== "none";
+          det.style.display = shown ? "none" : "";
+          btn.textContent = btn.textContent.replace(/^[▸▾]/, shown ? "▸" : "▾");
+        });
+      });
+      // v1.49: FARM 原始日志折叠/展开（事件绑定同款）
+      box.querySelectorAll(".farm-toggle").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const i = btn.getAttribute("data-disk-idx");
+          const raw = box.querySelector('.farm-raw[data-disk-idx="' + i + '"]');
+          if (!raw) return;
+          const shown = raw.style.display !== "none";
+          raw.style.display = shown ? "none" : "";
+          btn.textContent = btn.textContent.replace(/^[▸▾]/, shown ? "▸" : "▾");
+        });
+      });
+      const buildText = (dk) => {
+        const isSata = (dk.interface || "").toUpperCase() === "SATA";
+        const head = `${dk.device} · ${dk.model || ""} · SN:${dk.serial || ""} · ${dk.capacity || ""} · ${dk.health || ""}\n`;
+        if (isSata) {
+          const cols = ["ID#", "ATTRIBUTE_NAME", "FLAG", "VALUE", "WORST", "THRESH", "TYPE", "UPDATED", "WHEN_FAILED", "RAW_VALUE"];
+          const lines = [cols.join("\t")];
+          (dk.attributes || []).forEach((a) => {
+            lines.push([a.id, a.name, a.flag, a.value, a.worst, a.thresh, a.type, a.updated, a.when_failed, a.raw].join("\t"));
+          });
+          return head + lines.join("\n");
+        }
+        const lines = ["key\tvalue"];
+        (dk.attributes || []).forEach((a) => { lines.push(a.name + "\t" + a.value); });
+        return head + lines.join("\n");
+      };
+      const buildCsv = (dk) => {
+        const isSata = (dk.interface || "").toUpperCase() === "SATA";
+        const esc = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+        if (isSata) {
+          const cols = ["ID#", "ATTRIBUTE_NAME", "FLAG", "VALUE", "WORST", "THRESH", "TYPE", "UPDATED", "WHEN_FAILED", "RAW_VALUE"];
+          const lines = [cols.map(esc).join(",")];
+          (dk.attributes || []).forEach((a) => {
+            lines.push([a.id, a.name, a.flag, a.value, a.worst, a.thresh, a.type, a.updated, a.when_failed, a.raw].map(esc).join(","));
+          });
+          return lines.join("\r\n");
+        }
+        const lines = [["key", "value"].map(esc).join(",")];
+        (dk.attributes || []).forEach((a) => { lines.push([esc(a.name), esc(a.value)].join(",")); });
+        return lines.join("\r\n");
+      };
+      box.querySelectorAll(".smart-copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const i = parseInt(btn.getAttribute("data-disk-idx"), 10);
+          const dk = (disks || [])[i];
+          if (!dk) return;
+          try {
+            await navigator.clipboard.writeText(buildText(dk));
+            Status.toast("已复制", dk.device + " 的 SMART 详细参数已写入剪贴板", "ok");
+          } catch (e) {
+            Status.toast("复制失败", e.message || "无 clipboard 权限", "err");
+          }
+        });
+      });
+      box.querySelectorAll(".smart-csv-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const i = parseInt(btn.getAttribute("data-disk-idx"), 10);
+          const dk = (disks || [])[i];
+          if (!dk) return;
+          const csv = buildCsv(dk);
+          const isSata = (dk.interface || "").toUpperCase() === "SATA";
+          const fn = dk.device.replace(/[^\w.-]/g, "_") + (isSata ? "_smart.csv" : "_nvme_health.csv");
+          const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = fn;
+          document.body.appendChild(a); a.click();
+          setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 0);
+        });
+      });
+    }
+
+  // 打开弹窗/切换会话时：渲染当前会话自己的缓存（无缓存显示空态）
+  function smartShowSession() {
+    const box = document.getElementById("smart-result");
+    const summary = document.getElementById("smart-summary");
+    const cached = current ? smartCache[current] : null;
+    if (!cached) {
+      box.innerHTML = '<div class="srv-empty">' + (current
+        ? `此机器（${escapeHtml(smartMachineLabel(current))}）尚未检测，点击「开始检测」扫描其硬盘。<br>每台机器的检测结果相互独立保存。`
+        : "请先在左侧选择一个已连接的会话。") + "</div>";
+      summary.textContent = "";
+      summary.className = "srv-summary";
+      return;
+    }
+    smartRenderResult(cached.data, current);
+  }
+
+  // 会话切换钩子（selectSession 调用；弹窗开着就切到新机器的数据）
+  function smartOnSessionChange() {
+    if (smartModal.classList.contains("show")) smartShowSession();
+  }
+
+  function openSmartModal() {
+    smartModal.classList.add("show");
+    smartShowSession();
+  }
+  function closeSmartModal() { smartModal.classList.remove("show"); }
+  document.getElementById("btn-smart").addEventListener("click", openSmartModal);
+  document.getElementById("smart-close").addEventListener("click", closeSmartModal);
+  document.getElementById("smart-cancel").addEventListener("click", closeSmartModal);
+  document.getElementById("smart-check").addEventListener("click", async () => {
+    if (!current) {
+      Status.toast("请先选择会话", "左侧选择已连接的 NAS 会话后再检测", "warn");
+      return;
+    }
+    // v1.49d: 按钮 loading 态——转圈 + 禁用，检测完成后恢复（否则用户以为没点上）
+    const btn = document.getElementById("smart-check");
+    if (btn.classList.contains("loading")) return;  // 防重复点击
+    btn.classList.add("loading");
+    btn.disabled = true;
+    const sid = current;  // 固定发起检测的会话：中途切机器不串数据
+    const box = document.getElementById("smart-result");
+    const summary = document.getElementById("smart-summary");
+    box.innerHTML = `<div class="srv-empty">检测中…（${escapeHtml(smartMachineLabel(sid))} · 通过 sudo 执行 smartctl，逐盘读取 SMART + FARM 数据）</div>`;
+    summary.textContent = "";
+    try {
+      const r = await fetch("/api/smart?sid=" + encodeURIComponent(sid));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message);
+      const d = j.data || {};
+      smartCache[sid] = { data: d, ts: Date.now() };
+      // 检测期间用户可能已切到其他会话：只在仍停留在发起会话时才渲染
+      if (current === sid) smartRenderResult(d, sid);
+    } catch (e) {
+      if (current === sid) {
+        // v1.74：失败时置顶断连提示 + 恢复该机器上次成功数据（smartCache 按会话独立）
+        const cached = smartCache[sid];
+        if (cached) {
+          smartRenderResult(cached.data, sid);
+          box.insertAdjacentHTML("afterbegin", srvBannerHtml());
+          summary.textContent = "连接异常";
+          summary.className = "srv-summary bad";
+        } else {
+          box.innerHTML = srvBannerHtml() + '<div class="srv-empty bad">检测失败：' + escapeHtml(e.message) + '</div>';
+          summary.textContent = "检测失败";
+          summary.className = "srv-summary bad";
+        }
+      }
+    } finally {
+      btn.classList.remove("loading");
+      btn.disabled = false;
+    }
+  });
+
+  // ---------- 本地服务健康检测 ----------
+  async function checkHealth() {
+    try {
+      const r = await fetch("/api/health");
+      const j = await r.json();
+      if (j.ok) Status.setLocal("ok", "本地服务：运行中");
+      else Status.setLocal("fail", "本地服务：异常");
+    } catch (e) {
+      Status.setLocal("fail", "本地服务：已停止");
+      Status.toast("服务异常", "无法连接本地服务，请重启程序", "err");
+    }
+  }
+
+  // 弹窗头部拖动窗口（v1.37 重做）：
+  // 监听 .modal-head 的 mousedown，命中后调后端 window_start_drag() 触发 Win32 系统原生
+  // 移动循环（WM_NCLBUTTONDOWN HTCAPTION），与拖动系统标题栏完全一致。
+  // 为什么不复用 pywebview 原生机制：v1.36 给 .modal-head 加 pywebview-drag-region 类
+  // 复用了标题栏的 JS 拖动（mousemove → window.move），实测无法移动窗口——pywebview
+  // customize.js 在 WebView2 + 弹窗场景下未触发（细节未深究，但经验证在 v1.36 失效）。
+  // 系统原生路径不依赖 pywebview 内部行为，100% 可靠。
+  function initModalDrag() {
+    document.addEventListener("mousedown", function (e) {
+      if (!e.target || !e.target.closest) return;
+      const head = e.target.closest(".modal-head");
+      if (!head) return;
+      // 排除交互元素，避免误触（与之前一致）
+      if (e.target.closest("input,select,textarea,button,a,label")) return;
+      e.preventDefault();
+      try {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.window_start_drag) {
+          window.pywebview.api.window_start_drag();
+        }
+      } catch (err) {}
+    });
+  }
+
+  // 删除已保存连接：二次确认弹窗（不使用顶部 toast）
+  let pendingDelConn = null;
+  let confirmDelete = true; // 删除二次确认开关，默认开启；可在「设置」中关闭
+  let sftpAutoConnect = true; // v1.70：SFTP 默认连接开关，默认开启；可在「设置」中关闭（仅对新连接生效）
+  function openDelModal(c) {
+    if (confirmDelete === false) {
+      // 关闭提醒：直接删除，不弹窗
+      reallyDeleteSaved(c);
+      return;
+    }
+    pendingDelConn = c;
+    const nm = document.getElementById("del-name");
+    if (nm) nm.textContent = c.name || `${c.username}@${c.host}`;
+    const m = document.getElementById("del-modal");
+    if (m) m.classList.add("show");
+  }
+  function closeDelModal() {
+    pendingDelConn = null;
+    const m = document.getElementById("del-modal");
+    if (m) m.classList.remove("show");
+  }
+  async function reallyDeleteSaved(c) {
+    const curIdx = savedConns.indexOf(c);
+    if (curIdx >= 0) savedConns.splice(curIdx, 1);
+    try {
+      await fetch("/api/saved", {
+        method: "DELETE", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: c.host, port: c.port, username: c.username }),
+      });
+    } catch (e2) {}
+    renderSaved();
+  }
+  async function doDeleteSaved() {
+    const c = pendingDelConn;
+    if (!c) return;
+    await reallyDeleteSaved(c);
+    closeDelModal();
+  }
+  function initDelModal() {
+    const m = document.getElementById("del-modal");
+    if (!m) return;
+    const confirm = document.getElementById("del-confirm");
+    const cancel = document.getElementById("del-cancel");
+    const close = document.getElementById("del-close");
+    if (confirm) confirm.addEventListener("click", doDeleteSaved);
+    if (cancel) cancel.addEventListener("click", closeDelModal);
+    if (close) close.addEventListener("click", closeDelModal);
+    m.addEventListener("click", (e) => { if (e.target === m) closeDelModal(); });
+  }
+
+  // 左上角版本号（v1.59）：从 EXE 版本资源实时读取，与文件属性详细信息一致
+  async function initVersionBadge() {
+    try {
+      const r = await fetch("/api/version");
+      const j = await r.json();
+      if (j.ok && j.data && j.data.short) {
+        const el = document.getElementById("titlebar-ver");
+        if (el) {
+          el.textContent = j.data.short;
+          el.style.display = "";
+          el.title = "完整版本 " + (j.data.full || j.data.short);
+        }
+      }
+    } catch (e) { /* 版本号获取失败则不显示标签 */ }
+  }
+
+  async function init() {
+    await checkHealth();
+    initVersionBadge();
+    // 先载入保存的排序，再恢复服务端已有会话（程序未退出时刷新页面可保留）
+    loadOrder();
+    try {
+      const r = await fetch("/api/sessions");
+      const j = await r.json();
+      if (j.ok && j.data) j.data.forEach((s) => {
+        sessions[s.sid] = s;
+        if (!order.includes(s.sid)) order.push(s.sid);
+      });
+      persistOrder();
+      render();
+    } catch (e) {}
+    savedConns = await loadSaved();
+    renderSaved();
+    confirmDelete = readAppSettings().confirm_delete !== false;
+    // v1.70：SFTP 默认连接开关（全局，默认开启）。新建连接时随 /api/sessions 请求
+    // 由后端读取 SETTINGS 快照到会话；此变量仅用于设置面板回显与提示文案。
+    sftpAutoConnect = readAppSettings().sftp_auto_connect !== false;
+    applyUiSettings();
+    initTheme();
+    initTitlebar();
+    initWindowResizer();
+    initModalDrag();
+    initDelModal();
+    initScrollback();
+    initSidebarResizer();
+    setInterval(checkHealth, 15000);
+  }
+
+  init();
+})();

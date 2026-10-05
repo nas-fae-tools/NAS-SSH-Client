@@ -1,0 +1,502 @@
+"""
+speedtest_core — 外网打流测速模块（v1.44 新增）
+
+场景：FAE 现场测外网带宽。测速服务器（speedtest 账号）连上后不是 shell，
+而是一个交互式菜单程序：选择 1-4 启动对应公网节点的 iperf3 server，
+然后在打流端（本机 Windows / 已连接的 NAS 会话）执行 iperf3 -c 打流。
+
+为什么独立于现有 Session：
+    测速服务器是 force-command 菜单（无 shell、无 SFTP），且 host key 未知、
+    IP/密码会变——所以走独立连接 + 独立配置文件，不进 NAS 会话体系。
+
+连接实测（2026-09-05）：
+    asyncssh known_hosts=None + 密码认证可直连；create_process 后直接收到菜单；
+    stdin 写 "N\\n" 后返回 Server: <ip> / Example: iperf3 -c <ip> -p <port> -b 200M /
+    Server listening on <port>。
+
+对外 API（由 register(app, manager) 挂载）：
+    GET  /api/speedtest/config        读配置
+    POST /api/speedtest/config        存配置（host/port/username/password）
+    POST /api/speedtest/connect       连接并读取菜单
+    POST /api/speedtest/choose        {choice:"1"} 选节点，返回 server ip/port
+    GET  /api/speedtest/status        当前状态（idle/menu/ready + 最近输出）
+    POST /api/speedtest/disconnect    断开
+    POST /api/speedtest/iperf         {target:"local"|"nas", sid, direction:"up"|"down",
+                                       duration:10} 打流并返回解析结果
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import time
+
+import asyncssh
+from aiohttp import web
+
+# ---------------------------------------------------------------------------
+# 配置持久化：%APPDATA%\UGREEN\NAS-SSH-Client\speedtest.json
+# （与 settings.json / saved_connections.json 同目录）
+# ---------------------------------------------------------------------------
+DEFAULT_CFG = {
+    "host": "192.168.75.120",
+    "port": 22,
+    "username": "speedtest",
+    "password": "",
+}
+
+
+def _cfg_path():
+    base = os.environ.get("APPDATA")
+    if not base:
+        base = os.path.expanduser("~")
+    d = os.path.join(base, "UGREEN", "NAS-SSH-Client")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "speedtest.json")
+
+
+def load_cfg() -> dict:
+    cfg = dict(DEFAULT_CFG)
+    try:
+        with open(_cfg_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            cfg.update({k: v for k, v in data.items() if k in DEFAULT_CFG})
+    except Exception:  # noqa: BLE001
+        pass
+    cfg["port"] = int(cfg.get("port") or 22)
+    return cfg
+
+
+def save_cfg(cfg: dict) -> None:
+    data = {k: cfg.get(k, DEFAULT_CFG[k]) for k in DEFAULT_CFG}
+    try:
+        with open(_cfg_path(), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# ---------------------------------------------------------------------------
+# 会话状态（单例：同一时间只支持一个测速连接）
+# ---------------------------------------------------------------------------
+_ST: dict = {
+    "conn": None,        # asyncssh SSHClientConnection
+    "proc": None,        # SSHClientProcess（菜单交互）
+    "status": "idle",    # idle / connecting / menu / ready / error
+    "menu": "",          # 菜单原文
+    "server": None,      # {"ip": "110.42.12.215", "port": 30000, "raw": "..."}
+    "log": [],           # 最近输出（透传给前端日志区）
+    "node": "",          # 当前选择的节点描述
+    "last_choice": "",   # 最近一次选择的节点号（用于 server 失效后自动重选）
+}
+_LOCK = asyncio.Lock()
+
+MENU_END = "Enter your choice"
+READY_PAT = re.compile(r"Server:\s*([0-9.]+)")
+PORT_PATS = (re.compile(r"-p\s+(\d+)"), re.compile(r"listening on\s+(\d+)"))
+NODE_PAT = re.compile(r"^(\d+)\)\s*(.+)$", re.M)
+
+
+def _log(text: str) -> None:
+    _ST["log"].append(text)
+    if len(_ST["log"]) > 200:
+        del _ST["log"][:-200]
+
+
+async def _read_until(proc, patterns, timeout: float) -> str:
+    """循环读 stdout 直到任一 pattern 命中或超时，返回累计文本。"""
+    buf = ""
+    loop = asyncio.get_event_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        try:
+            chunk = await asyncio.wait_for(proc.stdout.read(4096), timeout=1.0)
+        except asyncio.TimeoutError:
+            continue
+        except Exception:  # noqa: BLE001
+            break
+        if not chunk:
+            break
+        buf += chunk
+        _log(chunk)
+        if any(p in buf for p in patterns):
+            return buf
+    return buf
+
+
+def _parse_nodes(menu_text: str) -> list:
+    nodes = []
+    for m in NODE_PAT.finditer(menu_text):
+        nodes.append({"choice": m.group(1), "desc": m.group(2).strip()})
+    return nodes
+
+
+async def _do_connect() -> dict:
+    cfg = load_cfg()
+    if not cfg.get("password"):
+        return {"ok": False, "error": "未配置密码：请先在设置里填写测速服务器密码"}
+    conn = await asyncssh.connect(
+        cfg["host"], port=cfg["port"], username=cfg["username"],
+        password=cfg["password"],
+        known_hosts=None,  # 测速服务器 host key 未预置，跳过首次确认
+        connect_timeout=12,
+        client_version="SSH-2.0-OpenSSH_8.9",
+    )
+    proc = await conn.create_process(term_type="xterm")
+    _ST["conn"], _ST["proc"] = conn, proc
+    menu = await _read_until(proc, (MENU_END,), timeout=10)
+    _ST["menu"] = menu
+    nodes = _parse_nodes(menu)
+    if not nodes:
+        await _do_disconnect()
+        return {"ok": False, "error": "连接成功但未读到节点菜单，输出见日志区", "log": "\n".join(_ST["log"])}
+    _ST["status"] = "menu"
+    return {"ok": True, "status": "menu", "nodes": nodes, "menu": menu}
+
+
+async def _do_disconnect() -> None:
+    for k in ("proc", "conn"):
+        obj = _ST.get(k)
+        if obj is not None:
+            try:
+                obj.close()
+            except Exception:  # noqa: BLE001
+                pass
+        _ST[k] = None
+    _ST["status"] = "idle"
+    _ST["server"] = None
+    _ST["node"] = ""
+
+
+async def _do_choose(choice: str) -> dict:
+    proc = _ST.get("proc")
+    if proc is None or _ST["status"] != "menu":
+        return {"ok": False, "error": "当前未处于菜单状态，请先连接"}
+    proc.stdin.write(choice.strip() + "\n")
+    try:
+        await proc.stdin.drain()
+    except Exception:  # noqa: BLE001
+        pass
+    # 等到 "Server listening" 才算节点就绪（Example 行里含 "iperf3" 字样，
+    # 不能作为就绪标志——曾导致打流时 server 尚未监听、connection refused）
+    out = await _read_until(proc, ("Server listening", "iperf3: error", "error"), timeout=20)
+    m = READY_PAT.search(out)
+    if not m:
+        return {"ok": False, "error": "未解析到 iperf3 服务器地址，输出见日志区", "log": "\n".join(_ST["log"])}
+    if "Server listening" not in out:
+        # 有地址但未见监听确认：等一小段让 server 完成启动，失败由打流端预检兜底
+        extra = await _read_until(proc, ("Server listening",), timeout=6)
+        out += extra
+    ip = m.group(1)
+    port = 5201
+    for p in PORT_PATS:
+        pm = p.search(out)
+        if pm:
+            port = int(pm.group(1))
+            break
+    # 节点描述：从菜单里取对应行
+    node = ""
+    for n in _parse_nodes(_ST.get("menu", "")):
+        if n["choice"] == choice.strip():
+            node = n["desc"]
+            break
+    _ST["status"] = "ready"
+    _ST["server"] = {"ip": ip, "port": port, "raw": out}
+    _ST["node"] = node
+    _ST["last_choice"] = choice.strip()
+    return {"ok": True, "status": "ready", "server": _ST["server"], "node": node}
+
+
+# ---------------------------------------------------------------------------
+# iperf3 打流
+# ---------------------------------------------------------------------------
+async def _tcp_probe_local(ip: str, port: int, timeout: float = 4.0) -> bool:
+    try:
+        _, w = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout=timeout)
+        w.close()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _tcp_probe_nas(session, ip: str, port: int) -> bool:
+    try:
+        pre = ("timeout 6 bash -c 'echo > /dev/tcp/%s/%d' 2>/dev/null && echo __OPEN__ || echo __BLOCKED__"
+               % (ip, port))
+        r = await session._sudo_capture(pre, timeout=15)
+        return "__OPEN__" in r
+    except Exception:  # noqa: BLE001
+        return True  # 预检失败不拦截，让 iperf3 自己报
+
+
+async def _recover_server():
+    """节点 server 是「一次性单连接」实例：任何 TCP 连接（包括探活）都会消耗它。
+    所以不做预检——打流遇到 refused 时重连测速服务器并重选同一节点，返回新 server。"""
+    choice = _ST.get("last_choice")
+    if not choice:
+        return None
+    try:
+        await _do_disconnect()
+        r = await _do_connect()
+        if not r.get("ok"):
+            return None
+        r = await _do_choose(choice)
+        return r.get("server") if r.get("ok") else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _fmt_bps(bps: float) -> str:
+    if bps >= 1e9:
+        return "%.2f Gbps" % (bps / 1e9)
+    return "%.1f Mbps" % (bps / 1e6)
+
+
+def _parse_iperf_json(txt: str, direction: str) -> dict:
+    """iperf3 -J 输出解析：上行取 sum_sent，下行(-R)取 sum_received。"""
+    data = json.loads(txt)
+    end = data.get("end") or {}
+    err = data.get("error")
+    if err:
+        return {"ok": False, "error": str(err)}
+    key = "sum_sent" if direction == "up" else "sum_received"
+    s = end.get(key) or {}
+    bps = s.get("bits_per_second") or 0
+    result = {
+        "ok": True,
+        "direction": direction,
+        "bps": bps,
+        "human": _fmt_bps(bps),
+    }
+    if direction == "up" and "retransmits" in s:
+        result["retransmits"] = s.get("retransmits")
+    # 本机 / NAS 的 sender/receiver CPU（有则带出）
+    return result
+
+
+async def _iperf_local(server_ip: str, server_port: int, duration: int, direction: str) -> dict:
+    # 公司安全策略只放行 ugreen- 前缀的可执行文件，优先找 ugreen-iperf3.exe
+    exe = shutil.which("ugreen-iperf3") or shutil.which("iperf3")
+    if not exe:
+        return {"ok": False, "error": "本机未安装 iperf3。请下载 iperf3.exe 并加入 PATH（公司电脑请改名为 ugreen-iperf3.exe），或改用 NAS 会话打流。"}
+    args = [exe, "-J", "-c", server_ip, "-p", str(server_port), "-t", str(duration)]
+    if direction == "down":
+        args.append("-R")
+    t0 = time.time()
+
+    # 用「文件重定向」而非 PIPE：PyInstaller windowed（GUI）进程的 PIPE 句柄
+    # 继承不可靠（实测 stdout 拿不到任何数据）；文件句柄继承可靠。
+    # 另注意：cygwin 版 iperf3 的错误信息写在 JSON stdout 的 error 字段，stderr 为空。
+    import subprocess as sp
+    import tempfile
+
+    fd_out, path_out = tempfile.mkstemp(suffix=".json", prefix="iperf_")
+    fd_err, path_err = tempfile.mkstemp(suffix=".err", prefix="iperf_")
+    os.close(fd_out), os.close(fd_err)
+    try:
+        def _run_sync():
+            try:
+                with open(path_out, "wb") as fo, open(path_err, "wb") as fe:
+                    p = sp.run(args, stdout=fo, stderr=fe, timeout=duration + 30)
+                return p.returncode, None
+            except sp.TimeoutExpired:
+                return None, "timeout"
+
+        rc, to_err = await asyncio.to_thread(_run_sync)
+        if to_err:
+            return {"ok": False, "error": "iperf3 执行超时（%ds）" % (duration + 30)}
+        txt = open(path_out, "rb").read().decode("utf-8", "ignore")
+        err_txt = open(path_err, "rb").read().decode("utf-8", "ignore")
+    finally:
+        for p_ in (path_out, path_err):
+            try:
+                os.remove(p_)
+            except OSError:
+                pass
+
+    # 优先按 JSON 解析（rc!=0 时错误也常在 JSON 的 error 字段里）
+    if txt.strip().startswith("{"):
+        r = _parse_iperf_json(txt, direction)
+        if r.get("ok"):
+            r["elapsed"] = round(time.time() - t0, 1)
+            return r
+        return {"ok": False, "error": r.get("error") or "iperf3 报错（详见 JSON 输出）"}
+    if rc != 0 or not txt.strip():
+        return {"ok": False, "error": "iperf3 退出码 %s：%s" % (
+            rc, err_txt[:300] or "无输出（节点可能已失效，请重新选节点）")}
+    return {"ok": False, "error": "iperf3 输出异常：" + txt[:200]}
+
+
+async def _iperf_nas(session, server_ip: str, server_port: int,
+                     duration: int, direction: str) -> dict:
+    if session is None:
+        return {"ok": False, "error": "NAS 会话不存在或已断开，请先在主界面连接 NAS"}
+    # 先确认 NAS 上有 iperf3
+    try:
+        has = await session._sudo_capture("command -v iperf3 || echo __NO__", timeout=15)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "无法在 NAS 上执行命令：%s" % e}
+    if "__NO__" in has:
+        return {"ok": False, "error": "NAS 上未安装 iperf3。可在 NAS 终端执行：apt install iperf3（或 opkg install iperf3）"}
+    args = "timeout %d iperf3 -J -c %s -p %d -t %d" % (duration + 15, server_ip, server_port, duration)
+    if direction == "down":
+        args += " -R"
+    try:
+        txt = await session._sudo_capture(args, timeout=duration + 40)
+    except asyncio.TimeoutError:
+        return {"ok": False, "error": "NAS 上 iperf3 执行超时（节点可能中途失联），可换节点或降低时长重试"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "NAS 打流失败：%s" % (e or type(e).__name__)}
+    txt = txt.strip()
+    if not txt.startswith("{"):
+        return {"ok": False, "error": "NAS iperf3 输出异常：" + txt[:300]}
+    r = _parse_iperf_json(txt, direction)
+    return r
+
+
+# ---------------------------------------------------------------------------
+# HTTP handlers
+# ---------------------------------------------------------------------------
+def _safe(d: dict, mask_pw: bool = True) -> dict:
+    out = dict(d)
+    if mask_pw and out.get("password"):
+        out["password"] = out["password"][:2] + "***"
+    return out
+
+
+async def _json_body(request: web.Request) -> dict:
+    try:
+        return await request.json()
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+async def h_config_get(request: web.Request) -> web.Response:
+    return web.json_response({"ok": True, "data": _safe(load_cfg())})
+
+
+async def h_config_post(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    cfg = load_cfg()
+    for k in DEFAULT_CFG:
+        if k in body and body[k] not in (None, ""):
+            cfg[k] = body[k]
+    if "password" in body and body["password"] == "":  # 允许显式清空密码
+        cfg["password"] = ""
+    cfg["port"] = int(cfg.get("port") or 22)
+    save_cfg(cfg)
+    return web.json_response({"ok": True, "data": _safe(load_cfg())})
+
+
+async def h_connect(request: web.Request) -> web.Response:
+    async with _LOCK:
+        if _ST["status"] in ("menu", "ready"):
+            return web.json_response({"ok": False, "error": "已有测速连接，请先断开"})
+        _ST["log"] = []
+        _ST["status"] = "connecting"
+        try:
+            r = await _do_connect()
+        except asyncssh.PermissionDenied:
+            await _do_disconnect()
+            r = {"ok": False, "error": "认证失败：用户名或密码错误"}
+        except Exception as e:  # noqa: BLE001
+            await _do_disconnect()
+            r = {"ok": False, "error": "连接失败：%s: %s" % (type(e).__name__, e)}
+        if not r.get("ok"):
+            _ST["status"] = "error"
+        return web.json_response(r)
+
+
+async def h_choose(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    choice = str(body.get("choice") or "").strip()
+    if not choice:
+        return web.json_response({"ok": False, "error": "缺少 choice"})
+    async with _LOCK:
+        r = await _do_choose(choice)
+        return web.json_response(r)
+
+
+async def h_status(request: web.Request) -> web.Response:
+    nodes = _parse_nodes(_ST.get("menu", "")) if _ST["status"] == "menu" else []
+    return web.json_response({
+        "ok": True,
+        "data": {
+            "status": _ST["status"],
+            "nodes": nodes,
+            "server": _ST["server"],
+            "node": _ST["node"],
+            "log": "\n".join(_ST["log"])[-4000:],
+        },
+    })
+
+
+async def h_disconnect(request: web.Request) -> web.Response:
+    async with _LOCK:
+        await _do_disconnect()
+        return web.json_response({"ok": True, "status": "idle"})
+
+
+async def h_iperf(request: web.Request) -> web.Response:
+    body = await _json_body(request)
+    target = body.get("target") or "local"
+    direction = body.get("direction") or "up"
+    if direction not in ("up", "down"):
+        direction = "up"
+    try:
+        duration = max(3, min(60, int(body.get("duration") or 10)))
+    except Exception:  # noqa: BLE001
+        duration = 10
+
+    session = None
+    if target == "nas":
+        session = request.app.get("_st_manager") and request.app["_st_manager"].get(body.get("sid") or "")
+        if session is None:
+            return web.json_response({"ok": False, "error": "NAS 会话不存在或已断开，请先在主界面连接 NAS"})
+
+    def _is_refused(res: dict) -> bool:
+        s = str(res.get("error", "")).lower()
+        return ("refused" in s or "unable to connect" in s)
+
+    async def _run(srv):
+        if target == "nas":
+            return await _iperf_nas(session, srv["ip"], srv["port"], duration, direction)
+        return await _iperf_local(srv["ip"], srv["port"], duration, direction)
+
+    # 第一次直接打流（server 单连接，禁止任何预检连接消耗它）
+    srv = _ST.get("server")
+    if not srv:
+        return web.json_response({"ok": False, "error": "尚未选择节点，请先连接并选择测速节点"})
+    r = await _run(srv)
+    if not r.get("ok") and _is_refused(r):
+        # server 已失效：自动重连 + 重选同一节点，重试一次
+        srv2 = await _recover_server()
+        if srv2:
+            r = await _run(srv2)
+            if not r.get("ok") and _is_refused(r):
+                r["error"] = (r.get("error") or "") + "（重选后仍拒绝连接，请稍后重新连接测速服务器再试）"
+        else:
+            r["error"] = (r.get("error") or "") + "（自动重选失败，请重新连接测速服务器并选择节点）"
+    if not r.get("ok"):
+        r["error"] = (r.get("error") or "") + "（提示：节点 server 为一次性实例，每次测速都会自动重新选节点）"
+    r["server"] = _ST.get("server") or srv
+    r["node"] = _ST.get("node", "")
+    return web.json_response(r)
+
+
+# ---------------------------------------------------------------------------
+# 注册入口：main.py 启动时调用 speedtest_core.register(app, manager)
+# ---------------------------------------------------------------------------
+def register(app: web.Application, manager) -> None:
+    app["_st_manager"] = manager
+    r = app.router
+    r.add_get("/api/speedtest/config", h_config_get)
+    r.add_post("/api/speedtest/config", h_config_post)
+    r.add_post("/api/speedtest/connect", h_connect)
+    r.add_post("/api/speedtest/choose", h_choose)
+    r.add_get("/api/speedtest/status", h_status)
+    r.add_post("/api/speedtest/disconnect", h_disconnect)
+    r.add_post("/api/speedtest/iperf", h_iperf)

@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>外网打流测速</title>
+<style>
+  :root {
+    --bg: #14161a; --panel: #1d2129; --panel2: #232833; --line: #2e3542;
+    --fg: #d8dee9; --muted: #8a93a5; --accent: #4f8cff; --ok: #3fbf6f;
+    --warn: #e5b567; --err: #e5654f; --mono: Consolas, "Courier New", monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f5f6f8; --panel: #ffffff; --panel2: #eef1f5; --line: #d8dde5;
+      --fg: #24292f; --muted: #6a7383; --accent: #2f6fe4; --ok: #1f9d55;
+      --warn: #b8860b; --err: #c9402a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 13px/1.55 "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--panel);
+    position: sticky; top: 0; z-index: 5;
+  }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+  .badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 10px;
+    background: var(--panel2); color: var(--muted); border: 1px solid var(--line);
+  }
+  .badge.menu { color: var(--warn); border-color: var(--warn); }
+  .badge.ready { color: var(--ok); border-color: var(--ok); }
+  .badge.error { color: var(--err); border-color: var(--err); }
+  main { padding: 12px 14px 40px; max-width: 860px; margin: 0 auto; }
+  section {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 12px; margin-bottom: 12px;
+  }
+  section h2 { font-size: 12px; margin: 0 0 10px; color: var(--muted); font-weight: 600; letter-spacing: .5px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 11px; color: var(--muted); }
+  input, select {
+    background: var(--panel2); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 5px; padding: 5px 8px; font-size: 12.5px; min-width: 90px;
+  }
+  input#cfg-host { min-width: 170px; }
+  button {
+    background: var(--panel2); color: var(--fg); border: 1px solid var(--line);
+    border-radius: 5px; padding: 5px 12px; font-size: 12.5px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { border-color: var(--err); color: var(--err); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .nodes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .node-btn { text-align: left; padding: 9px 11px; line-height: 1.4; }
+  .node-btn .no { color: var(--accent); font-weight: 700; margin-right: 6px; }
+  .server-card {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    background: var(--panel2); border: 1px solid var(--ok); border-radius: 8px; padding: 10px 12px;
+  }
+  .server-card .ip { font-family: var(--mono); font-size: 17px; font-weight: 700; color: var(--ok); }
+  .server-card .node-desc { color: var(--muted); font-size: 12px; }
+  .cmd {
+    font-family: var(--mono); font-size: 12px; background: var(--bg);
+    border: 1px dashed var(--line); border-radius: 5px; padding: 6px 9px; margin-top: 8px;
+    display: flex; justify-content: space-between; gap: 8px; align-items: center; color: var(--muted);
+  }
+  .result {
+    font-family: var(--mono); font-size: 16px; font-weight: 700; color: var(--accent);
+    padding: 8px 0 0;
+  }
+  .result.ok { color: var(--ok); }
+  .result.err { color: var(--err); font-size: 12.5px; font-weight: 400; }
+  #log {
+    font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+    padding: 8px; height: 130px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+  }
+  .muted { color: var(--muted); font-size: 12px; }
+  .hidden { display: none !important; }
+  .spin {
+    display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line);
+    border-top-color: var(--accent); border-radius: 50%; animation: r 0.8s linear infinite;
+  }
+  @keyframes r { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚀 外网打流测速</h1>
+  <span class="badge" id="st-badge">未连接</span>
+  <span style="flex:1"></span>
+  <button id="btn-top-disconnect" class="danger hidden">断开</button>
+</header>
+<main>
+  <!-- 1. 服务器配置 -->
+  <section>
+    <h2>① 测速服务器配置（IP / 密码变了在这里改）</h2>
+    <div class="row">
+      <div class="field"><label>服务器 IP</label><input id="cfg-host" placeholder="192.168.75.120"></div>
+      <div class="field"><label>端口</label><input id="cfg-port" value="22" style="width:70px"></div>
+      <div class="field"><label>用户名</label><input id="cfg-user" placeholder="speedtest"></div>
+      <div class="field"><label>密码</label><input id="cfg-pass" type="password" placeholder="密码" style="min-width:180px"></div>
+      <button id="btn-save">保存配置</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="btn-connect" class="primary">连接测速服务器</button>
+      <span class="muted" id="conn-tip">连接后自动读取节点菜单。首次连接无需手动确认指纹。</span>
+    </div>
+  </section>
+
+  <!-- 2. 节点选择 -->
+  <section id="sec-nodes" class="hidden">
+    <h2>② 选择测速节点（点击即启动该节点的 iperf3 server）</h2>
+    <div class="nodes" id="nodes"></div>
+  </section>
+
+  <!-- 3. 打流 -->
+  <section id="sec-ready" class="hidden">
+    <h2>③ 打流测速</h2>
+    <div class="server-card">
+      <span>iperf3 服务器</span>
+      <span class="ip" id="srv-addr">-</span>
+      <span class="node-desc" id="srv-node"></span>
+      <span style="flex:1"></span>
+      <button id="btn-copy-cmd" title="复制 iperf3 命令行">复制命令</button>
+    </div>
+    <div class="cmd">
+      <span id="cmd-text">iperf3 -c - -p -</span>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="field"><label>打流端</label>
+        <select id="pf-target">
+          <option value="local">本机（Windows）</option>
+          <option value="nas">NAS 会话</option>
+        </select>
+      </div>
+      <div class="field hidden" id="nas-sel-wrap"><label>NAS 会话</label>
+        <select id="pf-sid"></select>
+      </div>
+      <div class="field"><label>方向</label>
+        <select id="pf-dir">
+          <option value="up">上行（本端 → 服务器）</option>
+          <option value="down">下行（服务器 → 本端）</option>
+        </select>
+      </div>
+      <div class="field"><label>时长（秒）</label><input id="pf-dur" value="10" style="width:64px"></div>
+      <button id="btn-iperf" class="primary">开始打流</button>
+    </div>
+    <div class="result" id="pf-result"></div>
+    <div class="muted" id="pf-hint">上行 = NAS/本机向公网服务器发送；下行用 -R 反向。打流期间服务器连接保持。</div>
+  </section>
+
+  <!-- 4. 日志 -->
+  <section>
+    <h2>原始输出</h2>
+    <div id="log">（服务器原始输出会显示在这里）</div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = { status: "idle", server: null };
+
+function setBadge(st) {
+  const b = $("st-badge");
+  const map = { idle: ["未连接", ""], connecting: ["连接中…", "menu"], menu: ["已连接 · 选节点", "menu"],
+                ready: ["节点就绪 · 可打流", "ready"], error: ["出错", "error"] };
+  const [txt, cls] = map[st] || [st, ""];
+  b.textContent = txt; b.className = "badge " + cls;
+  $("btn-top-disconnect").classList.toggle("hidden", st === "idle");
+}
+
+function log(text) { if (!text) return; const el = $("log"); el.textContent += text; el.scrollTop = el.scrollHeight; }
+
+function renderNodes(nodes) {
+  const box = $("nodes"); box.innerHTML = "";
+  (nodes || []).forEach(n => {
+    const b = document.createElement("button");
+    b.className = "node-btn";
+    b.innerHTML = '<span class="no">' + n.choice + ')</span>' + n.desc;
+    b.onclick = () => choose(n.choice, b);
+    box.appendChild(b);
+  });
+}
+
+function renderReady(server, node) {
+  state.server = server;
+  $("sec-ready").classList.remove("hidden");
+  $("sec-nodes").classList.add("hidden");
+  $("srv-addr").textContent = server.ip + " : " + server.port;
+  $("srv-node").textContent = node ? "· " + node : "";
+  const cmd = "iperf3 -c " + server.ip + " -p " + server.port + " -b 200M";
+  $("cmd-text").textContent = cmd;
+  $("pf-result").textContent = "";
+  $("pf-result").className = "result";
+}
+
+async function api(path, body) {
+  const opt = body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+                    : {};
+  const r = await fetch(path, opt);
+  return r.json();
+}
+
+async function refreshStatus() {
+  try {
+    const r = await api("/api/speedtest/status");
+    const d = r.data || {};
+    state.status = d.status; setBadge(d.status);
+    if (d.status === "menu") { renderNodes(d.nodes); $("sec-nodes").classList.remove("hidden"); }
+    if (d.status === "ready" && d.server) { renderReady(d.server, d.node); }
+    if (d.log) { $("log").textContent = ""; log(d.log); }
+  } catch (e) { /* 服务未就绪 */ }
+}
+
+async function loadConfig() {
+  const r = await api("/api/speedtest/config");
+  if (r.ok) {
+    $("cfg-host").value = r.data.host; $("cfg-port").value = r.data.port;
+    $("cfg-user").value = r.data.username; $("cfg-pass").value = ""; $("cfg-pass").placeholder = r.data.password ? "已保存（留空不变）" : "未设置";
+  }
+}
+
+$("btn-save").onclick = async () => {
+  const body = { host: $("cfg-host").value.trim(), port: +$("cfg-port").value || 22,
+                 username: $("cfg-user").value.trim() };
+  const pw = $("cfg-pass").value;
+  if (pw) body.password = pw;
+  const r = await api("/api/speedtest/config", body);
+  $("conn-tip").textContent = r.ok ? "配置已保存到本机（%APPDATA%\\UGREEN\\NAS-SSH-Client\\speedtest.json）" : "保存失败";
+};
+
+$("btn-connect").onclick = async () => {
+  setBadge("connecting");
+  $("conn-tip").innerHTML = '<span class="spin"></span> 连接中…';
+  await $("btn-save").onclick(); // 先保存再连，密码改动不丢
+  const r = await api("/api/speedtest/connect");
+  if (r.ok) {
+    state.status = "menu"; setBadge("menu");
+    renderNodes(r.nodes); $("sec-nodes").classList.remove("hidden");
+    $("conn-tip").textContent = "已连接，请选择节点";
+    refreshStatus();
+  } else {
+    setBadge("error");
+    $("conn-tip").textContent = r.error || "连接失败";
+    refreshStatus();
+  }
+};
+
+async function choose(choice, btn) {
+  if (btn) { btn.disabled = true; btn.textContent += " …"; }
+  const r = await api("/api/speedtest/choose", { choice });
+  if (r.ok) {
+    setBadge("ready"); renderReady(r.server, r.node);
+  } else {
+    $("pf-result").className = "result err"; $("pf-result").textContent = r.error || "选择节点失败";
+  }
+  refreshStatus();
+}
+
+async function loadSessions() {
+  try {
+    const r = await api("/api/sessions");
+    const list = (r.data || []).filter(s => (s.status === "connected" || s.connected || true));
+    const sel = $("pf-sid"); sel.innerHTML = "";
+    list.forEach(s => {
+      const o = document.createElement("option");
+      o.value = s.sid; o.textContent = (s.name || s.host) + (s.host ? "（" + s.host + "）" : "");
+      sel.appendChild(o);
+    });
+  } catch (e) { /* ignore */ }
+}
+
+$("pf-target").onchange = () => {
+  const nas = $("pf-target").value === "nas";
+  $("nas-sel-wrap").classList.toggle("hidden", !nas);
+  if (nas) loadSessions();
+};
+
+$("btn-copy-cmd").onclick = () => {
+  navigator.clipboard.writeText($("cmd-text").textContent).then(
+    () => { $("btn-copy-cmd").textContent = "已复制"; setTimeout(() => $("btn-copy-cmd").textContent = "复制命令", 1200); });
+};
+
+$("btn-iperf").onclick = async () => {
+  const btn = $("btn-iperf");
+  btn.disabled = true;
+  $("pf-result").className = "result";
+  $("pf-result").innerHTML = '<span class="spin"></span> 打流中，请稍候（约 ' + (+$("pf-dur").value || 10) + 's）…';
+  const r = await api("/api/speedtest/iperf", {
+    target: $("pf-target").value, sid: $("pf-sid").value,
+    direction: $("pf-dir").value, duration: +$("pf-dur").value || 10,
+  });
+  btn.disabled = false;
+  if (r.ok) {
+    const dirTxt = r.direction === "up" ? "上行" : "下行";
+    const extra = r.retransmits != null ? " · 重传 " + r.retransmits : "";
+    $("pf-result").className = "result ok";
+    $("pf-result").textContent = "✓ " + dirTxt + " " + r.human + extra + (r.node ? " · " + r.node : "");
+  } else {
+    $("pf-result").className = "result err";
+    $("pf-result").textContent = r.error || "打流失败";
+  }
+};
+
+$("btn-top-disconnect").onclick = async () => {
+  await api("/api/speedtest/disconnect");
+  state.status = "idle"; setBadge("idle");
+  $("sec-nodes").classList.add("hidden"); $("sec-ready").classList.add("hidden");
+  $("nodes").innerHTML = "";
+  refreshStatus();
+};
+
+loadConfig().then(refreshStatus);
+</script>
+</body>
+</html>

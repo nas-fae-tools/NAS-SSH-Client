@@ -1,0 +1,4 @@
+aiohttp>=3.9
+asyncssh>=2.16
+PyInstaller>=6.0
+pywebview>=5.0

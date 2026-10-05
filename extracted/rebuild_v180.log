@@ -1,0 +1,19 @@
+[INFO] main 编译 OK: marshal=121149 zlib=51781
+[INFO] ssh_core 编译 OK
+[INFO] 新 PYZ 大小 = 6645342
+[INFO] public\index.html: src=18878
+[INFO] public\js\app.js: src=91462
+[INFO] public\js\sftp.js: src=16468
+[INFO] public\js\tool.js: src=49572
+[INFO] public\js\terminal.js: src=17952
+[INFO] public\js\device.js: src=17742
+[INFO] public\js\status.js: src=2086
+[INFO] public\css\style.css: src=52926
+[OK] 拼接完成, dst=C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.80.new.exe size=20302786
+[VERIFY] dst entries = 325
+[VERIFY] main: bcache 路由 + 停用开关 + 版本接口 + v1.66 端口随机化全保留
+[VERIFY] PYZ: 历史功能全保留
+[VERIFY] 前端: 回归全保留 + v1.80 Toast 优化全到位
+[VERIFY] 非替换 entry 不一致数 = 0 / 315
+[VERSION] 已将 1.79.2026.918-1626 -> 1.80.2026.918-1635 (替换 2 处)
+[DONE] C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.80.new.exe

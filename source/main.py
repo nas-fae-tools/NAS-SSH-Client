@@ -1,0 +1,2282 @@
+"""NAS SSH 客户端 —— 后端服务（aiohttp + asyncssh）+ 原生独立窗口（pywebview）。
+
+启动后在本机监听一个端口运行后端服务，并用 pywebview 把网页 UI 装载进
+一个真正的 Windows 原生独立窗口（非浏览器标签页）；通过 WebSocket 透传
+交互式 Shell、通过 REST 提供 SFTP 文件传输。
+"""
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import os
+import random
+import re
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+import webview  # pywebview：把网页 UI 装载进原生独立窗口
+from aiohttp import web, WSMsgType
+
+from ssh_core import (
+    SessionManager,
+    parse_connection,
+    probe,
+)
+
+# ---- 集中声明 Win32 API 原型（64 位安全） ----
+# 不声明 argtypes/restype 时，ctypes 默认 HWND(64 位指针) 会被当作 32 位 c_int 截断，
+# 导致 SetWindowLongW/SetWindowPos 操作非法句柄 → 原生 access violation → 进程崩溃。
+# HWND 一律用 c_void_p（随平台为 8 字节），LONG 用 c_long，BOOL 用 c_int。
+try:
+    _u32 = ctypes.windll.user32
+    _k32 = ctypes.windll.kernel32
+    _HWND = ctypes.c_void_p
+    _LONG = ctypes.c_long
+    _BOOL = ctypes.c_int
+    _DWORD = ctypes.wintypes.DWORD
+
+    _u32.FindWindowW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    _u32.FindWindowW.restype = _HWND
+
+    _u32.IsWindow.argtypes = [_HWND]
+    _u32.IsWindow.restype = _BOOL
+
+    _u32.GetWindowRect.argtypes = [_HWND, ctypes.c_void_p]
+    _u32.GetWindowRect.restype = _BOOL
+
+    _u32.SetWindowLongW.argtypes = [_HWND, _LONG, _LONG]
+    _u32.SetWindowLongW.restype = _LONG
+
+    _u32.GetWindowLongW.argtypes = [_HWND, _LONG]
+    _u32.GetWindowLongW.restype = _LONG
+
+    _u32.SetWindowPos.argtypes = [
+        _HWND, _HWND, _LONG, _LONG, _LONG, _LONG, ctypes.wintypes.UINT,
+    ]
+    _u32.SetWindowPos.restype = _BOOL
+
+    _u32.IsZoomed.argtypes = [_HWND]
+    _u32.IsZoomed.restype = _BOOL
+
+    _u32.ShowWindow.argtypes = [_HWND, ctypes.c_int]
+    _u32.ShowWindow.restype = _BOOL
+
+    _u32.SetForegroundWindow.argtypes = [_HWND]
+    _u32.SetForegroundWindow.restype = _BOOL
+
+    _u32.GetDpiForSystem.argtypes = []
+    _u32.GetDpiForSystem.restype = ctypes.c_uint
+
+    _u32.MonitorFromWindow.argtypes = [_HWND, _DWORD]
+    _u32.MonitorFromWindow.restype = _HWND
+
+    _u32.GetMonitorInfoW.argtypes = [_HWND, ctypes.c_void_p]
+    _u32.GetMonitorInfoW.restype = _BOOL
+
+    _k32.CreateMutexW.argtypes = [ctypes.c_void_p, _BOOL, ctypes.c_wchar_p]
+    _k32.CreateMutexW.restype = _HWND
+
+    _k32.GetLastError.argtypes = []
+    _k32.GetLastError.restype = ctypes.c_uint
+
+    _k32.CloseHandle.argtypes = [_HWND]
+    _k32.CloseHandle.restype = _BOOL
+except Exception:  # noqa: BLE001
+    # 非 Windows 平台或声明失败时不致命，仅最大化相关功能不可用
+    pass
+
+BASE_DIR = Path(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))))
+PUBLIC_DIR = BASE_DIR / "public"
+
+# 保存连接的本地持久化文件：统一放在 %APPDATA%\UGREEN\NAS-SSH-Client\ 下，
+# 避免把配置文件散落到 EXE 所在目录（尤其是桌面）影响整洁。
+def _app_data_dir() -> Path:
+    try:
+        base = os.environ.get("APPDATA")
+        if base:
+            d = Path(base) / "UGREEN" / "NAS-SSH-Client"
+        else:
+            # 非 Windows 或未设置时的回退
+            d = Path.home() / ".ugreen" / "nas-ssh-client"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    except Exception:  # noqa: BLE001
+        # 极端情况下退回到临时目录，保证程序可用
+        fallback = Path(os.environ.get("TEMP", ".")) / "ugreen-nas-ssh"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+SAVED_CONN_FILE = _app_data_dir() / "saved_connections.json"
+THEME_FILE = _app_data_dir() / "theme.json"
+SETTINGS_FILE = _app_data_dir() / "settings.json"
+
+# UI 状态默认值：窗口尺寸、界面百分比、已保存连接高度比例、终端缓冲行数。
+# 这些值在启动时读取并注入前端；用户调整后增量持久化到 settings.json。
+_SETTINGS_DEFAULTS = {
+    "window": {"w": 1180, "h": 760, "maximized": False},
+    "ui_pct": {"sidebar": 22, "sftp": 32, "font": 108},
+    "saved_ratio": 40,
+    "scrollback": 5000,
+}
+
+
+def _deep_merge(base: dict, patch: dict) -> dict:
+    """递归合并：patch 中的子字典与 base 对应子字典合并，其余字段覆盖。"""
+    out = dict(base)
+    for k, v in (patch or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _load_settings() -> dict:
+    """读取上次保存的 UI 状态（窗口尺寸 / 布局 / 缓冲行数等）。"""
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return _deep_merge(_SETTINGS_DEFAULTS, data)
+    except Exception:  # noqa: BLE001
+        return {k: (dict(v) if isinstance(v, dict) else v) for k, v in _SETTINGS_DEFAULTS.items()}
+
+
+def _flush_settings() -> None:
+    try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(SETTINGS, f)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# 全局 UI 状态，启动时加载；增量保存（前端每次调整都 merge 进来）
+SETTINGS = _load_settings()
+
+# 写盘节流：拖拽窗口 / 拉条时高频触发，统一 0.4s 后落盘一次，避免频繁写文件
+_save_timer: "threading.Timer | None" = None
+_save_lock = threading.Lock()
+
+
+def _schedule_save_settings() -> None:
+    global _save_timer
+    with _save_lock:
+        if _save_timer is not None:
+            _save_timer.cancel()
+        _save_timer = threading.Timer(0.4, _flush_settings)
+        _save_timer.daemon = True
+        _save_timer.start()
+
+
+def _persist_ui_state(state: dict) -> None:
+    """增量持久化前端传来的 UI 状态（部分字段即可）。"""
+    global SETTINGS
+    try:
+        SETTINGS = _deep_merge(SETTINGS, state or {})
+        _schedule_save_settings()
+    except Exception:  # noqa: BLE001
+        pass
+
+manager = SessionManager()
+# 服务监听端口：14222-14333 之间随机。
+# 每次启动把整个区间随机排序后依次尝试，规避固定低端口（3000-3004）被
+# 占用或被 Windows 保留端口范围/安全策略拦截（winerror 10013）的问题。
+PORT_RANGE = range(14222, 14334)
+PORTS = list(PORT_RANGE)
+random.shuffle(PORTS)
+
+# 上次成功绑定的端口持久化：再次启动时优先探测/复用该端口，
+# 单实例 HTTP 检测只探测它一个（全区间 HTTP 探测在部分安全软件环境下
+# 每个未监听端口都会吃满超时，112 个端口会把冷启动拖慢到 ~45 秒）。
+_USED_PORT_FILE = _app_data_dir() / "used_port.json"
+
+
+def _load_used_port() -> int | None:
+    try:
+        p = int(json.loads(_USED_PORT_FILE.read_text(encoding="utf-8")).get("port", 0))
+        return p if p in PORT_RANGE else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _save_used_port(port: int) -> None:
+    try:
+        _USED_PORT_FILE.write_text(json.dumps({"port": int(port)}), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+_used_port = _load_used_port()
+if _used_port is not None:
+    PORTS = [_used_port] + [p for p in PORTS if p != _used_port]
+# 单实例 HTTP 探测端口清单：只探上次端口（互斥体机制仍完整兜底单实例）
+PROBE_PORTS = PORTS[:1]
+
+# 进行中的上传任务取消令牌：upload_id -> asyncio.Event（set 后即取消）
+UPLOAD_CANCEL: dict[str, asyncio.Event] = {}
+
+from utils import boot_log, BOOT_LOG, read_clipboard, write_clipboard, encrypt_secret, decrypt_secret  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# 辅助
+# ---------------------------------------------------------------------------
+def alert(title: str, message: str) -> None:
+    """启动失败时给用户的弹窗提示（仅 Windows 有界面时使用）。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(0, message, title, 0x10)  # MB_ICONERROR
+    except Exception:  # noqa: BLE001
+        print(f"[ALERT] {title}: {message}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# 单实例与窗口激活
+# ---------------------------------------------------------------------------
+APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN"
+WINDOW_TITLE = "NAS SSH 客户端 · 小王爷开发"
+ERROR_ALREADY_EXISTS = 183
+SW_RESTORE = 9
+
+# 主窗口句柄缓存（拖拽缩放时反复使用，避免每次 FindWindowW）
+_HWND_CACHE = None
+
+
+def _get_main_hwnd():
+    """按标题查找主窗口句柄并缓存；失效时（窗口重建）自动重查。"""
+    global _HWND_CACHE
+    try:
+        user32 = ctypes.windll.user32
+        if _HWND_CACHE:
+            # IsWindow 校验句柄是否仍有效
+            if user32.IsWindow(_HWND_CACHE):
+                return _HWND_CACHE
+            _HWND_CACHE = None
+        hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+        if hwnd:
+            _HWND_CACHE = hwnd
+        return hwnd
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _dpi_scale() -> float:
+    """取主窗口 DPI 缩放比（逻辑像素 → 物理像素）。默认 1.0。"""
+    try:
+        user32 = ctypes.windll.user32
+        if hasattr(user32, "GetDpiForSystem"):
+            dpi = user32.GetDpiForSystem()
+            if dpi:
+                return dpi / 96.0
+        return 1.0
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
+# ---- 无边框窗口「工作区最大化」辅助（绕开 WinForms FormWindowState.Maximized 盖任务栏的 bug） ----
+# IsZoomed 在无边框+SetWindowPos 设的「工作区最大」窗口上会返回 True（WS_MAXIMIZE 风格被置位），
+# 因此用这个风格位来判定我们自己的最大化态，避免与系统真正最大化混淆。
+_SW_MAXIMIZE = 0x10000  # WS_MAXIMIZE
+_NORMAL_GEOMETRY = None  # 进入最大化前保存的普通窗口几何 {"x","y","w","h"}
+# 我们用 Win32 SetWindowPos 实现的「工作区最大化」态的**真相源**。
+# 不能用 WS_MAXIMIZE 风格位判定：WinForms 的 on_resize 会因该风格位反推
+# WindowState=Maximized 并触发 events.maximized，污染 _NORMAL_GEOMETRY 与 settings。
+# 这里直接用 SETTINGS 里持久化的 window.maximized 字段作为真相源（1407 已存在的全局 dict），
+# 只由我们的主动最大化/还原逻辑改写，不受 WinForms 事件污染。
+# 注意：SETTINGS 是 1407 原始 main 已经定义并维护的全局 dict，无需新增全局变量。
+
+
+def _get_window_style(hwnd) -> int:
+    GWL_STYLE = -16
+    return ctypes.windll.user32.GetWindowLongW(int(hwnd), GWL_STYLE)
+
+
+def _is_workarea_maximized() -> bool:
+    """判定窗口当前是否处于我们用 SetWindowPos 实现的「工作区最大化」态。
+
+    直接用 SETTINGS["window"]["maximized"] 作真相源，不再依赖 WS_MAXIMIZE 风格位
+    （后者会被 WinForms on_resize 因风格位反推而污染）。
+    """
+    try:
+        return bool(SETTINGS.get("window", {}).get("maximized", False))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _apply_geometry(hwnd_i, x, y, w, h, frame_changed: bool = False) -> None:
+    """用 SetWindowPos 把窗口钉到指定几何。"""
+    SWP_NOZORDER = 0x4
+    SWP_NOACTIVATE = 0x10
+    SWP_NOSENDCHANGING = 0x400
+    SWP_FRAMECHANGED = 0x20
+    flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING
+    if frame_changed:
+        flags |= SWP_FRAMECHANGED
+    ctypes.windll.user32.SetWindowPos(hwnd_i, 0, x, y, w, h, flags)
+
+
+def _spawn_geometry_guard(hwnd_i, x, y, w, h, target_mon) -> None:
+    """后台复核守卫：多屏下最大化/还原时，样式位变化会触发 WinForms/系统异步
+    把无边框窗口按默认落点（主屏）重新摆放，与我们的 SetWindowPos 形成时序竞争，
+    表现为「在扩展屏点全屏，窗口随机先跳到主屏」。此守卫在随后 ~0.7s 内若发现
+    窗口漂出目标显示器（或几何明显不符），自动钉回目标几何。
+    只按显示器级判定 + 几何容差，不会干扰用户随后的手动拖动；后台线程执行，
+    不阻塞 UI / JS API 线程；窗口处于最小化时跳过，避免把最小化窗口拉起来。"""
+    def _run():
+        try:
+            user32 = ctypes.windll.user32
+            for delay in (0.12, 0.18, 0.35):
+                time.sleep(delay)
+                if user32.IsIconic(hwnd_i):
+                    return
+                mon_now = user32.MonitorFromWindow(hwnd_i, 0x2)  # MONITOR_DEFAULTTONEAREST
+                if target_mon and mon_now != target_mon:
+                    _apply_geometry(hwnd_i, x, y, w, h, frame_changed=True)
+                    continue
+                r = ctypes.wintypes.RECT()
+                user32.GetWindowRect(hwnd_i, ctypes.byref(r))
+                if (abs(r.left - x) > 6 or abs(r.top - y) > 6
+                        or abs((r.right - r.left) - w) > 6
+                        or abs((r.bottom - r.top) - h) > 6):
+                    _apply_geometry(hwnd_i, x, y, w, h)
+        except Exception:  # noqa: BLE001
+            pass
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _maximize_to_workarea() -> None:
+    """把 frameless 窗口设为「当前显示器工作区」(排除任务栏)，实现普通最大化效果。"""
+    global _NORMAL_GEOMETRY
+    try:
+        hwnd = _get_main_hwnd()
+        if not hwnd:
+            return
+        hwnd_i = int(hwnd)
+        # 进入最大化前，保存当前普通几何，供还原使用。
+        # v1.68 修复：只要当前处于普通态就**重新抓取**（旧逻辑仅首次记录、之后永不更新，
+        # 导致把窗口拖到副屏后最大化，还原却回到首次记录的主屏坐标）。
+        # 已处于最大化态时不重抓：避免 WinForms on_resize 因 WS_MAXIMIZE
+        # 风格位误报 maximized 事件、任何路径把"最大化几何"错当成"普通几何"覆盖进来。
+        if _NORMAL_GEOMETRY is None or not _is_workarea_maximized():
+            rect = ctypes.wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(hwnd_i, ctypes.byref(rect))
+            _NORMAL_GEOMETRY = {
+                "x": int(rect.left),
+                "y": int(rect.top),
+                "w": int(rect.right - rect.left),
+                "h": int(rect.bottom - rect.top),
+            }
+        # 取当前窗口所在显示器的工作区（rcWork，已排除任务栏）
+        MONITOR_DEFAULTTONEAREST = 0x2
+        user32 = ctypes.windll.user32
+        # 声明参数/返回类型，避免 ctypes 默认把指针当 c_int 导致崩溃
+        user32.MonitorFromWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD]
+        user32.MonitorFromWindow.restype = ctypes.wintypes.HANDLE
+        user32.GetMonitorInfoW.argtypes = [ctypes.wintypes.HANDLE, ctypes.c_void_p]
+        user32.GetMonitorInfoW.restype = ctypes.wintypes.BOOL
+
+        mon = user32.MonitorFromWindow(hwnd_i, MONITOR_DEFAULTTONEAREST)
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.wintypes.DWORD),
+                ("rcMonitor", ctypes.wintypes.RECT),
+                ("rcWork", ctypes.wintypes.RECT),
+                ("dwFlags", ctypes.wintypes.DWORD),
+            ]
+
+        mi = MONITORINFO()
+        mi.cbSize = ctypes.sizeof(MONITORINFO)
+        if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            return
+        wk = mi.rcWork
+        # 偶数对齐避免亚像素抖动
+        x = int(round(wk.left / 2.0)) * 2
+        y = int(round(wk.top / 2.0)) * 2
+        w = max(2, int(round((wk.right - wk.left) / 2.0)) * 2)
+        h = max(2, int(round((wk.bottom - wk.top) / 2.0)) * 2)
+        # 多屏修复：先把窗口摆到目标显示器工作区，再置 WS_MAXIMIZE 样式位，
+        # 最后带 SWP_FRAMECHANGED 复贴一次几何。
+        # 旧顺序（先样式位后几何）下，样式位变化触发 WinForms/系统异步把无边框
+        # 窗口按默认落点（主屏）重新摆放，与我们的 SetWindowPos 竞争，导致扩展屏
+        # 上点全屏随机跳主屏。之后由 _spawn_geometry_guard 后台复核兜底。
+        SWP_FRAMECHANGED = 0x20
+        GWL_STYLE = -16
+        _apply_geometry(hwnd_i, x, y, w, h)
+        ctypes.windll.user32.SetWindowLongW(hwnd_i, GWL_STYLE, _get_window_style(hwnd) | _SW_MAXIMIZE)
+        _apply_geometry(hwnd_i, x, y, w, h, frame_changed=True)
+        _spawn_geometry_guard(hwnd_i, x, y, w, h, mon)
+        _persist_ui_state({"window": {"maximized": True}})
+        _notify_max_state(True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _restore_normal_geometry() -> None:
+    """从「工作区最大化」还原到之前的普通几何（没有则回到默认居中）。"""
+    global _NORMAL_GEOMETRY
+    try:
+        hwnd = _get_main_hwnd()
+        if not hwnd:
+            return
+        hwnd_i = int(hwnd)
+        GWL_STYLE = -16
+        SWP_NOZORDER = 0x4
+        SWP_NOACTIVATE = 0x10
+        SWP_NOSENDCHANGING = 0x400
+        # 清掉 WS_MAXIMIZE 风格位
+        ctypes.windll.user32.SetWindowLongW(hwnd_i, GWL_STYLE, _get_window_style(hwnd) & ~_SW_MAXIMIZE)
+        geom = _NORMAL_GEOMETRY
+        if not geom:
+            # 没记录过普通几何，回到默认尺寸（1180x760 居中由 pywebview 初始值处理，这里给个合理默认）
+            geom = {"x": 100, "y": 100, "w": 1180, "h": 760}
+        x = int(round(geom["x"] / 2.0)) * 2
+        y = int(round(geom["y"] / 2.0)) * 2
+        w = max(2, int(round(geom["w"] / 2.0)) * 2)
+        h = max(2, int(round(geom["h"] / 2.0)) * 2)
+        _apply_geometry(hwnd_i, x, y, w, h)
+        # 清样式位同样可能触发异步重摆：以还原目标几何所在显示器为锚点复核
+        try:
+            user32 = ctypes.windll.user32
+            user32.MonitorFromRect.argtypes = [ctypes.c_void_p, ctypes.wintypes.DWORD]
+            user32.MonitorFromRect.restype = ctypes.wintypes.HANDLE
+            tgt = ctypes.wintypes.RECT(x, y, x + w, y + h)
+            mon = user32.MonitorFromRect(ctypes.byref(tgt), 0x2)
+            _spawn_geometry_guard(hwnd_i, x, y, w, h, mon)
+        except Exception:  # noqa: BLE001
+            pass
+        _persist_ui_state({"window": {"maximized": False}})
+        _notify_max_state(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _restore_for_drag() -> dict | None:
+    """最大化态下开始拖动标题栏 → 还原为普通窗口并按光标锚定（Windows 惯例，v1.86）。
+
+    行为对齐系统标题栏拖动：光标在最大化窗口上的相对水平位置，映射到还原后
+    窗口的同比例位置；光标距窗口顶边的偏移保持不变（标题栏始终跟手）。
+    光标坐标用 GetCursorPos 取物理像素，不信任前端 screenX（DPI 缩放下是逻辑像素，
+    与 GetWindowRect 的物理坐标系不一致）。
+
+    返回还原后的几何 {"x","y","w","h"}（物理像素）；非最大化态返回 None。
+    注意：与 _restore_normal_geometry 不同，这里**不启动** _spawn_geometry_guard——
+    拖动期间守卫会把窗口钉回本次还原的旧几何，与每帧 SetWindowPos 的拖动循环打架；
+    WinForms 异步重摆的漂移由拖动循环的下一帧 SetWindowPos 自然覆盖。
+    """
+    global _NORMAL_GEOMETRY
+    try:
+        if not _is_workarea_maximized():
+            return None
+        hwnd = _get_main_hwnd()
+        if not hwnd:
+            return None
+        hwnd_i = int(hwnd)
+        pt = ctypes.wintypes.POINT()
+        if not ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return None
+        cx, cy = int(pt.x), int(pt.y)
+        rect = ctypes.wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(hwnd_i, ctypes.byref(rect)):
+            return None
+        max_w = max(1, int(rect.right - rect.left))
+        fx = min(1.0, max(0.0, (cx - rect.left) / float(max_w)))
+        rel_top = max(0, cy - int(rect.top))
+        geom = _NORMAL_GEOMETRY or {"x": 100, "y": 100, "w": 1180, "h": 760}
+        w = max(2, int(round(geom["w"] / 2.0)) * 2)
+        h = max(2, int(round(geom["h"] / 2.0)) * 2)
+        x = int(round((cx - fx * w) / 2.0)) * 2
+        y = int(round((cy - rel_top) / 2.0)) * 2
+        GWL_STYLE = -16
+        # 清掉 WS_MAXIMIZE 风格位 + 摆到锚定几何（与 _restore_normal_geometry 同序）
+        ctypes.windll.user32.SetWindowLongW(hwnd_i, GWL_STYLE, _get_window_style(hwnd) & ~_SW_MAXIMIZE)
+        _apply_geometry(hwnd_i, x, y, w, h)
+        _persist_ui_state({"window": {"maximized": False}})
+        _notify_max_state(False)
+        return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+
+def _create_singleton_mutex(name: str) -> int | None:
+    """创建全局互斥体。返回句柄；若已存在返回 None（说明已有实例运行/启动中）。"""
+    kernel32 = ctypes.windll.kernel32
+    mutex = kernel32.CreateMutexW(None, False, name)
+    if not mutex:
+        return None
+    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(mutex)
+        return None
+    return mutex
+
+
+def _close_handle(handle: int | None) -> None:
+    if handle:
+        ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _activate_existing_window(title: str, max_wait: float = 5.0) -> bool:
+    """
+    通过窗口标题查找并激活已有实例窗口。
+    支持等待窗口创建（用于旧实例正在启动中、窗口尚未弹出的场景）。
+    """
+    user32 = ctypes.windll.user32
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd:
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.SetForegroundWindow(hwnd)
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _find_existing_instance_url(ports: list[int], timeout: float = 1.5) -> str | None:
+    """
+    通过 HTTP health 接口检测是否已有实例在运行。
+    比互斥体更可靠：能发现"服务已启动但窗口还没出来"或"窗口已关但服务仍在"的情况。
+    """
+    import urllib.request
+
+    for port in ports:
+        url = f"http://127.0.0.1:{port}/api/health"
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    return f"http://127.0.0.1:{port}/"
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+# v1.75/v1.76：合法主题名单（前端 style.css / terminal.js 中有对应定义）
+_THEME_NAMES = {"light", "dark", "catppuccin", "dracula", "nord", "tokyonight",
+                "mint", "everforest", "solarized", "teal"}
+
+
+def _load_theme() -> str:
+    """读取上次保存的主题名（用于启动时注入前端 data-theme）。
+
+    兼容旧格式：theme.json 早期存 {"dark": bool}，迁移为 {"name": str}。
+    """
+    try:
+        with open(THEME_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        name = d.get("name")
+        if name in _THEME_NAMES:
+            return name
+        return "dark" if d.get("dark") else "light"
+    except Exception:  # noqa: BLE001
+        return "light"
+
+
+def _save_theme_name(name: str) -> None:
+    """持久化主题名，下次启动时由 index 路由注入前端。"""
+    try:
+        THEME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(THEME_FILE, "w", encoding="utf-8") as f:
+            json.dump({"name": name}, f)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class WindowApi:
+    """暴露给前端 JS 的窗口控制 / 主题同步 API（frameless 无边框自定义标题栏）。"""
+
+    def set_theme(self, theme) -> None:
+        """前端切换主题后调用：持久化主题名（v1.75 支持多套皮肤）。
+
+        兼容旧前端传 bool（dark/light）；新前端直接传主题名字符串。
+        """
+        try:
+            if isinstance(theme, bool):
+                theme = "dark" if theme else "light"
+            theme = str(theme)
+            if theme in _THEME_NAMES:
+                _save_theme_name(theme)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def save_ui_state(self, state: dict) -> None:
+        """前端调整界面布局（窗口尺寸 / 百分比 / 缓冲行数 / 已保存连接高度）后调用，增量持久化。"""
+        try:
+            _persist_ui_state(state)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def get_platform(self) -> str:
+        """让前端判断运行平台，决定是否显示自定义标题栏的窗口控制按钮。"""
+        if os.name == "nt":
+            return "windows"
+        if sys.platform == "darwin":
+            return "macos"
+        return "linux"
+
+    def window_minimize(self) -> None:
+        try:
+            webview.windows[0].minimize()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def window_maximize(self) -> None:
+        """普通最大化（保留任务栏，不覆盖全屏），与系统最大化一致。"""
+        try:
+            webview.windows[0].maximize()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def window_restore(self) -> None:
+        """从最大化还原为普通窗口。"""
+        try:
+            _restore_normal_geometry()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def window_toggle_maximize(self) -> bool:
+        """在「工作区最大化 ↔ 还原」之间切换，返回切换后的最大化状态(True=已最大化)。
+
+        注意：frameless(FormBorderStyle=None) 窗口若使用 WinForms 的
+        FormWindowState.Maximized，会全屏覆盖整个屏幕(含任务栏)——这是 WinForms 的固有 bug。
+        因此这里**不用** WindowState，而是直接用 Win32 把窗口设为「当前显示器工作区」(rcWork，
+        已排除任务栏)，实现系统程序那样「普通最大化 + 保留任务栏」的效果，再点一次则还原。
+        """
+        try:
+            hwnd = _get_main_hwnd()
+            if not hwnd:
+                return False
+            if _is_workarea_maximized():
+                _restore_normal_geometry()
+                return False
+            _maximize_to_workarea()
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def window_drag_prepare(self) -> dict:
+        """标题栏拖动开始时由前端调用（v1.86）。
+
+        最大化态 → 先按 Windows 惯例还原为普通窗口（光标锚定，详见 _restore_for_drag）
+        并返回还原后的几何；普通态 → 等价 get_window_geometry()。
+        前端拿返回值作为拖动基准，继续走 resize_from_edge("move",...) 的既有拖动循环。
+        """
+        try:
+            g = _restore_for_drag()
+            if g:
+                return g
+        except Exception:  # noqa: BLE001
+            pass
+        return self.get_window_geometry()
+
+    def window_close(self) -> None:
+        try:
+            webview.windows[0].destroy()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def window_start_drag(self) -> None:
+        """由前端在 mousedown 回调中调用，触发系统原生窗口移动循环。
+
+        与用户拖动系统标题栏完全一致：ReleaseCapture + SendMessage(WM_NCLBUTTONDOWN, HTCAPTION)
+        让主窗口进入系统模态移动循环，跟随鼠标直到释放。
+        背景：v1.21 弹窗拖动调用的 window.start_drag() 在 pywebview 6.2.1 不存在（当年"放弃"真因），
+        现改用后端 API 走 Win32 原生路径——与标题栏拖动效果完全一致，不依赖 pywebview JS 注入机制。
+        """
+        try:
+            hwnd = _get_main_hwnd()
+            if not hwnd:
+                return
+            ctypes.windll.user32.ReleaseCapture()
+            # WM_NCLBUTTONDOWN = 0x00A1, HTCAPTION = 2
+            ctypes.windll.user32.SendMessageW(int(hwnd), 0x00A1, 0x0002, 0)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def get_window_geometry(self) -> dict:
+        """返回窗口真实外框几何（物理像素），供前端拖拽缩放时取准确基准。
+
+        必须用 Win32 GetWindowRect（物理像素）读取，而不是 pywebview 的
+        win.x/win.y/win.width/win.height——后者在窗口被 SetWindowPos 改过之后
+        会出现不可预测的偏差(尤其涉及原点 X/Y 移动的方向：左/上/左上/左下/右上)，
+        导致松手后窗口位置/大小不符合预期。GetWindowRect 永远反映真实外框。
+        """
+        try:
+            hwnd = _get_main_hwnd()
+            if not hwnd:
+                return {"x": 0, "y": 0, "w": 0, "h": 0}
+            rect = ctypes.wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            w = rect.right - rect.left
+            h = rect.bottom - rect.top
+            return {"x": int(rect.left), "y": int(rect.top), "w": int(w), "h": int(h)}
+        except Exception:  # noqa: BLE001
+            return {"x": 0, "y": 0, "w": 0, "h": 0}
+
+    def resize_from_edge(self, direction: str, x: int, y: int, w: int, h: int) -> None:
+        """frameless 窗口边缘/四角拖拽缩放。
+
+        前端已算好"绝对目标几何"(x,y,w,h：固定边不动、拖拽边跟随鼠标)，
+        单位为**物理像素**（直接来自 GetWindowRect 基准 + 鼠标位移，不经过任何缩放换算）。
+        后端只负责一次性用 ctypes SetWindowPos 把窗口设成该几何——**不依赖 pywebview 的
+        FixPoint/resize**(其 EAST 分支用 self.Width 重算 X，会导致固定右边时 WebView2 控件
+        反复重排→右侧工具栏闪烁)。同时完全不碰 WndProc，避免子类化破坏标题栏拖拽。
+
+        坐标说明：前端传入的 x/y/w/h 已是物理像素，SetWindowPos 需要的也是物理像素，
+        因此**不再额外乘 DPI scale**（GetWindowRect 与 SetWindowPos 在同一坐标系下，
+        任意 DPI 缩放比都成立，0% 偏差）。
+
+        防抖要点：
+          - 不使用 SWP_FRAMECHANGED(0x20)：frameless 无系统边框，每帧强制重算非客户区
+            是 WinForms WebView2「向上/左上拉伸时抖动」的强嫌疑来源，去掉后显著平滑。
+          - 使用 SWP_NOSENDCHANGING(0x400)：抑制 WM_WINDOWPOSCHANGING 连锁，减少
+            WinForms 容器/WebView2 内部对每帧几何变化的过度响应。
+          - 几何值做偶数对齐：避免亚像素取整导致的内容区高度 1px 来回跳。
+        """
+        try:
+            hwnd = _get_main_hwnd()
+            if not hwnd:
+                return
+            # 偶数对齐，减少亚像素取整抖动
+            px = int(round(x / 2.0)) * 2
+            py = int(round(y / 2.0)) * 2
+            pw = max(2, int(round(w / 2.0)) * 2)
+            ph = max(2, int(round(h / 2.0)) * 2)
+            # SWP_NOZORDER(0x4) | SWP_NOACTIVATE(0x10) | SWP_NOSENDCHANGING(0x400)
+            # 不用 SWP_FRAMECHANGED（frameless 无需重算边框），不用 NOSIZE/NOMOVE（要设完整几何）
+            ctypes.windll.user32.SetWindowPos(
+                int(hwnd), 0, px, py, pw, ph, 0x4 | 0x10 | 0x400
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    def save_window_size(self) -> None:
+        """拖拽结束后保存窗口尺寸（resized 事件通常也会触发，这里双保险）。
+        用 GetWindowRect 真实外框，与缩放基准同源，避免 pywebview 几何值偏差。
+        """
+        try:
+            hwnd = _get_main_hwnd()
+            if not hwnd:
+                return
+            rect = ctypes.wintypes.RECT()
+            ctypes.windll.user32.GetWindowRect(int(hwnd), ctypes.byref(rect))
+            w = int(rect.right - rect.left)
+            h = int(rect.bottom - rect.top)
+            _persist_ui_state({"window": {"w": w, "h": h, "maximized": False}})
+        except Exception:  # noqa: BLE001
+            pass
+
+    def pick_save_path(self, default_filename: str = "download", title: str = "保存文件") -> str | None:
+        """前端请求弹出系统「另存为」对话框；返回选中的本地完整路径，取消/失败返回 None。"""
+        try:
+            files = webview.windows[0].create_file_dialog(
+                dialog_type=webview.FileDialog.SAVE,
+                save_filename=default_filename or "download",
+            )
+            if files and len(files) > 0:
+                return files[0]
+        except Exception as e:  # noqa: BLE001
+            print(f"[pick_save_path error] {e}", file=sys.stderr)
+        return None
+
+    def pick_directory(self) -> str | None:
+        """前端请求弹出系统「选择文件夹」对话框（多选下载时一次性选目标目录）；
+        返回选中的本地目录路径，取消/失败返回 None。"""
+        try:
+            # FOLDER 对话框在 WinForms(Windows) 后端下弹出标准「浏览文件夹」对话框
+            dialog_type = getattr(webview.FileDialog, "FOLDER", webview.FileDialog.OPEN)
+            files = webview.windows[0].create_file_dialog(dialog_type=dialog_type)
+            if files and len(files) > 0:
+                d = files[0]
+                if isinstance(d, (list, tuple)):
+                    d = d[0]
+                return d
+        except Exception as e:  # noqa: BLE001
+            print(f"[pick_directory error] {e}", file=sys.stderr)
+        return None
+
+
+def _pick_save_path(default_filename: str, title: str = "保存文件") -> str | None:
+    """调用 Windows 标准「另存为」对话框让用户选择本地保存路径（含文件名）。
+
+    返回完整路径；取消/失败时返回 None。使用 comdlg32.GetSaveFileNameW，
+    相比 SHBrowseForFolderW 更稳定，能在 WebView2/打包环境下正常弹出。
+    """
+    if os.name != "nt":
+        return None
+    try:
+        from ctypes import wintypes
+
+        OFN_OVERWRITEPROMPT = 0x00000002
+        OFN_HIDEREADONLY = 0x00000004
+        OFN_PATHMUSTEXIST = 0x00000800
+
+        class OPENFILENAMEW(ctypes.Structure):
+            _fields_ = [
+                ("lStructSize", wintypes.DWORD),
+                ("hwndOwner", wintypes.HWND),
+                ("hInstance", wintypes.HINSTANCE),
+                ("lpstrFilter", wintypes.LPCWSTR),
+                ("lpstrCustomFilter", wintypes.LPWSTR),
+                ("nMaxCustFilter", wintypes.DWORD),
+                ("nFilterIndex", wintypes.DWORD),
+                ("lpstrFile", wintypes.LPWSTR),
+                ("nMaxFile", wintypes.DWORD),
+                ("lpstrFileTitle", wintypes.LPWSTR),
+                ("nMaxFileTitle", wintypes.DWORD),
+                ("lpstrInitialDir", wintypes.LPCWSTR),
+                ("lpstrTitle", wintypes.LPCWSTR),
+                ("Flags", wintypes.DWORD),
+                ("nFileOffset", wintypes.WORD),
+                ("nFileExtension", wintypes.WORD),
+                ("lpstrDefExt", wintypes.LPCWSTR),
+                ("lCustData", wintypes.LPARAM),
+                ("lpfnHook", wintypes.LPVOID),
+                ("lpTemplateName", wintypes.LPCWSTR),
+                ("pvReserved", wintypes.LPVOID),
+                ("dwReserved", wintypes.DWORD),
+                ("FlagsEx", wintypes.DWORD),
+            ]
+
+        buf = ctypes.create_unicode_buffer(4096)
+        buf.value = default_filename
+        ofn = OPENFILENAMEW()
+        ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+        ofn.hwndOwner = 0
+        ofn.lpstrFile = buf
+        ofn.nMaxFile = 4096
+        ofn.lpstrTitle = title
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY | OFN_PATHMUSTEXIST
+
+        if ctypes.windll.comdlg32.GetSaveFileNameW(ctypes.byref(ofn)):
+            return buf.value
+        return None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def json_ok(data=None):
+    return web.json_response({"ok": True, "data": data})
+
+
+def json_err(message: str, code: int = 400):
+    return web.json_response({"ok": False, "message": message}, status=code)
+
+
+def get_session(sid: str):
+    s = manager.get(sid)
+    if s is None:
+        raise web.HTTPNotFound(text="会话不存在")
+    return s
+
+
+# ---------------------------------------------------------------------------
+# 保存连接的本地持久化（文件存储，退出后仍保留）
+#
+# 安全说明：凭据字段（password / privateKey / passphrase）不再以明文落盘，
+# 统一经 Windows DPAPI 加密后存储（见 utils.encrypt_secret / decrypt_secret）。
+# 读取时自动解密；若磁盘上仍为旧版明文，会在写入时自动迁移为密文。
+# ---------------------------------------------------------------------------
+# 这些字段属于敏感凭据，落盘前必须加密
+_SECRET_FIELDS = ("password", "privateKey", "passphrase")
+
+
+def _encrypt_conn(conn: dict) -> dict:
+    if not isinstance(conn, dict):
+        return conn
+    out = dict(conn)
+    for k in _SECRET_FIELDS:
+        if k in out and out[k] not in (None, ""):
+            out[k] = encrypt_secret(out[k])
+    return out
+
+
+def _decrypt_conn(conn: dict) -> dict:
+    if not isinstance(conn, dict):
+        return conn
+    out = dict(conn)
+    for k in _SECRET_FIELDS:
+        if k in out and out[k] not in (None, ""):
+            out[k] = decrypt_secret(out[k])
+    return out
+
+
+def load_saved_conns() -> list[dict]:
+    try:
+        if SAVED_CONN_FILE.exists():
+            with open(SAVED_CONN_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, list):
+                    return [_decrypt_conn(x) for x in data]
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
+def save_saved_conns(data: list[dict]) -> None:
+    try:
+        with open(SAVED_CONN_FILE, "w", encoding="utf-8") as f:
+            json.dump([_encrypt_conn(x) for x in data], f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def api_saved_list(request: web.Request) -> web.Response:
+    return json_ok(load_saved_conns())
+
+
+async def api_saved_save(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    conn = body.get("conn")
+    if not isinstance(conn, dict):
+        return json_err("缺少连接对象")
+    if not conn.get("host") or not conn.get("username"):
+        return json_err("连接信息不完整")
+    data = load_saved_conns()
+    # 若前端传了旧 key（编辑已保存连接时修改了 IP/端口/账号），先删除旧记录
+    old_key = body.get("oldKey")
+    if old_key:
+        data = [x for x in data if f"{x.get('host')}:{x.get('port')}:{x.get('username')}" != old_key]
+    key = f"{conn.get('host')}:{conn.get('port')}:{conn.get('username')}"
+    idx = next((i for i, x in enumerate(data) if f"{x.get('host')}:{x.get('port')}:{x.get('username')}" == key), -1)
+    if idx >= 0:
+        data[idx] = conn
+    else:
+        data.append(conn)
+    save_saved_conns(data)
+    boot_log(f"保存连接：{conn.get('host')}:{conn.get('port')} ({conn.get('username')}) name={conn.get('name')}")
+    return json_ok({"count": len(data)})
+
+
+async def api_saved_delete(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    key = f"{body.get('host')}:{body.get('port')}:{body.get('username')}"
+    data = load_saved_conns()
+    data = [x for x in data if f"{x.get('host')}:{x.get('port')}:{x.get('username')}" != key]
+    save_saved_conns(data)
+    boot_log(f"删除连接：{body.get('host')}:{body.get('port')} ({body.get('username')})")
+    return json_ok({"count": len(data)})
+
+
+async def api_saved_replace(request: web.Request) -> web.Response:
+    """整列回写已保存连接（用于前端拖拽排序后保存新顺序）。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    conns = body.get("conns")
+    if not isinstance(conns, list):
+        return json_err("缺少连接数组 conns")
+    # 仅保留结构合法的条目，避免写入脏数据
+    clean = []
+    for x in conns:
+        if isinstance(x, dict) and x.get("host") and x.get("username"):
+            clean.append(x)
+    save_saved_conns(clean)
+    return json_ok({"count": len(clean)})
+
+
+async def api_saved_rename(request: web.Request) -> web.Response:
+    """按 host:port:username 定位一条保存连接，仅更新其 name 字段。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = body.get("host")
+    port = body.get("port")
+    username = body.get("username")
+    new_name = (body.get("name") or "").strip()
+    if not host or not username or not new_name:
+        return json_err("缺少 host / username / name")
+    key = f"{host}:{port}:{username}"
+    data = load_saved_conns()
+    found = False
+    for x in data:
+        if f"{x.get('host')}:{x.get('port')}:{x.get('username')}" == key:
+            x["name"] = new_name
+            found = True
+            break
+    if not found:
+        return json_err("未找到对应的保存连接", code=404)
+    save_saved_conns(data)
+    return json_ok({"count": len(data)})
+
+
+# ---------------------------------------------------------------------------
+# REST 路由
+# ---------------------------------------------------------------------------
+async def health(request: web.Request) -> web.Response:
+    return json_ok({"status": "running"})
+
+
+async def api_sessions_list(request: web.Request) -> web.Response:
+    return json_ok(manager.list())
+
+
+async def api_session_create(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+
+    name = (body.get("name") or "").strip()
+    conn_str = (body.get("connStr") or "").strip()
+    host = (body.get("host") or "").strip()
+    port_raw = body.get("port")
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or None
+    private_key = body.get("privateKey") or None
+    passphrase = body.get("passphrase") or None
+    auto_sudo = bool(body.get("autoSudo"))
+    light_mode = bool(body.get("light"))   # v1.44 轻量连接（仅终端）
+
+    # 仅当用户没有手动填写主机/IP 时，才用连接串解析出来的结果
+    if (not host or not port_raw) and conn_str:
+        try:
+            host, port = parse_connection(conn_str)
+        except ValueError as e:
+            return json_err(f"连接串解析失败：{e}")
+    else:
+        if not host:
+            return json_err("请填写连接串或主机地址")
+        try:
+            port = int(port_raw) if port_raw not in (None, "") else 22
+        except (TypeError, ValueError):
+            return json_err("端口必须为数字")
+
+    if not username:
+        return json_err("请填写用户名")
+
+    session = manager.create(name or f"{host}:{port}", host, port, username,
+                             password, private_key, passphrase,
+                             auto_sudo=auto_sudo, light_mode=light_mode,
+                             sftp_auto=_sftp_auto_setting())
+    try:
+        await session.connect()
+    except Exception as e:  # noqa: BLE001
+        # 连接失败：清理残留会话，由前端用弹窗提示
+        await manager.remove(session.sid)
+        return json_err(f"连接失败：{e}", code=502)
+
+    return json_ok(session.to_dict())
+
+
+def _sftp_auto_setting() -> bool:
+    """v1.70：读取「SFTP 默认连接」全局设置（默认开启）。新建连接时快照到会话，
+    设置变更只影响之后新建的连接，已连接会话沿用创建时的取值。"""
+    try:
+        return SETTINGS.get("sftp_auto_connect", True) is not False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+async def api_session_sftp_enable(request: web.Request) -> web.Response:
+    """v1.70：为「SFTP 默认连接已关闭」的会话手动建立 SFTP 通道（文件传输面板按钮触发）。"""
+    session = get_session(request.match_info["sid"])
+    if session.light_mode:
+        return json_err("轻量连接不建立 SFTP 通道，不支持手动连接", code=400)
+    try:
+        ok = await session.enable_sftp()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"SFTP 连接失败：{e}", code=502)
+    if not ok:
+        return json_err("SFTP 连接失败：该设备可能未提供 SFTP 子系统（终端可正常使用）", code=502)
+    return json_ok(session.to_dict())
+
+
+async def api_session_stop(request: web.Request) -> web.Response:
+    sid = request.match_info["sid"]
+    session = get_session(sid)
+    try:
+        await manager.stop(sid)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"停止连接失败：{e}", code=502)
+    return json_ok(session.to_dict())
+
+
+async def api_session_duplicate(request: web.Request) -> web.Response:
+    # v1.46 右键复制会话：复用内存中保存的凭据（密码/密钥/自动sudo/轻量标记）
+    # 再开一条相同连接实现多开；凭据不回传前端、不需要用户重输
+    src = get_session(request.match_info["sid"])
+    # v1.47：名称与原会话保持一致（用户定：不加「副本」后缀）
+    session = manager.create(src.name, src.host, src.port, src.username,
+                             src.password, src.private_key, src.passphrase,
+                             auto_sudo=src.auto_sudo, light_mode=src.light_mode,
+                             sftp_auto=_sftp_auto_setting())
+    try:
+        await session.connect()
+    except Exception as e:  # noqa: BLE001
+        # 连接失败：清理残留会话，由前端用弹窗提示
+        await manager.remove(session.sid)
+        return json_err(f"连接失败：{e}", code=502)
+    return json_ok(session.to_dict())
+
+
+async def api_session_conn_info(request: web.Request) -> web.Response:
+    # v1.85 右键「复制 SSH 信息」：返回会话凭据（密码为内存中的登录明文）。
+    # 仅绑定本机 localhost 的 API 暴露，凭据不落盘、不进日志，信任级别与 duplicate 一致。
+    session = get_session(request.match_info["sid"])
+    return json_ok({
+        "name": session.name,
+        "host": session.host,
+        "port": session.port,
+        "username": session.username,
+        "password": session.password or "",
+    })
+
+
+async def api_session_reconnect(request: web.Request) -> web.Response:
+    sid = request.match_info["sid"]
+    try:
+        session = await manager.reconnect(sid)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"重连失败：{e}", code=502)
+    if session is None:
+        return json_err("会话不存在", code=404)
+    return json_ok(session.to_dict())
+
+
+async def api_session_edit_info(request: web.Request) -> web.Response:
+    # v1.90 右键「编辑连接信息」：临时会话改 IP/端口/账号/密码后用新信息重连。
+    # 先用新信息连接，连接成功才替换（沿用旧 sid，终端/面板/右键复制无感切换）；
+    # 失败原会话原样保留。只改内存中的临时会话，saved_connections 不受任何影响，
+    # 关闭程序后随会话一起清除。信任级别与 duplicate/conn-info 一致（仅本机 API）。
+    sid = request.match_info["sid"]
+    session = get_session(sid)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = (body.get("host") or "").strip()
+    username = (body.get("username") or "").strip()
+    try:
+        port = int(body.get("port"))
+    except (TypeError, ValueError):
+        return json_err("端口必须为数字")
+    if not host:
+        return json_err("请填写主机地址")
+    if not (1 <= port <= 65535):
+        return json_err("端口需在 1-65535 之间")
+    if not username:
+        return json_err("请填写用户名")
+    password = body.get("password")
+    if password is None or password == "":
+        password = session.password   # 留空 = 沿用原密码
+    new, err = await manager.edit_and_reconnect(sid, host, port, username, password)
+    if err:
+        return json_err(err, code=502)
+    # 名称跟随：原名称就是「host:port」自动形态才同步更新，自定义名保持不动
+    if session.name == f"{session.host}:{session.port}":
+        new.name = f"{new.host}:{new.port}"
+    return json_ok(new.to_dict())
+
+
+async def api_session_delete(request: web.Request) -> web.Response:
+    sid = request.match_info["sid"]
+    await manager.remove(sid)
+    return json_ok({"deleted": sid})
+
+
+async def api_probe(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = (body.get("host") or "").strip()
+    try:
+        port = int(body.get("port"))
+    except (TypeError, ValueError):
+        return json_err("端口必须为数字")
+    result = await probe(host, port)
+    return json_ok(result)
+
+
+async def api_clipboard_read(request: web.Request) -> web.Response:
+    text = read_clipboard()
+    return json_ok({"text": text})
+
+
+async def api_clipboard_write(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    text = body.get("text") or ""
+    ok = write_clipboard(text)
+    if not ok:
+        return json_err("写入剪贴板失败")
+    return json_ok({"length": len(text)})
+
+
+async def api_sftp_list(request: web.Request) -> web.Response:
+    sid = request.query.get("sid", "")
+    path = request.query.get("path", "/")
+    use_shell = request.query.get("shell") == "1"
+    session = get_session(sid)
+    try:
+        items = await session.list_dir(path, use_shell=use_shell)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"列目录失败：{e}", code=502)
+    return json_ok({"path": path, "items": items})
+
+
+async def api_sftp_mkdir(request: web.Request) -> web.Response:
+    sid = request.query.get("sid", "")
+    path = request.query.get("path", "")
+    use_shell = request.query.get("shell") == "1"
+    session = get_session(sid)
+    if not path:
+        return json_err("路径为空")
+    try:
+        if use_shell:
+            await session.shell_mkdir(path)
+        else:
+            await session.mkdir(path)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"创建目录失败：{e}", code=502)
+    return json_ok({"path": path})
+
+
+async def api_sftp_download(request: web.Request) -> web.Response:
+    sid = request.query.get("sid", "")
+    path = request.query.get("path", "")
+    use_shell = request.query.get("shell") == "1"
+    session = get_session(sid)
+    if not path:
+        return json_err("路径为空")
+    filename = os.path.basename(path) or "download"
+    resp = web.StreamResponse()
+    resp.content_type = "application/octet-stream"
+    resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    await resp.prepare(request)
+    try:
+        if use_shell:
+            await session.shell_download(path, resp)
+        else:
+            await session.download(path, resp)
+    except Exception as e:  # noqa: BLE001
+        # 已 prepare，无法再改状态码，仅记录
+        print(f"[download error] {e}", file=sys.stderr)
+    await resp.write_eof()
+    return resp
+
+
+async def api_sftp_download_to(request: web.Request) -> web.Response:
+    """下载文件到用户选择的本地路径。local_path 由前端通过 pywebview 对话框获取后传入。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    sid = body.get("sid", "")
+    path = body.get("path", "")
+    use_shell = body.get("shell") == "1"
+    local_path = body.get("local_path", "")
+    session = get_session(sid)
+    if not path:
+        return json_err("路径为空")
+    filename = os.path.basename(path) or "download"
+
+    # 兼容旧调用：若前端没传 local_path，则后端自己弹对话框（不推荐，因线程问题不稳定）
+    if not local_path:
+        loop = asyncio.get_event_loop()
+        local_path = await loop.run_in_executor(None, _pick_save_path, filename, f"下载「{filename}」到…")
+    if not local_path:
+        return json_err("用户取消或未选择保存位置", code=499)
+
+    try:
+        if use_shell:
+            n = await session.shell_download_to_local(path, local_path)
+        else:
+            n = await session.download_to_local(path, local_path)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"下载失败：{e}", code=502)
+    return json_ok({"path": local_path, "bytes": n})
+
+
+async def api_sftp_download_to_dir(request: web.Request) -> web.Response:
+    """多选下载：把多个远程文件一次性下载到用户选择的本地目录（保留原文件名）。
+
+    请求体：{"sid", "paths": [...], "shell": "0"/"1", "local_dir": "..."}
+    重名时自动加 (1)/(2)… 后缀，避免覆盖。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    sid = body.get("sid", "")
+    paths = body.get("paths", []) or []
+    use_shell = body.get("shell") == "1"
+    local_dir = body.get("local_dir", "")
+    if not paths:
+        return json_err("未选择要下载的文件")
+    if not local_dir:
+        return json_err("未选择保存目录", code=499)
+    session = get_session(sid)
+
+    ok_list, fail_list = [], []
+    for remote in paths:
+        if not remote:
+            continue
+        filename = os.path.basename(remote) or "download"
+        # 计算不冲突的目标路径（重名加 (n) 后缀）
+        base, ext = os.path.splitext(filename)
+        target = os.path.join(local_dir, filename)
+        i = 1
+        while os.path.exists(target):
+            target = os.path.join(local_dir, f"{base} ({i}){ext}")
+            i += 1
+        try:
+            if use_shell:
+                await session.shell_download_to_local(remote, target)
+            else:
+                await session.download_to_local(remote, target)
+            ok_list.append(target)
+        except Exception as e:  # noqa: BLE001
+            fail_list.append(f"{filename}: {e}")
+    return json_ok({
+        "ok": ok_list,
+        "failed": fail_list,
+        "count": len(ok_list),
+        "dir": local_dir,
+    })
+
+
+async def api_sftp_upload_begin(request: web.Request) -> web.Response:
+    """申请一个上传任务 id，用于支持「取消」与「同名重命名探测」。"""
+    import uuid as _uuid
+    upload_id = _uuid.uuid4().hex
+    UPLOAD_CANCEL[upload_id] = asyncio.Event()
+    return json_ok({"upload_id": upload_id})
+
+
+async def api_sftp_upload_cancel(request: web.Request) -> web.Response:
+    """取消一个进行中的上传任务。"""
+    upload_id = request.query.get("upload_id", "")
+    ev = UPLOAD_CANCEL.get(upload_id)
+    if ev is None:
+        return json_err("找不到该上传任务（可能已结束）", code=404)
+    ev.set()
+    return json_ok({"cancelled": upload_id})
+
+
+async def api_services_check(request: web.Request) -> web.Response:
+    """检测指定会话所连 NAS 上是否有启动失败 / 异常退出的服务或容器。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    try:
+        result = await session.check_failed_services()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"服务检查失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_smart_check(request: web.Request) -> web.Response:
+    """SMART 硬盘健康检测（v1.39 新增）：健康状态 / 型号 / 温度 / 通电时间 / 预失败指标。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    try:
+        result = await session.get_smart_info()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"硬盘健康检测失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_device_info(request: web.Request) -> web.Response:
+    """采集指定会话所连 NAS 的设备信息：SN / 型号 / CPU / 内存 / 存储 / uglineid。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    try:
+        result = await session.get_device_info()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"设备信息获取失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_lvm_info(request: web.Request) -> web.Response:
+    """探测远端 LVM 拓扑，供前端选择给哪个 LV 创建快照。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    try:
+        result = await session.get_lvm_info()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"LVM 探测失败：{e}", code=502)
+    return json_ok(result)
+
+
+def _pe_file_version() -> str:
+    """运行时读取当前 EXE 的 PE 版本资源 FileVersion（与右键属性→详细信息完全一致）。
+
+    PyInstaller version.txt 默认使用 040904b0（美式英语/Unicode）码页，兼容探测 040904e4。
+    读取失败返回空串，前端自动隐藏版本标签。
+    """
+    try:
+        k = ctypes.windll.version
+        path = ctypes.c_wchar_p(sys.executable)
+        size = k.GetFileVersionInfoSizeW(path, None)
+        if not size:
+            return ""
+        data = ctypes.create_string_buffer(size)
+        if not k.GetFileVersionInfoW(path, 0, size, data):
+            return ""
+        val = ctypes.c_void_p()
+        vlen = ctypes.c_uint()
+        for sub in ("\\StringFileInfo\\040904b0\\FileVersion",
+                    "\\StringFileInfo\\040904e4\\FileVersion"):
+            if k.VerQueryValueW(data, sub, ctypes.byref(val), ctypes.byref(vlen)) and vlen.value:
+                return ctypes.wstring_at(val.value, vlen.value - 1)
+        return ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+async def api_version(request: web.Request) -> web.Response:
+    """前端左上角版本号：从 EXE 版本资源实时读取，保证与文件属性详细信息一致。"""
+    full = _pe_file_version()
+    parts = full.split(".")
+    short = "v" + ".".join(parts[:2]) if len(parts) >= 2 else ""
+    return json_ok({"full": full, "short": short})
+
+
+# v1.60：bcache 模块恢复（研发《Bcache方案》已确认，按 bcache-v1 删除序列实现；
+# 需要再次停用时把 BCACHE_ENABLED 改为 False 重新构建即可，UI 保持不变）
+# v1.64：bcache 卸载功能再次停用（改用 NAS 端独立脚本 ugreen-bcache-remove.sh）
+BCACHE_ENABLED = False
+_BCACHE_DISABLED_MSG = "bcache 模块已暂时停用：请改用 NAS 端独立脚本 ugreen-bcache-remove.sh（支持回写缓存→卸载存储→移除缓存全流程）"
+
+
+async def api_bcache_info(request: web.Request) -> web.Response:
+    """只读探测 bcache 缓存拓扑 + storage_db.db 中 cache_pool/cache_volume 条目。"""
+    if not BCACHE_ENABLED:
+        return json_err(_BCACHE_DISABLED_MSG)
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    try:
+        result = await session.get_bcache_info()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"bcache 探测失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_bcache_unload(request: web.Request) -> web.Response:
+    """完整卸载 bcache 缓存（备份 DB → 等脏数据 → umount → detach/stop → dm → lvremove → 删 DB 条目）。"""
+    if not BCACHE_ENABLED:
+        return json_err(_BCACHE_DISABLED_MSG)
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    try:
+        result = await session.bcache_unload()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"bcache 卸载失败：{e}", code=502)
+    return json_ok(result)
+
+
+# ---------- v1.79：BTRFS 平衡（balance） ----------
+async def api_btrfs_scan(request: web.Request) -> web.Response:
+    """扫描 /volume* 挂载点，仅列出 btrfs 文件系统（同设备多挂载点去重）。"""
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.get_btrfs_volumes()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"BTRFS 扫描失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_btrfs_info(request: web.Request) -> web.Response:
+    """btrfs fi us 解析指定挂载点：Data/Metadata 分配 vs 实用 + Unallocated 余量提示。"""
+    mount = request.query.get("mount", "")
+    if not mount:
+        return json_err("缺少 mount 参数")
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.get_btrfs_usage(mount)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"BTRFS 用量读取失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_btrfs_overview(request: web.Request) -> web.Response:
+    """每卷总览（v1.81）：健康度（建议/紧急平衡）+ balance 进度，前端一次抓全。"""
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.get_btrfs_overview()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"BTRFS 总览读取失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_btrfs_balance_start(request: web.Request) -> web.Response:
+    """后台启动 btrfs balance：dusage 必填（1-100），musage=1 时同步平衡元数据，full=1 全量。"""
+    mount = request.query.get("mount", "")
+    if not mount:
+        return json_err("缺少 mount 参数")
+    try:
+        dusage = int(request.query.get("dusage", "10"))
+    except ValueError:  # noqa: PERF203
+        dusage = 10
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.btrfs_balance_start(
+            mount, dusage,
+            musage=request.query.get("musage") == "1",
+            full=request.query.get("full") == "1")
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"balance 启动失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_btrfs_balance_status(request: web.Request) -> web.Response:
+    """btrfs balance status 查询（running 含 chunks 进度；结束后解析日志 relocate 结果）。"""
+    mount = request.query.get("mount", "")
+    if not mount:
+        return json_err("缺少 mount 参数")
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.btrfs_balance_status(mount)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"balance 状态查询失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_btrfs_balance_cancel(request: web.Request) -> web.Response:
+    """取消进行中的 btrfs balance（当前数据块处理完后安全停止）。"""
+    mount = request.query.get("mount", "")
+    if not mount:
+        return json_err("缺少 mount 参数")
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.btrfs_balance_cancel(mount)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"balance 取消失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_snapshot_create(request: web.Request) -> web.Response:
+    """创建 LVM 快照：参数 vg, lv, size（如 9G），可选 img（镜像路径）。"""
+    sid = request.query.get("sid", "")
+    vg = request.query.get("vg", "")
+    lv = request.query.get("lv", "")
+    size = request.query.get("size", "")
+    img = request.query.get("img", "/overlay/snap.img")
+    if not vg or not lv or not size:
+        return json_err("缺少参数：vg / lv / size 均为必填")
+    session = get_session(sid)
+    try:
+        result = await session.snapshot_create(vg, lv, size, img)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"快照创建失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_snapshot_delete(request: web.Request) -> web.Response:
+    """删除快照并清理。参数 vg、snap，可选 img。"""
+    sid = request.query.get("sid", "")
+    vg = request.query.get("vg", "")
+    snap = request.query.get("snap", "snap")
+    img = request.query.get("img", "/overlay/snap.img")
+    if not vg or not snap:
+        return json_err("缺少参数：vg / snap")
+    session = get_session(sid)
+    try:
+        result = await session.snapshot_delete(vg, snap, img)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"快照删除失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_snapshot_restore(request: web.Request) -> web.Response:
+    """用快照还原并清理。参数 vg、snap，可选 img。"""
+    sid = request.query.get("sid", "")
+    vg = request.query.get("vg", "")
+    snap = request.query.get("snap", "snap")
+    img = request.query.get("img", "/overlay/snap.img")
+    if not vg or not snap:
+        return json_err("缺少参数：vg / snap")
+    session = get_session(sid)
+    try:
+        result = await session.snapshot_restore(vg, snap, img)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"快照还原失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_sftp_upload(request: web.Request) -> web.Response:
+    sid = request.query.get("sid", "")
+    path = request.query.get("path", "")
+    use_shell = request.query.get("shell") == "1"
+    upload_id = request.query.get("upload_id", "")
+    session = get_session(sid)
+    if not path:
+        return json_err("目标路径为空")
+    cancel_ev = UPLOAD_CANCEL.get(upload_id)
+    try:
+        if use_shell:
+            real_path, was_renamed = await session.shell_upload(
+                path, request.content, cancel_ev=cancel_ev)
+        else:
+            real_path, was_renamed = await session.upload(
+                path, request.content, cancel_ev=cancel_ev)
+    except asyncio.CancelledError:
+        # 前端取消：清理令牌，返回专门的取消标记
+        UPLOAD_CANCEL.pop(upload_id, None)
+        return json_ok({"cancelled": True, "path": path})
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"上传失败：{e}", code=502)
+    finally:
+        UPLOAD_CANCEL.pop(upload_id, None)
+    return json_ok({"path": real_path, "saved_as": os.path.basename(real_path),
+                    "renamed": was_renamed})
+
+
+# ---------------------------------------------------------------------------
+# WebSocket 终端
+# ---------------------------------------------------------------------------
+async def ws_terminal(request: web.Request) -> web.Response:
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    ws = web.WebSocketResponse(heartbeat=30)
+    await ws.prepare(request)
+
+    rows, cols = 24, 80
+    try:
+        stdout, stdin = await session.ensure_shell(rows, cols)
+    except Exception as e:  # noqa: BLE001
+        boot_log(f"terminal {sid[:8]}: shell 启动失败：{e}")
+        # 若 SSH 连接已彻底断开，向前端发送 session_gone，避免前端无限重连刷屏
+        if session.status == "closed":
+            await ws.send_json({"type": "session_gone", "reason": f"SSH 连接已断开：{e}"})
+        else:
+            await ws.send_json({"type": "error", "message": f"Shell 启动失败：{e}"})
+        await ws.close()
+        return ws
+    stderr = session.stderr
+    shell_opened_at = time.time()
+    shell_bytes = 0
+    stderr_chunks: list[bytes] = []
+    boot_log(f"terminal {sid[:8]}: shell 已启动，准备双向转发（auto_sudo={session.auto_sudo}）")
+
+    # 自动 sudo -i：改为「提示符驱动」——先发 `sudo -i`，再在输出流里检测到
+    # `[sudo] password` 提示后才注入登录密码。不再使用固定延时，避免绿联 NAS
+    # sudo 提示节奏对不上时密码发早/发晚导致 sudo 失败、shell 退出、终端秒断。
+    SUDO_PROMPT_RE = re.compile(
+        r"\[sudo\]\s*password for|password\s*for\s+\S+:|password\s*:", re.I)
+    sudo = {"sudo_sent": False, "pass_sent": False}
+
+    # 设备信息主动推送：连接成功（首次收到真实数据）及 sudo 提权完成后，
+    # 立即采集一次并通过 WebSocket 推给前端，免去前端等待 10 秒轮询的首屏延迟。
+    devinfo = {"sent": False}
+
+    async def _push_device_info(reason: str):
+        try:
+            info = await session.get_device_info()
+            if ws.closed:
+                return
+            await ws.send_json({"type": "device_info", "data": info})
+            devinfo["sent"] = True
+            boot_log(f"terminal {sid[:8]}: 已推送设备信息（{reason}）")
+        except Exception as e:  # noqa: BLE001
+            boot_log(f"terminal {sid[:8]}: 设备信息推送失败（{reason}）：{e!r}")
+
+    async def _auto_sudo_task():
+        if not (session.auto_sudo and session.password):
+            return
+        try:
+            await asyncio.sleep(0.3)                 # 等 shell 启动、打印 banner
+            if stdin.is_closing():
+                return
+            # 二进制通道下 stdin.write() 接收 bytes
+            # v1.89：先 cd / 再 sudo -i——登录 bash 与 sudo 父进程的 cwd 若停在
+            # 用户 home（/home/xx），会一直占用 home 所在存储，导致用户卸载该
+            # 存储时报 target busy；cd / 后两进程 cwd 均为 /，不再锁住任何存储卷。
+            # （sudo -i 内层 bash 虽会切到 /root，但 sudo 父进程 cwd 保持调用时的目录）
+            stdin.write(b"cd / && sudo -i\n")        # 回根目录后请求交互式 root shell
+            sudo["sudo_sent"] = True
+            boot_log(f"terminal {sid[:8]}: 自动 sudo -i 已发送 `cd / && sudo -i`")
+        except Exception as e:  # noqa: BLE001
+            boot_log(f"terminal {sid[:8]}: 自动 sudo -i 异常：{e!r}")
+
+    if session.auto_sudo and session.password:
+        asyncio.create_task(_auto_sudo_task())
+
+    recent = b""   # 滚动窗口，用于检测 sudo 密码提示
+
+    async def pump_ssh_to_ws():
+        nonlocal recent, shell_bytes
+        WS_CHUNK = 8192  # WebSocket 单帧上限，避免单条消息过大造成前端背压
+        try:
+            while True:
+                # 二进制通道下 read() 返回 bytes（encoding=None）；
+                # 容错解码：遇到非法字节（如 gzip 日志）替换为 U+FFFD。
+                data = await stdout.read(8192)
+                if isinstance(data, str):
+                    data = data.encode("utf-8", "replace")
+                if data == b"":
+                    elapsed = time.time() - shell_opened_at
+                    boot_log(f"terminal {sid[:8]}: SSH 通道 EOF（shell 退出） elapsed={elapsed:.2f}s bytes={shell_bytes}")
+                    recent_text = recent.decode("utf-8", "replace")[-300:]
+                    if recent_text:
+                        boot_log(f"terminal {sid[:8]}: EOF 前近期输出：{recent_text!r}")
+                    if stderr_chunks:
+                        boot_log(f"terminal {sid[:8]}: EOF 前 stderr：{b''.join(stderr_chunks).decode('utf-8','replace')[-300:]!r}")
+                    try:
+                        session.status = "closed"
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        if elapsed < 1.5 and shell_bytes < 200:
+                            await ws.send_json({
+                                "type": "shell_refused",
+                                "reason": "远端 shell 在建立后极短时间内退出，可能是该账户无交互式 shell 权限。",
+                            })
+                        else:
+                            await ws.send_json({"type": "closed", "reason": "shell exited"})
+                    except Exception:  # noqa: BLE001
+                        pass
+                    break
+                if data:
+                    shell_bytes += len(data)
+                    # 首次收到真实 shell 输出：连接真正可用，立即推送一次设备信息
+                    if not devinfo["sent"]:
+                        asyncio.create_task(_push_device_info("connected"))
+                    # 提示符驱动的 sudo 密码注入（仅在尚未注入且检测到提示时）
+                    if session.auto_sudo and session.password and not sudo["pass_sent"]:
+                        recent = (recent + data)[-1024:]
+                        if SUDO_PROMPT_RE.search(recent.decode("utf-8", "replace")):
+                            stdin.write(session.password.encode("utf-8", "replace") + b"\n")
+                            sudo["pass_sent"] = True
+                            boot_log(f"terminal {sid[:8]}: 检测到 sudo 密码提示，已注入密码")
+                            # sudo -i 提权成功，信息更全（root 可读更多字段），再推一次覆盖
+                            asyncio.create_task(_push_device_info("sudo"))
+                    # 分片发送：防止 WebSocket 单帧过大导致前端卡顿/背压，
+                    # 每片之间让出事件循环，确保 keepalive 和其他协程不被饿死。
+                    for i in range(0, len(data), WS_CHUNK):
+                        if ws.closed:
+                            return
+                        await ws.send_bytes(data[i : i + WS_CHUNK])
+                        await asyncio.sleep(0)
+        except Exception as e:  # noqa: BLE001
+            boot_log(f"terminal {sid[:8]}: pump_ssh_to_ws 异常：{e!r}")
+            try:
+                session.status = "closed"
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await ws.send_json({"type": "closed", "reason": f"error: {e}"})
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def pump_stderr_to_log():
+        if stderr is None:
+            return
+        try:
+            while True:
+                data = await stderr.read(4096)
+                if isinstance(data, str):
+                    data = data.encode("utf-8", "replace")
+                if data == b"":
+                    break
+                if data:
+                    stderr_chunks.append(data)
+                    boot_log(f"terminal {sid[:8]} [stderr]: {data.decode('utf-8','replace')[:200]!r}")
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def pump_ws_to_ssh():
+        try:
+            async for msg in ws:
+                if msg.type == WSMsgType.BINARY:
+                    if not stdin.is_closing():
+                        # 二进制通道：stdin.write() 直接接收 bytes；前端发送的是 UTF-8 编码的键击
+                        payload = msg.data if isinstance(msg.data, (bytes, bytearray)) else msg.data.encode("utf-8", "replace")
+                        stdin.write(payload)
+                elif msg.type == WSMsgType.TEXT:
+                    try:
+                        obj = msg.json()
+                        if obj.get("type") == "resize":
+                            session.resize(int(obj.get("rows", 24)),
+                                           int(obj.get("cols", 80)))
+                        elif obj.get("type") == "data" and isinstance(obj.get("data"), str):
+                            if not stdin.is_closing():
+                                # 二进制通道：str 需编码为 bytes 写入
+                                stdin.write(obj["data"].encode("utf-8", "replace"))
+                    except Exception:  # noqa: BLE001
+                        if not stdin.is_closing() and msg.data:
+                            payload = msg.data.encode("utf-8", "replace") if isinstance(msg.data, str) else msg.data
+                            stdin.write(payload)
+                elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                await session._close_shell()
+            except Exception:  # noqa: BLE001
+                pass
+
+    t1 = asyncio.create_task(pump_ssh_to_ws())
+    t2 = asyncio.create_task(pump_ws_to_ssh())
+    t3 = asyncio.create_task(pump_stderr_to_log())
+    await asyncio.gather(t1, t2, t3, return_exceptions=True)
+    return ws
+
+
+# ---------------------------------------------------------------------------
+# 静态资源
+# ---------------------------------------------------------------------------
+async def index(request: web.Request) -> web.Response:
+    """返回 index.html，并把保存的主题以 __THEME__ 占位符注入，
+    前端在解析前即可确定明暗，避免依赖不稳定的 WebView2 localStorage。"""
+    try:
+        html = (PUBLIC_DIR / "index.html").read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return web.FileResponse(PUBLIC_DIR / "index.html")
+    theme = _load_theme()  # v1.75：主题名（light/dark/catppuccin/dracula/nord/tokyonight）
+    html = html.replace("__THEME__", theme)
+    # 转义双引号（& " 在属性值中不破坏 HTML），避免保存的连接名等含引号时
+    # 注入到 data-settings="..." 导致属性提前闭合、前端解析失败、窗口尺寸回退默认。
+    settings_json = json.dumps(SETTINGS, ensure_ascii=False).replace("&", "&amp;").replace('"', "&quot;")
+    html = html.replace("__SETTINGS__", settings_json)
+    return web.Response(text=html, content_type="text/html")
+
+
+def build_app() -> web.Application:
+    app = web.Application()
+    app.router.add_get("/api/health", health)
+    app.router.add_get("/api/sessions", api_sessions_list)
+    app.router.add_post("/api/sessions", api_session_create)
+    app.router.add_post("/api/sessions/{sid}/stop", api_session_stop)
+    app.router.add_post("/api/sessions/{sid}/reconnect", api_session_reconnect)
+    app.router.add_post("/api/sessions/{sid}/duplicate", api_session_duplicate)  # v1.46 右键复制会话
+    app.router.add_get("/api/sessions/{sid}/conn-info", api_session_conn_info)  # v1.85 右键复制 SSH 信息
+    app.router.add_post("/api/sessions/{sid}/edit-info", api_session_edit_info)  # v1.90 右键编辑连接信息
+    app.router.add_post("/api/sessions/{sid}/sftp-enable", api_session_sftp_enable)  # v1.70 手动连接 SFTP
+    app.router.add_delete("/api/sessions/{sid}", api_session_delete)
+    app.router.add_post("/api/probe", api_probe)
+    app.router.add_get("/api/clipboard/read", api_clipboard_read)
+    app.router.add_post("/api/clipboard/write", api_clipboard_write)
+    app.router.add_get("/api/sftp/list", api_sftp_list)
+    app.router.add_post("/api/sftp/mkdir", api_sftp_mkdir)
+    app.router.add_get("/api/sftp/download", api_sftp_download)
+    app.router.add_post("/api/sftp/download-to", api_sftp_download_to)
+    app.router.add_post("/api/sftp/download-to-dir", api_sftp_download_to_dir)
+    app.router.add_post("/api/sftp/upload/begin", api_sftp_upload_begin)
+    app.router.add_post("/api/sftp/upload/cancel", api_sftp_upload_cancel)
+    app.router.add_post("/api/sftp/upload", api_sftp_upload)
+    app.router.add_get("/api/saved", api_saved_list)
+    app.router.add_post("/api/saved", api_saved_save)
+    app.router.add_put("/api/saved", api_saved_replace)
+    app.router.add_delete("/api/saved", api_saved_delete)
+    app.router.add_put("/api/saved/rename", api_saved_rename)
+    app.router.add_get("/api/services", api_services_check)
+    app.router.add_get("/api/smart", api_smart_check)
+    app.router.add_get("/api/device/info", api_device_info)
+    app.router.add_get("/api/version", api_version)  # v1.59 左上角版本号（读 EXE 版本资源）
+    app.router.add_get("/api/lvm/info", api_lvm_info)
+    app.router.add_post("/api/snapshot/create", api_snapshot_create)
+    app.router.add_post("/api/snapshot/delete", api_snapshot_delete)
+    app.router.add_post("/api/snapshot/restore", api_snapshot_restore)
+    app.router.add_get("/api/bcache/info", api_bcache_info)  # v1.54 bcache 卸载模块
+    app.router.add_post("/api/bcache/unload", api_bcache_unload)  # v1.54 bcache 卸载模块
+    # v1.79 BTRFS 平衡（balance）：扫描 /volume* btrfs 卷、fi us 解析、后台 balance、状态轮询、取消
+    app.router.add_get("/api/btrfs/scan", api_btrfs_scan)
+    app.router.add_get("/api/btrfs/info", api_btrfs_info)
+    app.router.add_get("/api/btrfs/overview", api_btrfs_overview)  # v1.81 每卷健康度 + balance 进度总览
+    app.router.add_post("/api/btrfs/balance/start", api_btrfs_balance_start)
+    app.router.add_get("/api/btrfs/balance/status", api_btrfs_balance_status)
+    app.router.add_post("/api/btrfs/balance/cancel", api_btrfs_balance_cancel)
+    app.router.add_get("/ws/terminal", ws_terminal)
+    app.router.add_get("/", index)
+    app.router.add_static("/static", PUBLIC_DIR)
+    return app
+
+
+# ---------------------------------------------------------------------------
+# 服务线程（在独立线程中常驻运行 aiohttp）
+# ---------------------------------------------------------------------------
+SERVER_URL: str | None = None
+_server_loop: asyncio.AbstractEventLoop | None = None
+_server_stop: asyncio.Event | None = None
+_server_ready = threading.Event()
+_server_lock = threading.Lock()
+_server_error: str | None = None
+
+
+def _set_server_ready(url: str) -> None:
+    """线程安全地设置服务 URL 并通知主线程。"""
+    global SERVER_URL
+    with _server_lock:
+        SERVER_URL = url
+    _server_ready.set()
+
+
+def _set_server_error(msg: str) -> None:
+    """记录服务启动错误，让主线程在超时后给出更明确的提示。"""
+    global _server_error
+    with _server_lock:
+        _server_error = msg
+    boot_log(f"服务启动错误：{msg}")
+
+
+async def _self_check(url: str) -> bool:
+    """启动后做一个简单的 HTTP 自检测试，确保端口真的可访问。"""
+    import aiohttp
+    timeout = aiohttp.ClientTimeout(total=3)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url + "api/health") as resp:
+                return resp.status == 200
+    except Exception as e:  # noqa: BLE001
+        boot_log(f"HTTP 自检失败：{e}")
+        return False
+
+
+def _run_server() -> None:
+    """在独立线程中启动 aiohttp 服务，直到收到停止信号。"""
+    global _server_loop, _server_stop
+    _server_stop = asyncio.Event()
+    loop = asyncio.new_event_loop()
+    _server_loop = loop
+    asyncio.set_event_loop(loop)
+
+    async def _serve() -> None:
+        app = build_app()
+        runner = web.AppRunner(app)
+        await runner.setup()
+        # 循环尝试：处理旧进程退出后端口仍处在 TIME_WAIT 的情况
+        # reuse_address=True 允许复用处于 TIME_WAIT 的本地端口（Windows 同样有效）
+        max_rounds = 60
+        for attempt in range(1, max_rounds + 1):
+            for port in PORTS:
+                try:
+                    site = web.TCPSite(runner, "127.0.0.1", port, reuse_address=True)
+                    await site.start()
+                    _save_used_port(port)
+                except OSError as e:
+                    winerr = getattr(e, "winerror", None)
+                    if winerr == 10048 or "address already in use" in str(e).lower():
+                        print(f"[NAS-SSH] 端口 {port} 被占用，尝试下一个…")
+                        boot_log(f"端口 {port} 被占用，尝试下一个端口")
+                        continue
+                    _set_server_error(f"无法绑定本地端口：{e}")
+                    return
+                url = f"http://127.0.0.1:{port}/"
+                print(f"[NAS-SSH] 服务已启动：{url}")
+                boot_log(f"本地服务已启动：{url}")
+                # 自检：确保 HTTP 端口真的在响应
+                if not await _self_check(url):
+                    boot_log(f"端口 {port} 监听成功但 HTTP 自检未通过，仍视为可用")
+                _set_server_ready(url)
+                await _server_stop.wait()  # 常驻，直到窗口关闭
+                await runner.cleanup()
+                return
+            if attempt < max_rounds:
+                boot_log(f"第 {attempt} 轮端口尝试均被占用，等待 0.5 秒后重试（可能是旧进程正在释放端口）")
+                await asyncio.sleep(0.5)
+        _set_server_error("14222-14333 端口均被占用")
+        boot_log("14222-14333 端口均被占用，启动失败")
+
+    try:
+        loop.run_until_complete(_serve())
+    except Exception as e:  # noqa: BLE001
+        _set_server_error(f"服务线程异常：{e}")
+        boot_log(f"服务线程异常：{e}")
+
+
+def _stop_server() -> None:
+    """通知服务线程停止并退出。"""
+    if _server_loop is not None and _server_stop is not None:
+        try:
+            _server_loop.call_soon_threadsafe(_server_stop.set)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _on_window_resized() -> None:
+    """窗口被拖拽缩放后，保存最新宽高。
+
+    处于「工作区最大化」态时不保存（避免把最大化尺寸记成普通尺寸，导致还原错乱）。
+    """
+    try:
+        if _is_workarea_maximized():
+            return
+        w = webview.windows[0].width
+        h = webview.windows[0].height
+        _persist_ui_state({"window": {"w": int(w), "h": int(h)}})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _on_window_maximized() -> None:
+    # 注意：这里**不要**写 settings 的 maximized 字段。
+    # 我们自己的「工作区最大化」态由 _maximize_to_workarea / _restore_normal_geometry
+    # 内的 _persist_ui_state 显式持久化。WinForms 的 on_resize 会因我们置的
+    # WS_MAXIMIZE 风格位把 WindowState 反推为 Maximized 并触发本事件——若在这里也写
+    # settings，会污染"是否真正最大化"的真相，导致首次点击最大化只移位不大。
+    # 这里只负责同步前端按钮图标。
+    try:
+        _notify_max_state(True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _on_window_restored() -> None:
+    # 同上：只同步前端图标，不改写 settings.maximized。
+    try:
+        _notify_max_state(False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _notify_max_state(maximized: bool) -> None:
+    """把最大化状态推给前端，切换标题栏按钮图标。"""
+    try:
+        js = f"(window.__setMaxIcon && window.__setMaxIcon({str(maximized).lower()}));"
+        webview.windows[0].evaluate_js(js)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def on_closing() -> bool:
+    """关闭前拦截：若存在活跃 SSH 连接，弹确认框询问是否退出。
+
+    返回 False 可取消关闭（pywebview 的 closing 事件语义）。
+    """
+    try:
+        n = manager.active_count()
+    except Exception:  # noqa: BLE001
+        return True
+    if n == 0:
+        return True
+    try:
+        res = ctypes.windll.user32.MessageBoxW(
+            0,
+            f"当前有 {n} 个 SSH 连接仍处于活跃状态，确定要退出吗？",
+            "NAS SSH 客户端",
+            0x24,  # MB_YESNO | MB_ICONQUESTION
+        )
+        return res == 6  # IDYES = 6
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def main() -> None:
+    global SERVER_URL
+    boot_log("程序启动")
+
+    # 0) 先通过 HTTP 检测真正存活的旧实例（最可靠，超时 0.4s 避免拖慢冷启动）
+    existing_url = _find_existing_instance_url(PROBE_PORTS, timeout=0.4)
+    if existing_url:
+        boot_log(f"检测到已有实例正在提供服务：{existing_url}，尝试激活旧窗口")
+        if not _activate_existing_window(WINDOW_TITLE, max_wait=3.0):
+            boot_log("未找到旧窗口，直接通过浏览器打开该地址")
+            webbrowser.open(existing_url)
+        return
+
+    # 1) 互斥体检测：仅用于避免两个"冷启动"进程同时判定无人值守而都启动。
+    #    端口由 reuse_address 复用，无需长时间等待旧进程退出，故等待上限压到 3 秒。
+    mutex = _create_singleton_mutex(APP_MUTEX_NAME)
+    if mutex is None:
+        boot_log("检测到互斥体已存在，旧实例可能正在启动或正在退出")
+        # 最多等待 3 秒：期间反复尝试激活窗口 / 探测旧实例是否已就绪
+        for _ in range(15):  # 15 × 0.2s ≈ 3s
+            if _activate_existing_window(WINDOW_TITLE, max_wait=0.2):
+                boot_log("已激活旧窗口，当前进程退出")
+                return
+            if _find_existing_instance_url(PROBE_PORTS, timeout=0.3):
+                # 旧实例已就绪（可能窗口未捕获），再次尝试聚焦
+                _activate_existing_window(WINDOW_TITLE, max_wait=1.0)
+                boot_log("旧实例已就绪，当前进程退出")
+                return
+            time.sleep(0.2)
+        # 3 秒后仍无存活实例：旧进程已基本退出，端口在 reuse_address 下可复用，接管启动
+        boot_log("等待后无存活实例，接管启动")
+        mutex = _create_singleton_mutex(APP_MUTEX_NAME)
+        if mutex is None:
+            boot_log("创建互斥体再次失败，退出（避免与旧实例冲突）")
+            return
+
+    srv_thread: threading.Thread | None = None
+    try:
+        # 2) 启动后端服务线程
+        srv_thread = threading.Thread(target=_run_server, daemon=True)
+        srv_thread.start()
+
+        # 3) 等待服务就绪（最多 ~15 秒；reuse_address 下端口可即时复用，通常 1-2 秒即就绪）
+        ready = _server_ready.wait(timeout=15)
+        with _server_lock:
+            url = SERVER_URL if SERVER_URL else None
+            err = _server_error
+        if not ready or not url:
+            boot_log(f"服务未能在预期时间内启动（ready={ready}, url={url}, err={err}）")
+            detail = err or "可能是安全软件拦截了本地网络监听，或端口 14222-14333 被占用。"
+            alert("NAS SSH 客户端 - 启动失败",
+                  f"本地服务未能在预期时间内启动。\n{detail}\n请查看日志：{BOOT_LOG}")
+            return
+        SERVER_URL = url
+
+        # 4) 以原生独立窗口方式打开 UI（不再使用浏览器）
+        try:
+            boot_log(f"服务就绪，准备打开独立窗口：{SERVER_URL}")
+            win_cfg = SETTINGS.get("window", {})
+            # 读取保存的窗口尺寸；异常值（缺失/0/过小）回退默认，避免窗口打不开或全屏最小
+            try:
+                win_w = int(win_cfg.get("w") or 0)
+                win_h = int(win_cfg.get("h") or 0)
+            except Exception:  # noqa: BLE001
+                win_w, win_h = 0, 0
+            if win_w < 900 or win_h < 600:
+                win_w, win_h = 1180, 760
+
+            # 4.5) 任务栏图标点击最小化/还原（frameless 无边框窗口默认不响应）
+            GWL_WNDPROC = -4
+            WM_SYSCOMMAND = 0x0112
+            SC_MINIMIZE = 0xF020
+            SC_RESTORE = 0xF120
+            SC_MAXIMIZE = 0xF030
+            WS_MINIMIZEBOX = 0x00020000
+            _TASKBAR_WNDPROC_CB = None  # 防止回调被 GC
+
+            def _install_taskbar_minimize_hook(*_):
+                nonlocal _TASKBAR_WNDPROC_CB
+                try:
+                    hwnd = _get_main_hwnd()
+                    if not hwnd:
+                        return
+                    # 给无边框窗口补上 WS_MINIMIZEBOX，任务栏才把它当普通窗口对待
+                    style = _get_window_style(hwnd)
+                    if not (style & WS_MINIMIZEBOX):
+                        ctypes.windll.user32.SetWindowLongW(int(hwnd), -16, style | WS_MINIMIZEBOX)
+                    # 子类化 WndProc，拦截 SC_MINIMIZE/SC_RESTORE
+                    WNDPROC = ctypes.WINFUNCTYPE(
+                        ctypes.wintypes.LRESULT,
+                        ctypes.wintypes.HWND,
+                        ctypes.c_uint,
+                        ctypes.wintypes.WPARAM,
+                        ctypes.wintypes.LPARAM,
+                    )
+                    state = {"was_max": False}
+
+                    def _taskbar_wndproc(hwnd, msg, wParam, lParam):
+                        if msg == WM_SYSCOMMAND:
+                            cmd = wParam & 0xFFF0
+                            if cmd == SC_MINIMIZE:
+                                try:
+                                    state["was_max"] = _is_workarea_maximized()
+                                    webview.windows[0].minimize()
+                                except Exception:
+                                    pass
+                                return 0
+                            if cmd == SC_RESTORE:
+                                try:
+                                    if state["was_max"]:
+                                        _maximize_to_workarea()
+                                    else:
+                                        webview.windows[0].restore()
+                                except Exception:
+                                    pass
+                                return 0
+                            if cmd == SC_MAXIMIZE:
+                                try:
+                                    _maximize_to_workarea()
+                                except Exception:
+                                    pass
+                                return 0
+                        _CallWindowProc = ctypes.windll.user32.CallWindowProcW
+                        _CallWindowProc.argtypes = [
+                            ctypes.c_void_p, ctypes.wintypes.HWND, ctypes.c_uint,
+                            ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
+                        ]
+                        _CallWindowProc.restype = ctypes.wintypes.LRESULT
+                        return _CallWindowProc(_old_wndproc, hwnd, msg, wParam, lParam)
+
+                    cb = WNDPROC(_taskbar_wndproc)
+                    _TASKBAR_WNDPROC_CB = cb
+                    # 64/32 位兼容：优先 SetWindowLongPtrW
+                    try:
+                        _SetWindowLongPtr = ctypes.windll.user32.SetWindowLongPtrW
+                    except AttributeError:
+                        _SetWindowLongPtr = ctypes.windll.user32.SetWindowLongW
+                    _SetWindowLongPtr.argtypes = [
+                        ctypes.wintypes.HWND, ctypes.c_int, ctypes.c_void_p
+                    ]
+                    _SetWindowLongPtr.restype = ctypes.c_void_p
+                    _old_wndproc = _SetWindowLongPtr(int(hwnd), GWL_WNDPROC, cb)
+                    boot_log("已安装任务栏最小化/还原钩子")
+                except Exception as e:
+                    boot_log(f"安装任务栏最小化钩子失败：{e}")
+
+            window = webview.create_window(
+                WINDOW_TITLE,
+                SERVER_URL,
+                width=win_w,
+                height=win_h,
+                min_size=(900, 600),
+                text_select=True,
+                frameless=True,
+                easy_drag=False,  # 关闭整窗拖拽，仅 .pywebview-drag-region（标题栏）可拖
+                js_api=WindowApi(),
+            )
+            if window is not None:
+                window.events.closing += on_closing
+                window.events.resized += _on_window_resized
+                window.events.maximized += _on_window_maximized
+                window.events.restored += _on_window_restored
+                # frameless 无边框窗口默认不响应任务栏图标点击，安装 WndProc 子类化钩子实现最小化/还原
+                try:
+                    window.events.loaded += _install_taskbar_minimize_hook
+                except Exception:  # noqa: BLE001
+                    pass
+                # 若上次是「工作区最大化」退出，窗口显示后(句柄就绪)用我们的工作区最大化重新应用，
+                # 而不是 WinForms 的 window.maximize()（无边框下会全屏盖任务栏）。
+                if win_cfg.get("maximized"):
+                    try:
+                        window.events.loaded += lambda *a: _maximize_to_workarea()
+                    except Exception:  # noqa: BLE001
+                        pass
+            boot_log("调用 webview.start() 打开窗口")
+            webview.start(debug=False)
+            boot_log("窗口已关闭，准备退出")
+        except Exception as e:  # noqa: BLE001
+            # WebView2 不可用时（如缺失运行时/无桌面环境）退回浏览器，保证可用
+            import traceback
+            log_path = BOOT_LOG
+            try:
+                with open(log_path, "w", encoding="utf-8") as f:
+                    f.write("NAS-SSH-Client WebView 启动回退：\n")
+                    f.write(traceback.format_exc())
+            except Exception:  # noqa: BLE001
+                pass
+            boot_log(f"WebView2 不可用，回退浏览器：{e}")
+            alert("NAS SSH 客户端 - 窗口模式不可用",
+                  f"无法以独立窗口启动（{e}）。\n将改用浏览器打开，请检查是否已安装 Microsoft Edge WebView2 运行时。")
+            webbrowser.open(SERVER_URL)
+            try:
+                while _server_stop is not None and not _server_stop.is_set():
+                    time.sleep(1)
+            except Exception:  # noqa: BLE001
+                pass
+    finally:
+        boot_log("正在停止本地服务并退出")
+        _stop_server()
+        if srv_thread is not None:
+            srv_thread.join(timeout=5.0)
+        _close_handle(mutex)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1277 @@
+// 工具面板：模块化入口（v1.54）
+//   模块 1：自动打快照（LVM）  —— 原有功能，逻辑不变
+//   模块 2：bcache 缓存卸载   —— 新增（备份 DB → 完整官方卸载序列 → 删 DB 条目）
+//   模块 3：BTRFS 平衡（v1.79）—— 扫描 /volume* btrfs 卷 → fi us 解析 →
+//          自定义/渐进 dusage 平衡（nohup 后台 + 每 5 分钟状态轮询）+ Metadata 可选
+// 每个会话（sid）独立持有自己的模块选择与各模块视图状态，互不干扰。
+const Tool = (() => {
+  const body = document.getElementById("tool-body");
+  const headTitle = document.getElementById("tool-title");
+  const headDetect = document.getElementById("tool-detect");
+  const headBack = document.getElementById("tool-back");
+
+  const SNAP_EMPTY = '<div class="tool-empty">点击「探测 LVM」获取远端卷组 / 逻辑卷信息，再选择目标创建快照。</div>';
+  const BCACHE_EMPTY = '<div class="tool-empty">点击「探测 bcache」读取远端 bcache 缓存拓扑与数据库条目。</div>';
+  const BTRFS_EMPTY = '<div class="tool-empty">点击「扫描存储卷」列出 /volume* 下的 BTRFS 存储卷，点选卡片后平衡。</div>';
+
+  // sid -> {
+  //   module: null | "snapshot" | "bcache" | "btrfs"  当前所在模块（null = 模块入口列表）
+  //   snap:   { html, lvmCache }             快照模块状态
+  //   bcache: { html, infoCache }            bcache 模块状态
+  //   btrfs:  { html, volCache, infoCache, lastResult, prog }  BTRFS 模块状态
+  // }
+  const stateBySid = new Map();
+
+  function sid() {
+    return window.__currentSid || "";
+  }
+
+  function ensureState(s) {
+    if (!stateBySid.has(s)) {
+      stateBySid.set(s, {
+        module: null,
+        snap: { html: SNAP_EMPTY, lvmCache: null },
+        bcache: { html: BCACHE_EMPTY, infoCache: null },
+        btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
+      });
+    }
+    return stateBySid.get(s);
+  }
+
+  function slotOf(st) {
+    if (st.module === "bcache") return st.bcache;
+    if (st.module === "btrfs") return st.btrfs;
+    return st.snap;
+  }
+
+  // 切换会话时调用：恢复该会话之前保留的模块与视图（不销毁、不清理）
+  function show(s) {
+    const st = ensureState(s);
+    renderCurrent(s);
+  }
+
+  function renderCurrent(s) {
+    const st = ensureState(s);
+    if (!st.module) {
+      renderModuleList(s);
+    } else {
+      body.innerHTML = slotOf(st).html;
+      rebind(); // 恢复 DOM 后重新绑定事件
+    }
+    updateHead(s);
+  }
+
+  // 会话被停止/移除时清理（可选，避免内存无限增长）
+  function drop(s) {
+    btrfsStopPoller(s); // v1.79：同时清理 BTRFS balance 轮询器
+    btrfsStopOverviewPoller(s); // v1.81：清理总览轮询器
+    stateBySid.delete(s);
+  }
+
+  function escapeHtml(s) {
+    return (s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  function logLine(msg, cls) {
+    // v1.83：模块视图内存在日志代码块时写进块内（可滚动），否则回落到面板主体
+    const target = document.getElementById("tool-log") || body;
+    const div = document.createElement("div");
+    div.className = "tool-line" + (cls ? " " + cls : "");
+    div.textContent = msg;
+    // v1.82：仅当用户本就停留在底部附近时才跟随滚动，
+    // 避免点「扫描存储卷」后视图被强行拉到最下面
+    const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 48;
+    target.appendChild(div);
+    if (nearBottom) target.scrollTop = target.scrollHeight;
+  }
+
+  // ---------- v1.74 断连提示条 ----------
+  // 探测失败（连接断开/密码失效）时置顶提示，并恢复该会话该模块最后一次成功
+  // 的数据视图——旧数据不再被失败日志冲掉。提示按 sid+模块 独立记录。
+  const bannerByKey = new Map(); // "sid|module" -> 提示文案
+  function bannerKey() {
+    const s = sid();
+    return s + "|" + (s ? ensureState(s).module || "" : "");
+  }
+  function paintBanner() {
+    const old = document.getElementById("tool-disconnect-banner");
+    if (old) old.remove();
+    const msg = bannerByKey.get(bannerKey());
+    if (!msg) return;
+    const div = document.createElement("div");
+    div.id = "tool-disconnect-banner";
+    div.style.cssText = "margin:0 0 10px;padding:8px 12px;border:1px solid #b45309;" +
+      "background:rgba(180,83,9,.16);color:#fbbf24;border-radius:8px;" +
+      "font-size:12.5px;line-height:1.5;";
+    div.textContent = msg;
+    body.insertBefore(div, body.firstChild);
+  }
+  function setBanner(msg) {
+    bannerByKey.set(bannerKey(), msg);
+    paintBanner();
+  }
+  function clearBanner() {
+    bannerByKey.delete(bannerKey());
+    paintBanner();
+  }
+
+  function isCacheRelated(name, origin) {
+    const cacheTokens = ["lvmcache", "_cvol", "-cdata", "-cmeta", "corig", "bcache", "bmeta"];
+    const n = (name || "").toLowerCase();
+    const o = (origin || "").toLowerCase();
+    return cacheTokens.some((t) => n.includes(t) || o.includes(t));
+  }
+
+  function clearLog() {
+    // v1.83：模块视图内有日志代码块时只清块内容，不再清空整个面板
+    const box = document.getElementById("tool-log");
+    if (box) { box.innerHTML = ""; return; }
+    body.innerHTML = "";
+  }
+
+  // 渲染后把当前 html 缓存进当前 sid 当前模块的状态
+  function persist() {
+    const s = sid();
+    if (!s) return;
+    const st = ensureState(s);
+    if (st.module) slotOf(st).html = body.innerHTML;
+  }
+
+  function updateHead(s) {
+    const st = ensureState(s);
+    if (headTitle) {
+      headTitle.textContent = !st.module ? "工具"
+        : st.module === "snapshot" ? "工具 — 自动打快照（LVM）"
+        : st.module === "btrfs" ? "工具 — BTRFS Balance"
+        : "工具 — bcache 缓存卸载";
+    }
+    if (headDetect) {
+      headDetect.style.display = st.module ? "" : "none";
+      headDetect.textContent = st.module === "bcache" ? "🔍 探测 bcache"
+        : st.module === "btrfs" ? "🔍 扫描存储卷" : "🔍 探测 LVM";
+    }
+    if (headBack) headBack.style.display = st.module ? "" : "none";
+  }
+
+  // ---------- 模块入口列表 ----------
+  function renderModuleList(s) {
+    const st = ensureState(s);
+    st.module = null;
+    body.innerHTML = `
+      <div class="tool-modules">
+        <div class="tool-module-card" data-module="snapshot">
+          <div class="tm-icon">📸</div>
+          <div class="tm-info">
+            <div class="tm-name">自动打快照（LVM）</div>
+            <div class="tm-desc">为目标逻辑卷创建快照镜像，支持还原与删除，操作可回滚</div>
+          </div>
+          <div class="tm-arrow">›</div>
+        </div>
+        <div class="tool-module-card" data-module="bcache">
+          <div class="tm-icon">🧹</div>
+          <div class="tm-info">
+            <div class="tm-name">bcache 缓存卸载</div>
+            <div class="tm-desc">完整卸载 SSD bcache 缓存（自动备份存储数据库，含删除缓存 LV 与数据库条目）</div>
+          </div>
+          <div class="tm-arrow">›</div>
+        </div>
+        <div class="tool-module-card" data-module="btrfs">
+          <div class="tm-icon">⚖️</div>
+          <div class="tm-info">
+            <div class="tm-name">BTRFS Balance</div>
+            <div class="tm-desc">回收 Data/Metadata 分配虚高容量，后台运行可关闭客户端</div>
+          </div>
+          <div class="tm-arrow">›</div>
+        </div>
+      </div>`;
+    updateHead(s);
+    body.querySelectorAll(".tool-module-card").forEach((card) => {
+      if (card.dataset.bound) return;
+      card.dataset.bound = "1";
+      card.addEventListener("click", () => {
+        const st2 = ensureState(sid());
+        st2.module = card.dataset.module;
+        renderCurrent(sid());
+        persist();
+      });
+    });
+  }
+
+  // ---------- 统一探测入口（头部按钮） ----------
+  async function detect() {
+    const st = ensureState(sid());
+    if (st.module === "bcache") return bcacheDetect();
+    if (st.module === "btrfs") return btrfsDetect();
+    return snapshotDetect();
+  }
+
+  // =====================================================================
+  // 模块 1：自动打快照（LVM）—— 原有逻辑，原样保留
+  // =====================================================================
+  async function snapshotDetect() {
+    const s = sid();
+    if (!s) {
+      clearLog();
+      logLine("请先在左侧选择一个已连接的会话。", "err");
+      persist();
+      return;
+    }
+    clearLog();
+    clearBanner(); // v1.74：新一轮探测开始，先撤掉旧提示
+    logLine("正在探测远端 LVM 拓扑（vgs / lvs / losetup）…", "info");
+    persist();
+    try {
+      const r = await fetch("/api/lvm/info?sid=" + encodeURIComponent(s));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "探测失败");
+      const st = ensureState(s);
+      st.snap.lvmCache = j.data || {};
+      renderForm(st.snap.lvmCache);
+      logLine("探测完成。", "ok");
+    } catch (e) {
+      // v1.74：失败时若有上次成功数据，恢复数据视图 + 置顶断连提示，
+      // 失败原因写入结果区——不再让旧 PV/VG/LV 信息被失败日志冲掉
+      const st = ensureState(s);
+      if (st.snap.lvmCache) {
+        renderForm(st.snap.lvmCache);
+        showResult({ ok: false, msg: "探测失败：" + e.message });
+        setBanner("⚠ 连接异常：以下为最后一次数据，请重新连接会话");
+      } else {
+        setBanner("⚠ 连接异常：无法获取数据，请重新连接会话");
+        logLine("探测失败：" + e.message, "err");
+      }
+    }
+    persist();
+  }
+
+  function renderForm(d) {
+    if (!d.ok) {
+      clearLog();
+      logLine("探测失败：" + (d.msg || "未知错误"), "err");
+      return;
+    }
+    const rawVgs = (d.vgs || []).filter((v) => (v.lvs || []).length > 0);
+    // 找出所有「缓存池 VG」名字（如 ug_xxx_pool4_bcache），其下全是缓存元件
+    const cachePoolNames = new Set(
+      (d.vgs || []).filter((v) => isCacheRelated(v.name, "")).map((v) => v.name)
+    );
+    // 过滤规则：
+    // 1) 本身是缓存池 VG → 直接过滤掉
+    // 2) 普通 VG 若存在同名「真身」对应的缓存池（本VG名 + "_bcache" 命中）→ 也过滤掉
+    //    例如 ug_1063BC_1787543172_pool4 对应缓存池 ug_1063BC_1787543172_pool4_bcache
+    const hiddenVgs = [];
+    const vgs = rawVgs.filter((v) => {
+      if (isCacheRelated(v.name, "")) {
+        hiddenVgs.push(v.name);
+        return false;
+      }
+      const baseName = v.name;
+      if (cachePoolNames.has(baseName + "_bcache") || cachePoolNames.has(baseName + "_lvmcache")) {
+        hiddenVgs.push(v.name);
+        return false;
+      }
+      return true;
+    });
+    const rawSnaps = d.snaps || [];
+    const snaps = rawSnaps.filter((s) => !isCacheRelated(s.name, s.origin));
+    const freeLoops = d.free_loops || [];
+    const overlayFree = d.overlay_free || "未知";
+
+    let vgOpts = '<option value="">— 选择卷组 —</option>';
+    vgs.forEach((v) => {
+      vgOpts += `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)}（空闲 ${escapeHtml(v.free)}）</option>`;
+    });
+
+    const snapRows = renderSnapList(snaps);
+
+    // 联动：选 VG 后填充 LV
+    const html = `
+      <div class="tool-form">
+        <div class="tool-row">
+          <label>卷组 (VG)</label>
+          <select id="snap-vg">${vgOpts}</select>
+        </div>
+        <div class="tool-row">
+          <label>逻辑卷 (LV)</label>
+          <select id="snap-lv"><option value="">— 先选择卷组 —</option></select>
+        </div>
+        <div class="tool-row">
+          <label>快照大小</label>
+          <input type="text" id="snap-size" value="9G" placeholder="如 9G（须小于 VG 空闲空间）" />
+        </div>
+        <div class="tool-row">
+          <label>镜像路径</label>
+          <input type="text" id="snap-img" value="/overlay/snap.img" />
+        </div>
+        <div class="tool-info">
+          可用 loop：${freeLoops.length ? freeLoops.map(escapeHtml).join("、") : "无（将自动探测）"}<br/>
+          /overlay 剩余：${escapeHtml(overlayFree)}
+        </div>
+        <div class="tool-actions">
+          <button class="btn btn-sm btn-primary" id="snap-create" disabled>📸 创建快照</button>
+        </div>
+        <div class="tool-hint warn" id="snap-cache-hint" style="display:none">当前 LV 已启用缓存，请先卸载缓存后再创建快照。</div>
+        <div class="tool-hint warn" id="snap-exist-hint" style="display:none">当前 LV 已存在快照，同一逻辑卷不可重复创建（如需重建请先删除旧快照）。</div>
+      </div>
+      <div class="tool-result" id="snap-result"></div>
+      <div class="tool-snaps">
+        <div class="tool-snaps-title">已有快照（${snaps.length}）</div>
+        ${snapRows}
+      </div>
+      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>
+      <div class="tool-foot-hint" id="tool-foot-hint"></div>
+    `;
+    body.innerHTML = html;
+
+    const footHint = document.getElementById("tool-foot-hint");
+    if (footHint) {
+      if (hiddenVgs.length) {
+        footHint.style.display = "block";
+        footHint.innerHTML = "⚠️ 以下卷组因检测到缓存配置已被隐藏："
+          + hiddenVgs.map((n) => `<code>${escapeHtml(n)}</code>`).join("、")
+          + "。若某卷未出现在列表中，请检查对应卷组是否已配置缓存。";
+      } else {
+        footHint.style.display = "none";
+      }
+    }
+
+    body.dataset.vgs = JSON.stringify(vgs);
+    body.dataset.snaps = JSON.stringify(snaps);  // v1.50: LV 是否已有快照的判定数据
+    rebind(); // 重新绑定创建按钮、快照操作按钮、VG 联动
+  }
+
+  function bindVgChange() {
+    const vgSel = document.getElementById("snap-vg");
+    const lvSel = document.getElementById("snap-lv");
+    if (!vgSel || !lvSel || vgSel.dataset.bound) return;
+    vgSel.dataset.bound = "1";
+    let vgs = [];
+    try {
+      vgs = JSON.parse(body.dataset.vgs || "[]");
+    } catch (e) {
+      vgs = [];
+    }
+    const createBtn = document.getElementById("snap-create");
+    const cacheHint = document.getElementById("snap-cache-hint");
+    // v1.50: 已有快照的源 LV 集合（vg/origin），用于置灰不可选
+    let snapOrigins = new Set();
+    try {
+      snapOrigins = new Set((JSON.parse(body.dataset.snaps || "[]"))
+        .map((s) => (s.vg || "") + "/" + (s.origin || ""))
+        .filter((x) => !x.endsWith("/")));
+    } catch (e) { snapOrigins = new Set(); }
+
+    function updateCreateState() {
+      const selected = lvSel.selectedOptions[0];
+      const hasCache = selected && selected.dataset.cache === "1";
+      const hasSnap = selected && selected.dataset.hassnap === "1";
+      if (createBtn) createBtn.disabled = !lvSel.value || hasCache || hasSnap;
+      if (cacheHint) cacheHint.style.display = hasCache ? "block" : "none";
+      const existHint = document.getElementById("snap-exist-hint");
+      if (existHint) existHint.style.display = hasSnap ? "block" : "none";
+    }
+
+    vgSel.addEventListener("change", () => {
+      const v = vgs.find((x) => x.name === vgSel.value);
+      lvSel.innerHTML = '<option value="">— 选择逻辑卷 —</option>';
+      if (v) {
+        v.lvs.forEach((l) => {
+          const o = document.createElement("option");
+          o.value = l.name;
+          const cache = isCacheRelated(l.name, l.origin);
+          const hasSnap = snapOrigins.has(vgSel.value + "/" + l.name);
+          o.dataset.cache = cache ? "1" : "0";
+          o.dataset.hassnap = hasSnap ? "1" : "0";
+          o.textContent = `${l.name}（${l.size}）${cache ? " [缓存]" : ""}${hasSnap ? " [已有快照]" : ""}`;
+          o.disabled = cache || hasSnap;
+          lvSel.appendChild(o);
+        });
+      }
+      updateCreateState();
+    });
+
+    lvSel.addEventListener("change", updateCreateState);
+  }
+
+  function renderSnapList(snaps) {
+    if (!snaps.length) {
+      return '<div class="tool-empty">暂无快照。选择 VG/LV 并点击「创建快照」可生成新快照。</div>';
+    }
+    let html = '<table class="tool-snap-table"><thead><tr><th>卷组</th><th>快照名</th><th>源 LV</th><th>大小</th><th>操作</th></tr></thead><tbody>';
+    snaps.forEach((s) => {
+      const mounted = s.origin_mounted;
+      const mountBadge = mounted
+        ? '<span class="tool-badge warn" title="源 LV 已挂载，还原前需先卸载">已挂载</span>'
+        : '';
+      const restoreBtn = mounted
+        ? `<button class="btn btn-sm btn-warn" disabled title="源 LV 处于挂载状态，请先解除挂载再还原">⏪ 还原</button>`
+        : `<button class="btn btn-sm btn-warn" data-action="snap-restore" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}">⏪ 还原</button>`;
+      html += `<tr>
+        <td>${escapeHtml(s.vg)}</td>
+        <td>${escapeHtml(s.name)}${mountBadge}</td>
+        <td>${escapeHtml(s.origin || "—")}</td>
+        <td>${escapeHtml(s.size)}</td>
+        <td class="tool-snap-actions">
+          <div class="tool-actions-col">
+            ${restoreBtn}
+            <button class="btn btn-sm" data-action="snap-delete" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}">🗑 删除</button>
+          </div>
+        </td>
+      </tr>`;
+    });
+    html += '</tbody></table>';
+    return html;
+  }
+
+  function showResult(obj) {
+    const el = document.getElementById("snap-result");
+    if (!el) return;
+    const steps = (obj.steps || []).map((s) => "• " + escapeHtml(s)).join("<br/>");
+    const cls = obj.ok ? (obj.delayed_merge ? "warn" : "ok") : "err";
+    el.innerHTML = `<div class="result-msg ${cls}">${escapeHtml(obj.msg || "")}</div>`
+      + (steps ? `<div class="result-steps">${steps}</div>` : "");
+  }
+
+  async function createSnapshot() {
+    const vg = document.getElementById("snap-vg").value;
+    const lv = document.getElementById("snap-lv").value;
+    const size = document.getElementById("snap-size").value.trim();
+    const img = document.getElementById("snap-img").value.trim();
+    if (!vg || !lv || !size) {
+      showResult({ ok: false, msg: "请完整选择 VG / LV 并填写快照大小" });
+      persist();
+      return;
+    }
+    showResult({ ok: true, msg: "正在创建快照…" });
+    persist();
+    try {
+      const r = await fetch("/api/snapshot/create?sid=" + encodeURIComponent(sid())
+        + "&vg=" + encodeURIComponent(vg) + "&lv=" + encodeURIComponent(lv)
+        + "&size=" + encodeURIComponent(size) + "&img=" + encodeURIComponent(img),
+        { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "失败");
+      showResult(Object.assign({ ok: true }, j.data));
+      // 若后端自动重命名了镜像文件，把实际路径回填到输入框，
+      // 方便用户看到真实路径；后续删除/还原会自动从 VG 定位 loop，不依赖此值。
+      if (j.data && j.data.img_path) {
+        const imgInput = document.getElementById("snap-img");
+        if (imgInput) imgInput.value = j.data.img_path;
+      }
+      persist();
+      // 创建成功后自动刷新快照列表
+      await snapshotDetect();
+      logLine("快照创建成功，已刷新列表。", "ok");
+      persist();
+      return;
+    } catch (e) {
+      showResult({ ok: false, msg: e.message });
+    }
+    persist();
+  }
+
+  async function deleteSnapshot(vg, snapName) {
+    const img = getInputValue("snap-img", "/overlay/snap.img");
+    showResult({ ok: true, msg: `正在删除快照 ${vg}/${snapName}…` });
+    persist();
+    try {
+      const r = await fetch("/api/snapshot/delete?sid=" + encodeURIComponent(sid())
+        + "&vg=" + encodeURIComponent(vg) + "&snap=" + encodeURIComponent(snapName)
+        + "&img=" + encodeURIComponent(img), { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "失败");
+      showResult(Object.assign({ ok: true }, j.data));
+      persist();
+      await snapshotDetect();
+      logLine("快照已删除，列表已刷新。", "ok");
+      persist();
+      return;
+    } catch (e) {
+      showResult({ ok: false, msg: e.message });
+    }
+    persist();
+  }
+
+  async function restoreSnapshot(vg, snapName) {
+    const img = getInputValue("snap-img", "/overlay/snap.img");
+    showResult({ ok: true, msg: `正在还原快照 ${vg}/${snapName}（lvconvert --merge）…` });
+    persist();
+    try {
+      const r = await fetch("/api/snapshot/restore?sid=" + encodeURIComponent(sid())
+        + "&vg=" + encodeURIComponent(vg) + "&snap=" + encodeURIComponent(snapName)
+        + "&img=" + encodeURIComponent(img), { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "失败");
+      showResult(Object.assign({ ok: true }, j.data));
+      persist();
+      // 后端检测到源 LV 已挂载，要求先卸载
+      if (j.data && j.data.needs_unmount) {
+        logLine("⚠️ 源 LV 已挂载，请先在 NAS 端解除挂载再还原。", "err");
+        return;
+      }
+      if (j.data && j.data.delayed_merge) {
+        logLine("快照已排队合并，loop/PV/img 需重启或重新激活 LV 后再清理。", "warn");
+      } else {
+        await snapshotDetect();
+        logLine("快照已还原并清理完成，列表已刷新。", "ok");
+      }
+      persist();
+      return;
+    } catch (e) {
+      showResult({ ok: false, msg: e.message });
+    }
+    persist();
+  }
+
+  function getInputValue(id, fallback) {
+    const el = document.getElementById(id);
+    return el ? el.value.trim() : fallback;
+  }
+
+  // =====================================================================
+  // 模块 2：bcache 缓存卸载（v1.54 新增）
+  // =====================================================================
+  async function bcacheDetect(opts) {
+    const keepResult = !!(opts && opts.keepResult);
+    const s = sid();
+    if (!s) {
+      clearLog();
+      logLine("请先在左侧选择一个已连接的会话。", "err");
+      persist();
+      return;
+    }
+    clearLog();
+    clearBanner(); // v1.74：新一轮探测开始，先撤掉旧提示
+    logLine("正在探测远端 bcache 拓扑与存储数据库条目…", "info");
+    persist();
+    try {
+      const r = await fetch("/api/bcache/info?sid=" + encodeURIComponent(s));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "探测失败");
+      const st = ensureState(s);
+      st.bcache.infoCache = j.data || {};
+      if (!keepResult) st.bcache.lastResult = null;  // 手动探测 = 全新视图，清掉上次卸载结果
+      renderBcache(st.bcache.infoCache);
+      logLine("探测完成。", "ok");
+    } catch (e) {
+      // v1.74：失败时若有上次成功数据，恢复数据视图 + 置顶断连提示
+      const st = ensureState(s);
+      if (st.bcache.infoCache && st.bcache.infoCache.topo) {
+        renderBcache(st.bcache.infoCache);
+        bcacheShowResult({ ok: false, msg: "探测失败：" + e.message });
+        setBanner("⚠ 连接异常：以下为最后一次数据，请重新连接会话");
+      } else {
+        setBanner("⚠ 连接异常：无法获取数据，请重新连接会话");
+        logLine("探测失败：" + e.message, "err");
+      }
+    }
+    persist();
+  }
+
+  function renderBcache(d) {
+    const topo = d.topo || {};
+    const db = d.db || {};
+    const devices = topo.devices || [];
+    const hasDev = devices.length > 0;
+    const dev = hasDev ? devices[0] : null;
+    const cacheVg = topo.cache_vg || "";
+    const cacheLvs = topo.cache_lvs || [];
+
+    let devHtml = "";
+    if (hasDev) {
+      const kv = (k, v, cls) =>
+        `<div class="bc-kv"><span class="k">${escapeHtml(k)}</span><span class="v ${cls || ""}">${escapeHtml(v)}</span></div>`;
+      devHtml = `
+        <div class="bc-dev-card">
+          <div class="bc-dev-title">检测到 bcache 设备：/dev/${escapeHtml(dev.dev)}${topo.scheme === "bcache-v1" ? "（bcache-v1 新方案）" : topo.scheme === "lvmcache" ? "（lvmcache 旧方案）" : ""}</div>
+          ${kv("缓存方案", topo.scheme === "bcache-v1" ? "bcache-v1（8K 头拼接，研发《Bcache方案》）" : topo.scheme === "lvmcache" ? "lvmcache（旧方案 dm-v1/lvm-v1）" : "未知")}
+          ${kv("缓存状态 state", dev.state || "未知", dev.state === "clean" ? "ok" : (dev.state === "dirty" ? "warn" : ""))}
+          ${kv("缓存模式", dev.cache_mode || "未知")}
+          ${kv("脏数据", dev.dirty_data || "未知", dev.dirty_data && dev.dirty_data !== "0.0k" ? "warn" : "ok")}
+          ${kv("缓存集 UUID", dev.uuid || "未关联缓存集")}
+          ${kv("挂载点", ((dev.mounts || []).map((m) => m.target).join("、")) || dev.mount || "无",
+               (dev.mounts || []).length || dev.mount ? "warn" : "")}
+          ${kv("文件系统", dev.fstype || "未知")}
+          ${dev.scheme === "bcache-v1" ? kv("拼接设备", dev.dm_name || "未知") : ""}
+          ${dev.scheme === "bcache-v1" ? kv("数据卷设备", dev.data_dev || "未知") : ""}
+          ${dev.scheme === "bcache-v1" ? kv("8K 头设备", dev.header_dev || "未知") : ""}
+          ${kv("数据链路", (dev.chain || []).join(" ← ") || "未知")}
+        </div>`;
+    } else {
+      devHtml = '<div class="tool-empty">未检测到 bcache 设备（/sys/block 下无 bcache*）。该机器可能没有配置 bcache 缓存。</div>';
+    }
+
+    const lvHtml = cacheVg
+      ? `<div class="tool-info">缓存卷组：<code>${escapeHtml(cacheVg)}</code>　缓存 LV：${cacheLvs.map((l) => `<code>${escapeHtml(l.name)}</code>（${escapeHtml(l.size)}）`).join("、") || "无"}</div>`
+      : '<div class="tool-info">未识别到缓存卷组/LV。</div>';
+
+    const poolRows = (db.cache_pool && db.cache_pool.rows) || [];
+    const volRows = (db.cache_volume && db.cache_volume.rows) || [];
+    const colIdx = (t, name) => ((db[t] && db[t].cols) || []).indexOf(name);
+    const pick = (t, row, names) => names.map((n) => {
+      const i = colIdx(t, n);
+      return i >= 0 ? (row[i] || "—") : "—";
+    });
+    let dbHtml = "";
+    if (db.exists === false) {
+      dbHtml = `<div class="tool-hint warn">未找到存储数据库 ${escapeHtml(d.db_path || "/etc/nas_storage/storage_db.db")}，卸载时将跳过备份与条目删除。</div>`;
+    } else if (db.err) {
+      dbHtml = `<div class="tool-hint warn">数据库读取失败：${escapeHtml(db.err)}</div>`;
+    } else {
+      let poolTable = "";
+      if (poolRows.length) {
+        poolTable = '<table class="tool-snap-table"><thead><tr><th>ID</th><th>名称</th><th>卷组</th><th>版本</th></tr></thead><tbody>'
+          + poolRows.map((r) => {
+            const v = pick("cache_pool", r, ["id", "name", "vg_name", "cache_version"]);
+            return `<tr>${v.map((x) => `<td>${escapeHtml(x)}</td>`).join("")}</tr>`;
+          }).join("") + "</tbody></table>";
+      }
+      let volTable = "";
+      if (volRows.length) {
+        volTable = '<table class="tool-snap-table"><thead><tr><th>ID</th><th>缓存 LV</th><th>卷组</th><th>模式</th></tr></thead><tbody>'
+          + volRows.map((r) => {
+            const v = pick("cache_volume", r, ["id", "lv_name", "vg_name", "mode"]);
+            return `<tr>${v.map((x) => `<td>${escapeHtml(x)}</td>`).join("")}</tr>`;
+          }).join("") + "</tbody></table>";
+      }
+      dbHtml = `
+        <div class="bc-db-title">存储数据库条目（卸载时将删除，删除前自动备份）</div>
+        ${poolTable || '<div class="tool-empty">cache_pool 无条目</div>'}
+        ${volTable || '<div class="tool-empty">cache_volume 无条目</div>'}`;
+    }
+
+    const allMps = ((dev.mounts || []).map((m) => m.target).join("、")) || dev.mount || "挂载点";
+    const isV1 = topo.scheme === "bcache-v1";
+    const flowText = isV1
+      ? `删除流程（研发《Bcache方案》bcache-v1 官方序列 + 保守收尾）：<br/>
+          ① 备份数据库 → ② 等脏数据刷回 → ③ detach 缓存集 → ④ 卸载全部挂载点（占用时自动优雅停服务，失败自动回滚）→
+          ⑤ 停 bcache 设备 → ⑥ 注销缓存集 → ⑦ 数据卷按原参数挂回原位 → ⑧ dmsetup remove 删除拼接设备 →
+          ⑨ 删除缓存 LV（data + 8K header）→ ⑩ 最后一个缓存则删除缓存池 → ⑪ 删除数据库条目 → ⑫ 重启存储服务刷新 UI`
+      : `卸载流程（基于 UGOS storage_serv 官方序列 + 收尾补全）：<br/>
+          ① 备份数据库 → ② 等脏数据刷回 → ③ detach 缓存集 → ④ 卸载全部挂载点（占用时自动优雅停服务，失败自动回滚）→
+          ⑤ 停 bcache 设备 → ⑥ dmsetup --retry remove → ⑦ 停缓存集 → ⑧ 删除缓存 LV/VG → ⑨ 删除数据库条目 →
+          ⑩ 按原参数重新挂载 → ⑪ 停用缓存 md 并抹除元数据 → ⑫ 重启存储服务刷新 UI`;
+    const warnText = isV1
+      ? `⚠️ 删除缓存不可逆：${escapeHtml(allMps)}（挂载点）会短暂掉线后自动挂回、缓存 LV 与数据库条目会被删除。
+          数据卷文件系统在 0 扇区原位不动，删除后数据完好；缓存可按《Bcache方案》SOP 重建。`
+      : `⚠️ 完整卸载不可逆：${escapeHtml(allMps)}（挂载点）会掉线再自动挂回、缓存 LV 与数据库条目会被删除、
+          缓存功能无法在 UGOS 界面一键恢复。数据仍在底层机械盘卷组上，但重新启用需手工处理。`;
+    const html = `
+      <div class="tool-form">
+        <div class="tool-info">
+          ${flowText}
+        </div>
+        ${devHtml}
+        ${lvHtml}
+        ${dbHtml}
+        <div class="tool-hint warn" style="display:block">
+          ${warnText}
+        </div>
+        <div class="tool-actions">
+          <button class="btn btn-sm btn-warn" id="bcache-unload" ${hasDev ? "" : "disabled"}>🗑 执行完整卸载</button>
+        </div>
+      </div>
+      <div class="tool-result" id="bcache-result"></div>
+      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>
+      <div class="tool-foot-hint" id="bcache-foot-hint"></div>
+    `;
+    body.innerHTML = html;
+    rebind();
+    // 面板重绘后回填上次卸载结果（卸载流程调用 / 切页签恢复时可见）
+    const stBc = ensureState(sid());
+    if (stBc && stBc.bcache && stBc.bcache.lastResult) bcacheShowResult(stBc.bcache.lastResult);
+  }
+
+  function bcacheShowResult(obj) {
+    // 结果同时缓存进会话状态：面板重绘（探测/切页签）后由 renderBcache 回填，避免「详见结果区」却看不到结果
+    const st = ensureState(sid());
+    if (st && st.bcache) st.bcache.lastResult = obj || null;
+    const el = document.getElementById("bcache-result");
+    if (!el) return;
+    const steps = (obj.steps || []).map((s) => "• " + escapeHtml(s)).join("<br/>");
+    el.innerHTML = `<div class="result-msg ${obj.ok ? "ok" : "err"}">${escapeHtml(obj.msg || "")}</div>`
+      + (steps ? `<div class="result-steps">${steps}</div>` : "");
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function bcacheUnload() {
+    const btn = document.getElementById("bcache-unload");
+    if (!btn || btn.disabled) return;
+    // 二次确认：第一次点击进入武装态（6 秒内再点一次才执行）
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.classList.add("btn-danger");
+      btn.textContent = "⚠️ 再点一次确认彻底卸载（不可逆）";
+      setTimeout(() => {
+        if (btn.isConnected && btn.dataset.armed === "1") {
+          btn.dataset.armed = "";
+          btn.classList.remove("btn-danger");
+          btn.textContent = "🗑 执行完整卸载";
+        }
+      }, 6000);
+      return;
+    }
+    btn.dataset.armed = "";
+    btn.disabled = true;
+    btn.textContent = "正在卸载…（可能需要数分钟）";
+    bcacheShowResult({ ok: true, msg: "正在执行完整卸载序列…" });
+    persist();
+    try {
+      const r = await fetch("/api/bcache/unload?sid=" + encodeURIComponent(sid()), { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "卸载失败");
+      const data = j.data || { ok: false, msg: "空响应" };
+      await bcacheDetect({ keepResult: true });  // 先重绘面板（保留结果缓存，不写入）
+      bcacheShowResult(data);                    // 结果最后写入：重绘不会把它冲掉
+      persist();
+      if (data.ok) {
+        logLine("bcache 缓存卸载完成，已重新探测。", "ok");
+      } else {
+        logLine("⚠️ bcache 卸载未完成（中止并回滚），失败原因与已执行步骤见下方结果区。", "err");
+      }
+    } catch (e) {
+      bcacheShowResult({ ok: false, msg: e.message });
+    }
+    persist();
+  }
+
+  // =====================================================================
+  // 模块 3：BTRFS 平衡（BTRFS Balance，v1.79 新增）
+  //   扫描 /volume* btrfs 卷 → fi us 解析（Unallocated/Metadata 风险提示）→
+  //   自定义 dusage 单次 / 渐进 10→N（relocate=0 自动 +10）→
+  //   nohup 后台运行（关客户端不影响）+ 每 5 分钟轮询 btrfs balance status
+  // =====================================================================
+  const btrfsPollers = {}; // sid -> setInterval id
+
+  function btrfsStopPoller(s) {
+    if (btrfsPollers[s]) { clearInterval(btrfsPollers[s]); delete btrfsPollers[s]; }
+  }
+
+  // v1.81：底部统一进度框总览轮询（每 5 分钟，与单卷状态轮询独立）
+  const btrfsOverviewPollers = {}; // sid -> setInterval id
+
+  function btrfsStopOverviewPoller(s) {
+    if (btrfsOverviewPollers[s]) { clearInterval(btrfsOverviewPollers[s]); delete btrfsOverviewPollers[s]; }
+  }
+
+  function btrfsStartOverviewPoller(s) {
+    btrfsStopOverviewPoller(s);
+    btrfsOverviewPollers[s] = setInterval(() => {
+      // 仅在 btrfs 模块视图时刷新（避免后台无谓抓取）
+      if (sid() === s && ensureState(s).module === "btrfs") btrfsOverview(s, false);
+      else btrfsStopOverviewPoller(s);
+    }, 5 * 60 * 1000);
+  }
+
+  // v1.81：拉取每卷总览（健康度 + balance 进度），一次抓全
+  async function btrfsOverview(s, manual) {
+    if (!s) return;
+    try {
+      const r = await fetch("/api/btrfs/overview?sid=" + encodeURIComponent(s));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "总览读取失败");
+      const st = ensureState(s);
+      st.btrfs.overviewCache = j.data || {};
+      if (s === sid() && st.module === "btrfs") {
+        renderBtrfsOverview();
+        if (manual) btrfsLog("总览已刷新。", "ok");
+      }
+    } catch (e) {
+      if (manual && s === sid()) btrfsShowResult({ ok: false, msg: "总览读取失败：" + e.message });
+    }
+    persist();
+  }
+
+  // v1.81：健康徽标
+  function btrfsHealthBadge(h) {
+    if (h === "urgent") return '<span class="bf-badge urgent">🔴 紧急</span>';
+    if (h === "advise") return '<span class="bf-badge advise">💡 建议平衡</span>';
+    return '<span class="bf-badge ok">✅ 正常</span>';
+  }
+
+  // v1.82：当前选中卷（状态优先，DOM 兜底）
+  function btrfsMount() {
+    const st = ensureState(sid());
+    if (st && st.btrfs && st.btrfs.sel) return st.btrfs.sel;
+    const el = document.getElementById("btrfs-mount");
+    return el ? el.value : "";
+  }
+
+  // v1.81：渲染总览（左侧存储卷卡片列表 + 底部统一进度框）
+  function renderBtrfsOverview() {
+    const healthEl = document.getElementById("btrfs-health");
+    const progEl = document.getElementById("btrfs-progress");
+    if (!healthEl || !progEl) return;
+    const st = ensureState(sid());
+    const vols = (st.btrfs.overviewCache && st.btrfs.overviewCache.volumes) || [];
+    if (!vols.length) {
+      healthEl.innerHTML = '<div class="tool-empty-sm">暂无数据，点右上角「扫描存储卷」。</div>';
+      progEl.innerHTML = '<div class="tool-empty-sm">暂无 balance 状态数据。</div>';
+      return;
+    }
+    // 左侧卡片列表：存储空间 N + 健康徽标 + 关键数字；长设备名只进悬浮 title
+    healthEl.innerHTML = vols.map((v) => {
+      const sel = btrfsMount() === v.mount ? " sel" : "";
+      const dataTxt = v.data ? `Data ${v.data.pct}%` : "Data —";
+      const unTxt = v.unalloc_h ? `Unalloc ${v.unalloc_h}` : "";
+      const msg = v.health && v.health !== "ok" ? `<div class="bf-vol-msg">${escapeHtml(v.health_msg || "")}</div>` : "";
+      return `<div class="bf-vol-card${sel}" data-mount="${escapeHtml(v.mount)}"`
+        + ` title="${escapeHtml(v.short || v.mount)} · ${escapeHtml(v.device || "")}">`
+        + `<div class="bf-vol-head"><span class="bf-vol-name">存储空间 ${escapeHtml(v.num)}</span>${btrfsHealthBadge(v.health)}</div>`
+        + `<div class="bf-vol-meta">${escapeHtml(dataTxt)}${unTxt ? " · " + escapeHtml(unTxt) : ""}</div>${msg}</div>`;
+    }).join("");
+    // 底部统一进度框：每卷一行
+    progEl.innerHTML = vols.map((v) => {
+      const b = v.balance || {};
+      let inner;
+      if (b.state === "running" || b.state === "active" || b.state === "paused") {
+        const p = b.progress;
+        const label = b.state === "paused" ? "已暂停" : "平衡中";
+        inner = p
+          ? `<div class="bf-prog-bar"><div class="bf-prog-fill" style="width:${p.pct}%"></div></div>`
+            + `<div class="bf-prog-txt">${label} ${p.pct}%（${p.done} / 约 ${p.total} 块）</div>`
+          : `<div class="bf-prog-txt">${label}…</div>`;
+      } else if (b.state === "done") {
+        inner = `<div class="bf-prog-txt ok">✅ 已完成：relocate ${b.relocated || 0} / ${b.chunks || 0} 块</div>`;
+      } else if (b.state === "error") {
+        inner = `<div class="bf-prog-txt err">⚠️ 异常结束：${escapeHtml(b.text || "详见日志区")}</div>`;
+      } else {
+        inner = '<div class="bf-prog-txt">无任务</div>';
+      }
+      return `<div class="bf-prog-row"><div class="bf-prog-name">存储空间 ${escapeHtml(v.num)}</div>${inner}</div>`;
+    }).join("");
+    // 卡片点击 = 选中该卷 → 右侧操作面板联动（v1.82）
+    healthEl.querySelectorAll(".bf-vol-card").forEach((card) => {
+      if (card.dataset.bound) return;
+      card.dataset.bound = "1";
+      card.addEventListener("click", () => {
+        const st2 = ensureState(sid());
+        st2.btrfs.sel = card.dataset.mount;
+        healthEl.querySelectorAll(".bf-vol-card").forEach((c) => c.classList.remove("sel"));
+        card.classList.add("sel");
+        renderBtrfsOps();
+        persist();
+      });
+    });
+  }
+
+  // v1.82：右侧操作面板——选中卷后才出现 dusage 填写与操作按钮（图标 + hover 详情）
+  function renderBtrfsOps() {
+    const ops = document.getElementById("btrfs-ops");
+    if (!ops) return;
+    const st = ensureState(sid());
+    const sel = st.btrfs.sel;
+    if (!sel) {
+      ops.innerHTML = '<div class="bf-ops-empty">点击左侧存储卷卡片选中后，<br/>在此填写 dusage 并开始平衡。</div>';
+      return;
+    }
+    const vols = (st.btrfs.overviewCache && st.btrfs.overviewCache.volumes) || [];
+    const v = vols.find((x) => x.mount === sel);
+    const nameHtml = v ? `存储空间 ${escapeHtml(v.num)} <span class="bf-vol-sub">(${escapeHtml(v.short || "")})</span>`
+      : escapeHtml(sel);
+    const usedHtml = v && v.used ? `<div class="bf-ops-meta">已用 ${escapeHtml(v.used)} / ${escapeHtml(v.size || "—")} · ${escapeHtml(v.use_pct || "")}</div>` : "";
+    ops.innerHTML = `
+      <div class="bf-sec-title">操作</div>
+      <div class="bf-ops-vol">${nameHtml}</div>${usedHtml}
+      <div class="bf-ops-row">
+        <label>dusage</label>
+        <input type="number" id="btrfs-dusage" value="${st.btrfs.dusageVal || 10}" min="1" max="100" />
+        <label class="bf-ck"><input type="checkbox" id="btrfs-musage" />Metadata</label>
+      </div>
+      <div class="tool-actions bf-actions">
+        <button class="btn btn-sm ibtn" id="btrfs-info-btn" title="btrfs fi usage 块使用详情">🔍</button>
+        <button class="btn btn-sm btn-primary ibtn" id="btrfs-start" title="开始平衡（单次，当前 dusage）">⚖</button>
+        <button class="btn btn-sm btn-primary ibtn" id="btrfs-prog" title="渐进平衡 10→N：relocate 0 块自动 +10">🚀</button>
+        <button class="btn btn-sm ibtn" id="btrfs-status-btn" title="刷新 balance 状态">🔄</button>
+        <button class="btn btn-sm btn-warn ibtn" id="btrfs-cancel" title="取消进行中的平衡">⏹</button>
+        <button class="btn btn-sm btn-warn ibtn" id="btrfs-full" title="全量平衡 --full-balance（最后手段，耗时数小时）">⚠</button>
+        <span class="ibtn-help" title="平衡只回收利用率低于 dusage 的数据块；按 SOP 从 10 起逐步加大。后台运行，关闭客户端不影响。">?</span>
+      </div>`;
+    rebind();
+  }
+
+  function btrfsLog(msg, cls) {
+    // 轮询回调可能在其他模块视图触发，仅当正处于 btrfs 模块时才写日志区
+    if (sid() && ensureState(sid()).module === "btrfs") logLine(msg, cls);
+  }
+
+  function btrfsShowResult(obj) {
+    const st = ensureState(sid());
+    if (st && st.btrfs) st.btrfs.lastResult = obj || null;
+    const el = document.getElementById("btrfs-result");
+    if (!el) return;
+    const steps = (obj.steps || []).map((x) => "• " + escapeHtml(x)).join("<br/>");
+    el.innerHTML = `<div class="result-msg ${obj.ok ? "ok" : "err"}">${escapeHtml(obj.msg || "")}</div>`
+      + (steps ? `<div class="result-steps">${steps}</div>` : "");
+    // v1.82：不再 scrollIntoView——结果区在页面下方，主动滚动会打断当前操作视图
+  }
+
+  async function btrfsDetect() {
+    const s = sid();
+    if (!s) {
+      clearLog();
+      logLine("请先在左侧选择一个已连接的会话。", "err");
+      persist();
+      return;
+    }
+    clearLog();
+    clearBanner();
+    logLine("正在扫描 /volume* 下的 BTRFS 挂载点…", "info");
+    persist();
+    try {
+      const r = await fetch("/api/btrfs/scan?sid=" + encodeURIComponent(s));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "扫描失败");
+      const st = ensureState(s);
+      st.btrfs.volCache = j.data || {};
+      renderBtrfs(st.btrfs.volCache);
+      const vols = (j.data && j.data.volumes) || [];
+      logLine(vols.length ? `扫描完成，发现 ${vols.length} 个 BTRFS 存储卷。`
+        : "扫描完成：/volume* 下未发现 BTRFS 文件系统。", vols.length ? "ok" : "warn");
+    } catch (e) {
+      const st = ensureState(s);
+      if (st.btrfs.volCache) {
+        renderBtrfs(st.btrfs.volCache);
+        btrfsShowResult({ ok: false, msg: "扫描失败：" + e.message });
+        setBanner("⚠ 连接异常：以下为最后一次数据，请重新连接会话");
+      } else {
+        setBanner("⚠ 连接异常：无法获取数据，请重新连接会话");
+        logLine("扫描失败：" + e.message, "err");
+      }
+    }
+    persist();
+  }
+
+  function btrfsInfoHtml(u) {
+    const row = (k, v, cls) =>
+      `<div class="bc-kv"><span class="k">${escapeHtml(k)}</span><span class="v ${cls || ""}">${escapeHtml(v)}</span></div>`;
+    let html = `<div class="bc-dev-card"><div class="bc-dev-title">btrfs fi usage — ${escapeHtml(u.mount)}</div>`;
+    if (u.data) {
+      html += row("Data", `${u.data.used_h} / ${u.data.size_h}（${u.data.pct}%）`,
+        u.data.pct < 90 ? "warn" : "ok");
+    }
+    if (u.metadata) {
+      html += row("Metadata", `${u.metadata.used_h} / ${u.metadata.size_h}（${u.metadata.pct}%）`,
+        u.metadata.pct > 80 ? "warn" : "ok");
+    }
+    html += row("Unallocated", u.unalloc_h || "—", "ok");
+    (u.warnings || []).forEach((w) => {
+      html += `<div class="tool-hint warn" style="display:block">${escapeHtml(w)}</div>`;
+    });
+    html += "</div>";
+    return html;
+  }
+
+  function renderBtrfs(d) {
+    const st = ensureState(sid());
+    const infoHtml = st.btrfs.infoCache && st.btrfs.infoCache.mount ? btrfsInfoHtml(st.btrfs.infoCache) : "";
+    // v1.82：左列 = 存储卷卡片列表（点击选中），右列 = 操作面板（选中后出现 dusage + 图标按钮）
+    const html = `
+      <div class="bf-layout">
+        <div class="bf-left">
+          <div class="bf-sec-title">存储卷</div>
+          <div id="btrfs-health"></div>
+        </div>
+        <div class="bf-right" id="btrfs-ops"></div>
+      </div>
+      <div class="tool-info" id="btrfs-volume-info">${infoHtml}</div>
+      <div class="tool-result" id="btrfs-result"></div>
+      <div class="bf-prog-box">
+        <div class="bf-prog-title">Balance 进度</div>
+        <div id="btrfs-progress"></div>
+      </div>
+      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>
+      <div class="tool-foot-hint" id="btrfs-foot-hint"></div>`;
+    body.innerHTML = html;
+    rebind();
+    const stB = ensureState(sid());
+    if (stB && stB.btrfs && stB.btrfs.lastResult) btrfsShowResult(stB.btrfs.lastResult);
+    // v1.81：先渲染缓存总览，再拉最新数据并挂 5 分钟轮询；操作面板按选中态联动
+    renderBtrfsOps();
+    renderBtrfsOverview();
+    btrfsOverview(sid(), false);
+    btrfsStartOverviewPoller(sid());
+  }
+
+  async function btrfsInfo() {
+    const mount = btrfsMount();
+    if (!mount) {
+      btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" });
+      persist();
+      return;
+    }
+    btrfsShowResult({ ok: true, msg: "正在读取 btrfs fi usage…" });
+    persist();
+    try {
+      const r = await fetch("/api/btrfs/info?sid=" + encodeURIComponent(sid())
+        + "&mount=" + encodeURIComponent(mount));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "读取失败");
+      const st = ensureState(sid());
+      st.btrfs.infoCache = j.data;
+      const el = document.getElementById("btrfs-volume-info");
+      if (el) el.innerHTML = btrfsInfoHtml(j.data);
+      btrfsShowResult({ ok: true,
+        msg: (j.data.warnings && j.data.warnings.length) ? "读取完成，注意上方风险提示。" : "读取完成，未发现风险项。" });
+    } catch (e) {
+      btrfsShowResult({ ok: false, msg: e.message });
+    }
+    persist();
+  }
+
+  async function btrfsStart(mode) {
+    const mount = btrfsMount();
+    if (!mount) {
+      btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" });
+      persist();
+      return;
+    }
+    const st = ensureState(sid());
+    let dusage = parseInt((document.getElementById("btrfs-dusage") || {}).value, 10);
+    if (!(dusage >= 1 && dusage <= 100)) {
+      btrfsShowResult({ ok: false, msg: "dusage 需在 1-100 之间" });
+      persist();
+      return;
+    }
+    st.btrfs.dusageVal = dusage; // v1.82：记住填写值，面板重绘后回填
+    const musage = !!(document.getElementById("btrfs-musage") || {}).checked;
+    if (mode === "progressive") {
+      st.btrfs.prog = { active: true, cur: 10, max: dusage, mount, musage };
+      dusage = 10; // SOP：渐进从 10 起步
+    } else {
+      st.btrfs.prog = null;
+    }
+    const full = mode === "full";
+    btrfsShowResult({ ok: true, msg: full ? "正在启动全量平衡（--full-balance）…"
+      : `正在启动 balance（-dusage=${dusage}${musage ? " + -musage=" + dusage : ""}）…` });
+    persist();
+    try {
+      const q = "/api/btrfs/balance/start?sid=" + encodeURIComponent(sid())
+        + "&mount=" + encodeURIComponent(mount)
+        + "&dusage=" + dusage + (musage ? "&musage=1" : "") + (full ? "&full=1" : "");
+      const r = await fetch(q, { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "启动失败");
+      btrfsShowResult({ ok: true, msg: j.data.msg, steps: ["任务日志：" + (j.data.log || "—")] });
+      btrfsLog("balance 已启动：" + j.data.msg, "ok");
+      btrfsStartPoller(sid(), mount);
+      btrfsOverview(sid(), false); // v1.81：立即刷新底部进度框
+      setTimeout(() => btrfsPollFor(sid(), mount, false), 3000); // 3 秒后先确认跑起来了
+    } catch (e) {
+      btrfsShowResult({ ok: false, msg: e.message });
+      if (st.btrfs.prog) st.btrfs.prog.active = null;
+    }
+    persist();
+  }
+
+  async function btrfsFull() {
+    const btn = document.getElementById("btrfs-full");
+    if (!btn) return;
+    // 二次确认（同 bcache 卸载的武装态模式，v1.82 图标按钮：换图标 + 换 title）
+    const ARM_TITLE = "全量平衡 --full-balance（最后手段，耗时数小时）";
+    if (btn.dataset.armed !== "1") {
+      btn.dataset.armed = "1";
+      btn.classList.add("btn-danger");
+      btn.textContent = "❗";
+      btn.title = "全量平衡非常耗时（可能数小时），再点一次确认";
+      setTimeout(() => {
+        if (btn.isConnected && btn.dataset.armed === "1") {
+          btn.dataset.armed = "";
+          btn.classList.remove("btn-danger");
+          btn.textContent = "⚠";
+          btn.title = ARM_TITLE;
+        }
+      }, 6000);
+      return;
+    }
+    btn.dataset.armed = "";
+    btn.classList.remove("btn-danger");
+    btn.textContent = "⚠";
+    btn.title = ARM_TITLE;
+    btrfsStart("full");
+  }
+
+  function btrfsStatusResult(d) {
+    if (d.state === "running" || d.state === "active" || d.state === "paused") {
+      const p = d.progress;
+      const label = d.state === "paused" ? "已暂停" : "运行中";
+      return { ok: true,
+        msg: p ? `balance ${label}：已平衡 ${p.done} / 约 ${p.total} 个数据块（进度 ${p.pct}%）`
+               : `balance ${label}…`,
+        steps: (d.text || "").split("\n").filter(Boolean) };
+    }
+    if (d.state === "done") {
+      return { ok: true, msg: `✅ 已完成：relocate ${d.relocated} / ${d.chunks} 个数据块`,
+        steps: ["btrfs balance status 已无任务，任务日志末行：", d.text] };
+    }
+    if (d.state === "error") {
+      return { ok: false, msg: "balance 任务异常结束", steps: (d.text || "").split("\n") };
+    }
+    return { ok: true, msg: "当前没有进行中的 balance 任务（可能刚启动尚未注册，或此前任务已结束）" };
+  }
+
+  async function btrfsPollFor(s, mount, manual) {
+    const ui = (fn) => { if (s === sid()) fn(); };
+    try {
+      const r = await fetch("/api/btrfs/balance/status?sid=" + encodeURIComponent(s)
+        + "&mount=" + encodeURIComponent(mount));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "查询失败");
+      const d = j.data || {};
+      const st = ensureState(s);
+      if (d.state === "done") {
+        btrfsStopPoller(s);
+        const obj = btrfsStatusResult(d);
+        // 渐进链：relocate=0 且未到上限 → 自动 +10 下一轮
+        if (st.btrfs.prog && st.btrfs.prog.active) {
+          const p = st.btrfs.prog;
+          const relocated = d.relocated || 0;
+          if (relocated === 0 && p.cur + 10 <= p.max) {
+            const next = p.cur + 10;
+            ui(() => btrfsLog(`【渐进平衡】dusage=${p.cur} relocate 0 块，自动提升到 ${next}…`, "warn"));
+            const r2 = await fetch("/api/btrfs/balance/start?sid=" + encodeURIComponent(s)
+              + "&mount=" + encodeURIComponent(mount) + "&dusage=" + next
+              + (p.musage ? "&musage=1" : ""), { method: "POST" });
+            const j2 = await r2.json();
+            if (j2.ok) {
+              p.cur = next;
+              ui(() => btrfsShowResult({ ok: true,
+                msg: `渐进平衡进行中：当前 dusage=${next}（上限 ${p.max}），每 5 分钟自动刷新进度` }));
+              btrfsStartPoller(s, mount);
+              setTimeout(() => btrfsPollFor(s, mount, false), 3000);
+            } else {
+              p.active = null;
+              ui(() => btrfsShowResult({ ok: false,
+                msg: `渐进平衡中断（dusage=${next} 启动失败）：` + (j2.message || "") }));
+            }
+          } else {
+            p.active = null;
+            ui(() => btrfsShowResult({ ok: true,
+              msg: `✅ 渐进平衡完成：dusage=${p.cur}，relocate ${relocated} 块`
+                + (relocated === 0 ? "（已达上限或无低利用块）" : ""),
+              steps: ["建议：点「🔍」复查 Data 分配是否回落，必要时提高 dusage 再跑。"] }));
+            ui(() => btrfsLog(`【渐进平衡】完成：dusage=${p.cur}，relocate ${relocated} 块。`, "ok"));
+          }
+        } else {
+          ui(() => btrfsShowResult(obj));
+          ui(() => btrfsLog("balance 已完成。", "ok"));
+        }
+      } else if (d.state === "error") {
+        btrfsStopPoller(s);
+        if (st.btrfs.prog) st.btrfs.prog.active = null;
+        ui(() => btrfsShowResult(btrfsStatusResult(d)));
+        ui(() => btrfsLog("balance 异常结束，详见结果区。", "err"));
+      } else {
+        // running / paused / none：不中断轮询
+        const obj = btrfsStatusResult(d);
+        ui(() => btrfsShowResult(obj));
+        if (d.state === "running") ui(() => btrfsLog("【状态】" + obj.msg, "info"));
+      }
+      // v1.81：单卷状态变化后同步底部进度框
+      if (s === sid() && ensureState(s).module === "btrfs") btrfsOverview(s, false);
+    } catch (e) {
+      if (manual) {
+        const uiErr = (s === sid());
+        if (uiErr) btrfsShowResult({ ok: false, msg: "状态查询失败：" + e.message });
+      }
+    }
+    persist();
+  }
+
+  function btrfsPoll(manual) {
+    const s = sid();
+    const mount = btrfsMount();
+    if (!s || !mount) return;
+    btrfsPollFor(s, mount, manual);
+  }
+
+  function btrfsStartPoller(s, mount) {
+    btrfsStopPoller(s);
+    btrfsPollers[s] = setInterval(() => btrfsPollFor(s, mount, false), 5 * 60 * 1000);
+  }
+
+  async function btrfsCancel() {
+    const mount = btrfsMount();
+    if (!mount) return;
+    btrfsShowResult({ ok: true, msg: "正在取消 balance…" });
+    persist();
+    try {
+      const r = await fetch("/api/btrfs/balance/cancel?sid=" + encodeURIComponent(sid())
+        + "&mount=" + encodeURIComponent(mount), { method: "POST" });
+      const j = await r.json();
+      btrfsShowResult({ ok: j.ok, msg: j.ok ? j.data.msg : (j.message || "取消失败") });
+      if (j.ok) {
+        const st = ensureState(sid());
+        if (st.btrfs.prog) st.btrfs.prog.active = null;
+        btrfsStopPoller(sid());
+        btrfsOverview(sid(), false); // v1.81：立即刷新底部进度框
+        btrfsLog("balance 已取消。", "warn");
+      }
+    } catch (e) {
+      btrfsShowResult({ ok: false, msg: e.message });
+    }
+    persist();
+  }
+
+  // =====================================================================
+  // 事件绑定
+  // =====================================================================
+  function rebind() {
+    // ---- 快照模块 ----
+    bindVgChange();
+    const create = document.getElementById("snap-create");
+    if (create && !create.dataset.bound) {
+      create.dataset.bound = "1";
+      create.addEventListener("click", () => createSnapshot());
+    }
+    document.querySelectorAll("[data-action='snap-delete']").forEach((btn) => {
+      if (!btn.dataset.bound) {
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", () => deleteSnapshot(btn.dataset.vg, btn.dataset.snap));
+      }
+    });
+    document.querySelectorAll("[data-action='snap-restore']").forEach((btn) => {
+      if (!btn.dataset.bound) {
+        btn.dataset.bound = "1";
+        btn.addEventListener("click", () => restoreSnapshot(btn.dataset.vg, btn.dataset.snap));
+      }
+    });
+    // ---- bcache 模块 ----
+    const unloadBtn = document.getElementById("bcache-unload");
+    if (unloadBtn && !unloadBtn.dataset.bound) {
+      unloadBtn.dataset.bound = "1";
+      unloadBtn.addEventListener("click", () => bcacheUnload());
+    }
+    // ---- BTRFS 平衡模块（v1.79） ----
+    const btrfsBtn = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el && !el.dataset.bound) {
+        el.dataset.bound = "1";
+        el.addEventListener("click", fn);
+      }
+    };
+    btrfsBtn("btrfs-info-btn", () => btrfsInfo());
+    btrfsBtn("btrfs-start", () => btrfsStart("manual"));
+    btrfsBtn("btrfs-prog", () => btrfsStart("progressive"));
+    btrfsBtn("btrfs-status-btn", () => { btrfsPoll(true); btrfsOverview(sid(), true); }); // v1.81：同时刷新总览
+    btrfsBtn("btrfs-cancel", () => btrfsCancel());
+    btrfsBtn("btrfs-full", () => btrfsFull());
+    // v1.82：dusage 填写值实时记住，操作面板重绘（切换选中卷）后回填
+    const dusageInput = document.getElementById("btrfs-dusage");
+    if (dusageInput && !dusageInput.dataset.bound) {
+      dusageInput.dataset.bound = "1";
+      dusageInput.addEventListener("change", () => {
+        const v = parseInt(dusageInput.value, 10);
+        if (v >= 1 && v <= 100) ensureState(sid()).btrfs.dusageVal = v;
+      });
+    }
+  }
+
+  // 头部「返回模块列表」按钮（静态 DOM，绑定一次即可）
+  if (headBack && !headBack.dataset.bound) {
+    headBack.dataset.bound = "1";
+    headBack.addEventListener("click", () => renderModuleList(sid()));
+  }
+
+  return { detect, renderForm, show, drop, renderModuleList };
+})();

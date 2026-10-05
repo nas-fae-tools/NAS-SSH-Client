@@ -1,0 +1,440 @@
+    # v1.38: 设备信息批量采集脚本——所有只读探测命令合并为单次 SSH 往返。
+    # 此前 get_device_info 每次刷新要顺序执行 11~26 次 conn.run（每次开新 channel + 提交
+    # sudo 密码），而前端每 10 秒轮询一次，远程链路上开销显著。各 section 输出用
+    # __NSSH38_<i>__ 分隔，Python 端解析/回退逻辑与逐条执行时保持一致。
+    # 注意：dmidecode 这类在异构硬件上可能挂起的命令不进批量脚本（挂在批量里会拖死全部
+    # section），保留为 Python 侧条件触发的单独调用（原逻辑本就只在前面候选都失败时才用）。
+    _DEVINFO_SCRIPT = "\n".join([
+        "echo __NSSH38_0__",
+        "uname -sr 2>/dev/null",
+        "echo __NSSH38_1__",
+        "cat /etc/ugi_sn 2>/dev/null",
+        "echo __NSSH38_2__",
+        "cat /etc/serial 2>/dev/null",
+        "echo __NSSH38_3__",
+        "cat /etc/ugreen_sn 2>/dev/null",
+        "echo __NSSH38_4__",
+        "cat /sys/class/dmi/id/product_serial 2>/dev/null",
+        "echo __NSSH38_5__",
+        "cat /etc/ugi_product_name 2>/dev/null",
+        "echo __NSSH38_6__",
+        "cat /etc/ugi_product 2>/dev/null",
+        "echo __NSSH38_7__",
+        "cat /etc/ugreen/product_name 2>/dev/null",
+        "echo __NSSH38_8__",
+        "cat /sys/class/dmi/id/product_name 2>/dev/null",
+        "echo __NSSH38_9__",
+        "cat /proc/device-tree/model 2>/dev/null",
+        "echo __NSSH38_10__",
+        "cat /sys/firmware/devicetree/base/model 2>/dev/null",
+        "echo __NSSH38_11__",
+        "cat /proc/cpuinfo 2>/dev/null | grep -m1 -i '^hardware'",
+        "echo __NSSH38_12__",
+        "hostname 2>/dev/null",
+        "echo __NSSH38_13__",
+        'f=$(ls -1t /var/ugreen/log/ctl_serv.slog /var/ugreen/log/ctl_serv/* 2>/dev/null | head -n 1); '
+        '[ -n "$f" ] && grep -aoE \'"sn":"[^"]*"|"modelName":"[^"]*"|"name":"[^"]*"\' "$f" 2>/dev/null | tail -n 20',
+        "echo __NSSH38_14__",
+        "lscpu 2>/dev/null",
+        "echo __NSSH38_15__",
+        "cat /proc/cpuinfo 2>/dev/null | grep -m1 'model name'",
+        "echo __NSSH38_16__",
+        "free -b 2>/dev/null",
+        "echo __NSSH38_17__",
+        "df -B1 -PT -x tmpfs -x devtmpfs -x overlay -x squashfs 2>/dev/null",
+        "echo __NSSH38_18__",
+        "df -B1 -PT /tmp 2>/dev/null",
+        "echo __NSSH38_19__",
+        'f=$(ls -1t /var/ugreen/log/ctl_serv 2>/dev/null | head -n 1); '
+        '[ -n "$f" ] && grep -aoE \'"uglink":"https://ug.link/[^"]*"\' "/var/ugreen/log/ctl_serv/$f" 2>/dev/null | tail -n 1',
+        "echo __NSSH38_20__",
+        "grep -aoE '^\\s*alias\\s*=' /ugreen/.config/connections/link.ini 2>/dev/null | tail -n 1",
+        "echo __NSSH38_21__",
+        "grep -aiE 'alias' /ugreen/.config/connections/link.ini 2>/dev/null | tail -n 1",
+        "echo __NSSH38_22__",
+        "grep -aoE 'server_name[^;]+;' /etc/nginx/ugreen_ssl2.conf 2>/dev/null | head -n 1",
+        "echo __NSSH38_23__",
+        "true",
+    ])
+    _DEVINFO_MARK_RE = re.compile(r"^__NSSH38_(\d+)__\s*$", re.M)
+
+    async def get_device_info(self) -> dict:
+        """采集当前 NAS 的设备硬件与系统信息。
+
+        v1.38: 所有只读探测命令合并为一个 bash 脚本单次往返执行（输出用 __NSSH38_<i>__
+        分隔），Python 侧各字段的解析与回退逻辑与此前逐条执行时完全一致。
+        通过 sudo shell 执行若干兼容命令，逐项解析：
+          - SN      : /etc/ugi_sn 或 dmidecode -s system-serial-number
+          - 型号/名称: /etc/ugi_product_name（绿联专用），以及 uname -a 补充
+          - CPU     : lscpu 的 Model name / 逻辑核数
+          - 内存     : free -b 已用/总量
+          - 存储     : df -B1 计算已用/总量（排除 tmpfs/devtmpfs 等伪文件系统）
+          - uglineid: 解析 /var/ugreen/log/ctl_serv 下最新日志中的 "uglink":"https://ug.link/..."
+        任意命令缺失都会优雅跳过，不会中断整体采集。
+        """
+        if self.conn is None or not self.password:
+            raise RuntimeError("设备信息需要密码才能执行 sudo")
+        import shlex
+        import re as _re
+
+        # ---- 批量执行：单次往返拿到全部 section 输出 ----
+        sections: dict[int, str] = {}
+        try:
+            raw = await self._sudo_capture(self._DEVINFO_SCRIPT, timeout=30)
+            parts = self._DEVINFO_MARK_RE.split(raw)
+            # split 带捕获组: [前导, '0', sec0, '1', sec1, ...]
+            for i in range(1, len(parts) - 1, 2):
+                sections[int(parts[i])] = parts[i + 1]
+        except Exception:  # noqa: BLE001
+            sections = {}
+
+        # 批量彻底失败（分隔段 < 3 个）时退回逐条模式，保证行为不劣化
+        seq_mode = len(sections) < 3
+
+        async def _run(cmd: str) -> str:
+            """逐条模式（批量失败时的回退路径）；批量模式下不会用到。"""
+            return await self._sudo_capture(cmd)
+
+        def S(i: int) -> str:
+            """批量模式：取第 i 段命令输出。"""
+            return sections.get(i, "")
+
+        info: dict = {
+            "sn": "",
+            "model": "",
+            "name": "",
+            "cpu_model": "",
+            "cpu_cores": "",
+            "mem_used": 0,
+            "mem_total": 0,
+            "disk_used": 0,
+            "disk_total": 0,
+            "disk_mounts": [],
+            "uglink": "",
+            "uname": "",
+        }
+
+        # --- 内核版本（uname -sr 更简洁）---
+        try:
+            info["uname"] = (S(0) if not seq_mode else await _run("uname -sr 2>/dev/null")).strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+        # --- SN ---
+        for i, cand in enumerate(("/etc/ugi_sn", "/etc/serial", "/etc/ugreen_sn",
+                                  "/sys/class/dmi/id/product_serial")):
+            try:
+                if seq_mode:
+                    out = (await _run(f"cat {shlex.quote(cand)} 2>/dev/null")).strip()
+                else:
+                    out = S(i + 1).strip()
+                if out:
+                    info["sn"] = out
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+        if not info["sn"]:
+            try:
+                out = (await _run("sudo -S -i dmidecode -s system-serial-number 2>/dev/null || true")).strip()
+                if out and "not found" not in out.lower():
+                    info["sn"] = out
+            except Exception:  # noqa: BLE001
+                pass
+
+        # --- 设备型号 / 名称（绿联专用文件优先，再回退到 dmi / device-tree / cpuinfo）---
+        for i, cand in enumerate(("/etc/ugi_product_name", "/etc/ugi_product",
+                                  "/etc/ugreen/product_name", "/sys/class/dmi/id/product_name",
+                                  "/proc/device-tree/model", "/sys/firmware/devicetree/base/model")):
+            try:
+                if seq_mode:
+                    out = (await _run(f"cat {shlex.quote(cand)} 2>/dev/null")).strip()
+                else:
+                    out = S(i + 5).strip()
+                # device-tree 文件可能含空字节，清理一下
+                out = out.replace("\x00", "").strip()
+                if out:
+                    info["model"] = out
+                    break
+            except Exception:  # noqa: BLE001
+                pass
+        if not info["model"]:
+            try:
+                out = (await _run("dmidecode -s system-product-name 2>/dev/null || true")).strip()
+                if out and "not found" not in out.lower():
+                    info["model"] = out
+            except Exception:  # noqa: BLE001
+                pass
+        if not info["model"]:
+            # ARM 设备常见 Hardware 字段兜底
+            try:
+                if seq_mode:
+                    out = (await _run("cat /proc/cpuinfo 2>/dev/null | grep -m1 -i '^hardware'")).strip()
+                else:
+                    out = S(11).strip()
+                if out and ":" in out:
+                    info["model"] = out.split(":", 1)[1].strip()
+            except Exception:  # noqa: BLE001
+                pass
+        # 设备名（hostname 风格）
+        try:
+            out = (S(12) if not seq_mode else await _run("hostname 2>/dev/null")).strip()
+            if out:
+                info["name"] = out
+        except Exception:  # noqa: BLE001
+            pass
+
+        # --- 终极兜底：从 ctl_serv 最新日志（含 .slog）解析 sn / modelName / name ---
+        # 绿联 NAS 的 ctl_serv 心跳日志（/var/ugreen/log/ctl_serv.slog 或目录下最新文件）
+        # 包含权威的 "sn" / "modelName" / "name" 字段，ARM 机器无 dmidecode 时尤其可靠。
+        try:
+            if not seq_mode:
+                raw = S(13).strip()
+            else:
+                raw = ""
+                slog = (await _run(
+                    "ls -1t /var/ugreen/log/ctl_serv.slog /var/ugreen/log/ctl_serv/* 2>/dev/null | head -n 1"
+                )).strip()
+                if slog:
+                    raw = (await _run(
+                        f"grep -aoE '\"sn\":\"[^\"]*\"|\"modelName\":\"[^\"]*\"|\"name\":\"[^\"]*\"' {shlex.quote(slog)} 2>/dev/null | tail -n 20"
+                    )).strip()
+            if raw:
+                sn_m = _re.search(r'"sn":"([^"]+)"', raw)
+                model_m = _re.search(r'"modelName":"([^"]+)"', raw)
+                name_m = _re.search(r'"name":"([^"]+)"', raw)
+                if sn_m and not info["sn"]:
+                    info["sn"] = sn_m.group(1).strip()
+                # slog 的 modelName 是绿联官方型号简称（如 DH2300），最权威，优先作为设备名称
+                if model_m:
+                    info["ugreen_model"] = model_m.group(1).strip()
+                    info["name"] = info["ugreen_model"]
+                if name_m and not info["name"]:
+                    info["name"] = name_m.group(1).strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 如果仍没有绿联型号简称，从设备型号完整字符串里匹配已知型号列表
+        if not info.get("ugreen_model"):
+            UGREEN_MODELS = (
+                "DXP4800", "DXP2800", "DXP480T Plus", "DXP4800 Plus", "DXP6800 Plus",
+                "DXP6800 Pro", "DXP8800", "DXP8800 Plus", "DXP8800 Pro", "DXP6800",
+                "DXP4800S", "DXP4800 Pro", "DXP6800 Ultra", "DXP8800 Ultra", "DXP4800 GT",
+                "DXP2800 GT", "DH2600", "DH2300", "DH4300 Plus", "DX4700+", "DX4700",
+                "DX4600 Pro", "DX4600+", "DX4600",
+            )
+            model_full = info.get("model") or ""
+            # 按长度降序，优先匹配最长最具体的型号（如 DX4700+ 先于 DX4700）
+            for cand in sorted(UGREEN_MODELS, key=len, reverse=True):
+                if cand in model_full:
+                    info["ugreen_model"] = cand
+                    # 设备名称也优先用绿联型号简称
+                    info["name"] = cand
+                    break
+
+        # --- CPU ---
+        try:
+            out = (S(14) if not seq_mode else await _run("lscpu 2>/dev/null")).strip()
+            cpu_model = ""
+            cores_per_socket = 0
+            sockets = 1
+            threads_per_core = 1
+            for line in out.splitlines():
+                if line.startswith("Model name:"):
+                    cpu_model = line.split(":", 1)[1].strip()
+                elif line.startswith("Core(s) per socket:"):
+                    try:
+                        cores_per_socket = int(line.split(":", 1)[1].strip())
+                    except ValueError:
+                        pass
+                elif line.startswith("Socket(s):"):
+                    try:
+                        sockets = int(line.split(":", 1)[1].strip())
+                    except ValueError:
+                        pass
+                elif line.startswith("Thread(s) per core:"):
+                    try:
+                        threads_per_core = int(line.split(":", 1)[1].strip())
+                    except ValueError:
+                        pass
+            if cpu_model:
+                info["cpu_model"] = cpu_model
+            # 物理核心数 = Core(s) per socket * Socket(s)
+            physical_cores = cores_per_socket * sockets
+            if physical_cores > 0:
+                info["cpu_cores"] = physical_cores
+                info["cpu_threads"] = physical_cores * threads_per_core
+        except Exception:  # noqa: BLE001
+            pass
+        if not info["cpu_model"]:
+            try:
+                out = (S(15) if not seq_mode else await _run("cat /proc/cpuinfo 2>/dev/null | grep -m1 'model name'")).strip()
+                if out:
+                    info["cpu_model"] = out.split(":", 1)[1].strip()
+            except Exception:  # noqa: BLE001
+                pass
+
+        # --- 内存 ---
+        try:
+            out = (S(16) if not seq_mode else await _run("free -b 2>/dev/null")).strip()
+            for line in out.splitlines():
+                if line.lower().startswith("mem:"):
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        info["mem_total"] = int(parts[1])
+                        info["mem_used"] = int(parts[2])
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+        # --- 存储（按系统盘 / 存储空间分类）---
+        # 系统盘只关心：/tmp、/overlay、/mnt/factory
+        # 存储空间包括：/volume1 /volume2 ... 以及 /mnt/@usb /mnt/@ext 等
+        try:
+            if seq_mode:
+                out = (await _run(
+                    "df -B1 -PT -x tmpfs -x devtmpfs -x overlay -x squashfs 2>/dev/null"
+                )).strip()
+            else:
+                out = S(17).strip()
+            system_mounts = []
+            storage_mounts = []
+            seen_mounts: set[str] = set()
+            system_total = system_used = 0
+            storage_total = storage_used = 0
+            SYSTEM_SET = {"/tmp", "/overlay", "/mnt/factory"}
+            for line in out.splitlines()[1:]:
+                parts = line.split()
+                # df -PT: Filesystem Type 1B-blocks Used Available Use% Mounted_on
+                if len(parts) < 7:
+                    continue
+                try:
+                    t = int(parts[2]); u = int(parts[3])
+                except ValueError:
+                    continue
+                mount = " ".join(parts[6:]).strip()
+                if not mount or mount in seen_mounts:
+                    continue
+                seen_mounts.add(mount)
+                item = {"mount": mount, "fstype": parts[1], "used": u, "total": t}
+                if mount in SYSTEM_SET:
+                    system_mounts.append(item)
+                    system_total += t; system_used += u
+                elif _re.match(r"^/volume\d+$", mount) or mount.startswith("/mnt/@"):
+                    storage_mounts.append(item)
+                    storage_total += t; storage_used += u
+            # 存储空间按 volume 数字排序，其他保持原顺序放后面
+            def _sort_key(m):
+                vm = _re.match(r"^/volume(\d+)$", m["mount"])
+                if vm:
+                    return (0, int(vm.group(1)))
+                return (1, 0)
+            storage_mounts.sort(key=_sort_key)
+                # 其他挂载点不显示
+            # /tmp 通常是 tmpfs，会被 df -x tmpfs 过滤掉，单独采集
+            try:
+                if seq_mode:
+                    tmp_out = (await _run("df -B1 -PT /tmp 2>/dev/null")).strip()
+                else:
+                    tmp_out = S(18).strip()
+                for line in tmp_out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) < 7:
+                        continue
+                    try:
+                        t = int(parts[2]); u = int(parts[3])
+                    except ValueError:
+                        continue
+                    mount = " ".join(parts[6:]).strip()
+                    if mount == "/tmp":
+                        # 插入到系统盘首位
+                        system_mounts.insert(0, {"mount": "/tmp", "fstype": parts[1], "used": u, "total": t})
+                        system_total += t; system_used += u
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+
+            info["disk_system_mounts"] = system_mounts
+            info["disk_storage_mounts"] = storage_mounts
+            info["disk_system_total"] = system_total
+            info["disk_system_used"] = system_used
+            info["disk_storage_total"] = storage_total
+            info["disk_storage_used"] = storage_used
+            # 兼容保留总字段
+            info["disk_total"] = storage_total
+            info["disk_used"] = storage_used
+            info["disk_mounts"] = storage_mounts
+        except Exception:  # noqa: BLE001
+            pass
+
+        # --- uglineid（解析 ctl_serv 最新日志中的 uglink 地址）---
+        # 日志为 JSON 缩进格式，uglink 的真实值是 https://ug.link/<alias>
+        # （形如 "uglink":"https://ug.link/kfnas-8800p"），需要提取该 URL
+        try:
+            if not seq_mode:
+                out = S(19).strip()
+            else:
+                out = ""
+                logdir = "/var/ugreen/log/ctl_serv"
+                latest = (await _run(
+                    f"ls -1t {shlex.quote(logdir)} 2>/dev/null | head -n 1"
+                )).strip()
+                if latest:
+                    target = f"{logdir}/{latest}"
+                    out = (await _run(
+                        f"grep -aoE '\"uglink\":\"https://ug.link/[^\"]+\"' {shlex.quote(target)} 2>/dev/null | tail -n 1"
+                    )).strip()
+            if out:
+                m = _re.search(r'"uglink":"(https://ug\.link/[^"]+)"', out)
+                if m:
+                    info["uglink"] = m.group(1)
+        except Exception:  # noqa: BLE001
+            pass
+        # 兜底 1：/ugreen/.config/connections/link.ini 中 [uglink] alias 字段
+        # 形如：alias = kfnas-8800p  →  https://ug.link/kfnas-8800p
+        if not info["uglink"]:
+            try:
+                if seq_mode:
+                    out = (await _run(
+                        "grep -aoE '^\\s*alias\\s*=' /ugreen/.config/connections/link.ini 2>/dev/null | tail -n 1"
+                    )).strip()
+                else:
+                    out = S(20).strip()
+                if out:
+                    # 取 alias 后面的空格分隔值
+                    if seq_mode:
+                        alias = (await _run(
+                            "grep -aiE 'alias' /ugreen/.config/connections/link.ini 2>/dev/null | tail -n 1"
+                        )).strip()
+                    else:
+                        alias = S(21).strip()
+                    m = _re.search(r"alias\s*=\s*['\"]?([A-Za-z0-9._-]+)", alias)
+                    if m:
+                        info["uglink"] = "https://ug.link/" + m.group(1)
+            except Exception:  # noqa: BLE001
+                pass
+        # 兜底 2：/etc/nginx/ugreen_ssl2.conf 中 server_name（含 .direct.ug.link）
+        # 形如：server_name kfnas-8800p.direct.ug.link *.kfnas-8800p.direct.ug.link;
+        if not info["uglink"]:
+            try:
+                if seq_mode:
+                    out = (await _run(
+                        "grep -aoE 'server_name[^;]+;' /etc/nginx/ugreen_ssl2.conf 2>/dev/null | head -n 1"
+                    )).strip()
+                else:
+                    out = S(22).strip()
+                m = _re.search(r"server_name\s+([A-Za-z0-9._-]+)", out)
+                if m:
+                    info["uglink"] = "https://" + m.group(1)
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 清理无效的 uglink：当设备未开启 uglink 时，link.ini 中 alias 可能为 UGREEN
+        # 或 ctl_serv 日志写入占位值，统一视为未获取到，让前端提示用户检查功能开关
+        uglink = info.get("uglink", "")
+        if uglink:
+            path = uglink.split("/")[-1].split("?")[0].strip()
+            if not path or path.lower() == "ugreen":
+                info["uglink"] = ""
+                info["uglink_disabled"] = True
+
+        return info

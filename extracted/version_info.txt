@@ -1,0 +1,4 @@
+FileVersion=1.8.2026.0824-1909
+ProductVersion=1.8.2026.0824-1909
+ProductName=NAS SSH Client
+CompanyName=UGREEN

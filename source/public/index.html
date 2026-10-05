@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="__THEME__" data-settings="__SETTINGS__">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NAS SSH 客户端 · 小王爷开发</title>
+  <link rel="stylesheet" href="/static/vendor/xterm/xterm.css" />
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+  <!-- 自定义标题栏（frameless 无边框窗口，深色模式完全由 CSS 控制） -->
+  <div class="titlebar pywebview-drag-region" id="titlebar">
+    <div class="titlebar-drag" id="titlebar-drag">
+      <span class="titlebar-logo">⬢</span>
+      <span class="titlebar-title">NAS SSH 客户端</span>
+      <span class="titlebar-ver" id="titlebar-ver" style="display:none"></span>
+      <span class="titlebar-badge">仅供内部使用</span>
+    </div>
+    <div class="titlebar-actions">
+      <button class="tb-btn" id="tb-min" title="最小化">—</button>
+      <button class="tb-btn" id="tb-max" title="最大化/还原">▢</button>
+      <button class="tb-btn tb-close" id="tb-close" title="关闭">✕</button>
+    </div>
+  </div>
+
+  <!-- 顶部栏 -->
+  <header class="topbar">
+    <button class="btn btn-primary btn-new" id="btn-new">＋ 新建连接</button>
+    <button class="btn" id="btn-services" title="检测 NAS 上是否有启动失败的服务/容器">🔍 服务监控</button>
+    <button class="btn" id="btn-smart" title="检测 NAS 硬盘 SMART 健康状态（温度/通电时间/预失败指标）">💾 硬盘健康</button>
+    <button class="btn" id="btn-settings" title="界面设置">⚙ 设置</button>
+    <div class="scrollback-ctrl" id="scrollback-ctrl" title="终端滚动缓冲行数：保留的历史行数，向上滚动可翻看更多历史">
+      <span class="sb-label">缓冲</span>
+      <input type="range" id="scrollback-range" min="500" max="20000" step="500" value="5000" />
+      <span class="sb-value" id="scrollback-value">5000 行</span>
+    </div>
+    <div class="status-bar">
+      <span class="pill" id="pill-local" title="本地 Web 服务">
+        <span class="dot dot-gray"></span> 本地服务：检测中…
+      </span>
+      <span class="pill" id="pill-sessions" title="已连接会话">
+        <span class="dot dot-gray"></span> 会话：0
+      </span>
+    </div>
+    <select class="btn btn-theme theme-select" id="theme-select" title="界面主题皮肤（主界面 + 终端配色同步切换）">
+      <option value="light">🌤 浅色</option>
+      <option value="mint">🌿 浅绿</option>
+      <option value="everforest">🌲 Everforest 浅色</option>
+      <option value="solarized">☀️ Solarized 浅色</option>
+      <option value="dark">🌙 深色</option>
+      <option value="catppuccin">🐱 Catppuccin</option>
+      <option value="dracula">🧛 Dracula</option>
+      <option value="nord">❄️ Nord</option>
+      <option value="tokyonight">🌆 Tokyo Night</option>
+      <option value="teal">🟢 青绿深色</option>
+    </select>
+  </header>
+
+  <div class="layout">
+    <!-- 左侧：已保存连接 + 当前会话 -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">已保存连接</div>
+      <ul class="saved-list" id="saved-list">
+        <li class="empty" id="saved-empty">暂无保存连接。</li>
+      </ul>
+      <div class="saved-list-resizer" id="saved-list-resizer" title="上下拖动调整已保存连接区域高度"></div>
+      <div class="sidebar-head" style="border-top:1px solid var(--border);">Shell 窗口（按用户/机器命名）</div>
+      <ul class="session-list" id="session-list">
+        <li class="empty" id="session-empty">还没有连接，点击左上角「＋ 新建连接」。</li>
+      </ul>
+    </aside>
+
+    <div class="sidebar-resizer" id="sidebar-resizer" title="左右拖动调整左侧边栏宽度"></div>
+
+    <!-- 主工作区 -->
+    <main class="workspace">
+      <div class="tabs" id="tabs"></div>
+      <div class="panes" id="panes">
+        <section class="pane terminal-pane" id="terminal-pane">
+          <div class="pane-head">
+            <span id="term-title">终端</span>
+            <span class="hint">提示：粘贴连接串时支持 {"ip":"...","port":...}，IP 可为域名</span>
+          </div>
+          <div class="term-wrap" id="term-host"></div>
+        </section>
+
+        <div class="pane-resizer" id="pane-resizer" title="左右拖动调整宽度"></div>
+
+        <section class="pane sftp-pane" id="sftp-pane">
+          <div class="pane-tabs">
+            <button class="pane-tab active" id="tab-sftp" data-tab="sftp">文件传输</button>
+            <button class="pane-tab" id="tab-device" data-tab="device">设备信息</button>
+            <button class="pane-tab" id="tab-tool" data-tab="tool">工具</button>
+          </div>
+
+          <!-- 文件传输 -->
+          <div class="pane-tab-body" id="body-sftp">
+            <div class="pane-head">
+              <span>文件传输（NAS ⇄ Windows）</span>
+              <div class="sftp-tools">
+                <label class="sftp-view-toggle" title="部分 NAS 的 SFTP 会被隔离成独立文件视图，开启终端视图可与左侧终端看到的一致（通过 shell 命令获取）">
+                  <input type="checkbox" id="sftp-shell-view" />
+                  <span>终端视图</span>
+                </label>
+                <button class="btn btn-sm" id="sftp-up">⬆ 上传到 NAS</button>
+                <button class="btn btn-sm" id="sftp-down">⬇ 下载到本机</button>
+                <button class="btn btn-sm" id="sftp-mkdir">新建文件夹</button>
+                <button class="btn btn-sm" id="sftp-refresh">刷新</button>
+                <input type="file" id="sftp-file" hidden />
+              </div>
+            </div>
+            <div class="sftp-path">
+              <button class="btn btn-sm" id="sftp-updir">↑ 上级</button>
+              <input type="text" id="sftp-path" value="/" />
+              <button class="btn btn-sm" id="sftp-goto">前往</button>
+            </div>
+            <div class="sftp-list" id="sftp-list">
+              <div class="sftp-empty">请先在左侧选择一个已连接的会话。</div>
+            </div>
+            <div class="sftp-progress" id="sftp-progress" hidden>
+              <div class="sp-row">
+                <span class="sp-name" id="sp-name">上传中…</span>
+                <button class="btn btn-sm sp-cancel" id="sp-cancel" type="button">取消</button>
+              </div>
+              <div class="sp-bar"><div class="sp-fill" id="sp-fill"></div></div>
+              <div class="sp-info" id="sp-info">0%</div>
+            </div>
+            <div class="sftp-foot" id="sftp-foot"></div>
+          </div>
+
+          <!-- 设备信息 -->
+          <div class="pane-tab-body" id="body-device" hidden>
+            <div class="pane-head">
+              <span>设备信息（NAS 硬件 / 系统）</span>
+              <button class="btn btn-sm" id="device-refresh">刷新</button>
+            </div>
+            <div class="device-info" id="device-info">
+              <div class="device-empty">请先在左侧选择一个已连接的会话。</div>
+            </div>
+          </div>
+
+          <!-- 工具：自动打快照 -->
+          <div class="pane-tab-body" id="body-tool" hidden>
+            <div class="pane-head">
+              <button class="btn btn-sm" id="tool-back" style="display:none" title="返回模块列表">← 模块</button>
+              <span id="tool-title">工具</span>
+              <button class="btn btn-sm" id="tool-detect" style="display:none">🔍 探测</button>
+            </div>
+            <div class="tool-body" id="tool-body">
+              <div class="tool-empty">选择左侧已连接会话后在此使用工具模块。</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- 保存连接确认弹窗 -->
+  <div class="modal-mask" id="save-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span>保存连接信息</span>
+        <button class="modal-close" id="save-close">×</button>
+      </div>
+      <div class="modal-body">
+        <p>是否将「<strong id="save-name"></strong>」的连接信息保存到本机？</p>
+        <p class="muted">含密码 / 私钥等敏感信息，仅保存在本机 %APPDATA% 配置文件中，不会上传到任何地方。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="save-cancel">取消</button>
+        <button class="btn btn-primary" id="save-confirm">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 连接弹窗 -->
+  <div class="modal-mask" id="conn-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <span>新建 SSH 连接</span>
+        <button class="modal-close" id="conn-close">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="fld">
+          <span>窗口名称（用于区分用户/机器）</span>
+          <input type="text" id="f-name" placeholder="例如：客户A-NAS / 张三的机器" />
+        </label>
+        <label class="fld">
+          <span>连接串（自动提取 IP / 端口）</span>
+          <textarea id="f-conn" rows="3" placeholder='{"port":42607,"ip":"43.248.128.15"}'></textarea>
+        </label>
+        <div class="row2">
+          <button class="btn btn-sm" id="f-probe" type="button">连通性测试</button>
+          <span id="f-parse-result" class="parse-result"></span>
+        </div>
+        <div class="row2">
+          <label class="fld">
+            <span>主机 / IP / 域名</span>
+            <input type="text" id="f-host" placeholder="43.248.128.15 或 nas.example.com" />
+          </label>
+          <label class="fld">
+            <span>端口</span>
+            <input type="number" id="f-port" value="22" />
+          </label>
+        </div>
+        <label class="fld">
+          <span>用户名</span>
+          <input type="text" id="f-user" placeholder="root / admin" />
+        </label>
+        <label class="fld">
+          <span>密码</span>
+          <div class="pwd-wrap">
+            <input type="password" id="f-pass" placeholder="留空则使用下方私钥" />
+            <button type="button" class="pwd-toggle" id="f-pass-toggle" title="显示密码">👁</button>
+          </div>
+        </label>
+        <label class="fld fld-check">
+          <input type="checkbox" id="f-auto-sudo" checked />
+          <span>登录后自动 <code>sudo -i</code>（使用上方密码进入 root，可取消）</span>
+        </label>
+        <label class="fld fld-check">
+          <input type="checkbox" id="f-light" />
+          <span>轻量连接（仅终端）——测速服务器等菜单型设备勾选：跳过 SFTP/预检，秒连</span>
+        </label>
+        <label class="fld">
+          <span>私钥（可选，PEM 文本）</span>
+          <textarea id="f-key" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY----- ..."></textarea>
+        </label>
+        <label class="fld">
+          <span>私钥口令（可选）</span>
+          <input type="password" id="f-keypass" placeholder="若私钥有口令" />
+        </label>
+      </div>
+      <div class="modal-foot">
+        <label class="fld-check save-check" id="f-save-wrap">
+          <input type="checkbox" id="f-save" />
+          <span>保存此连接信息（下次可直接从左侧一键连接）</span>
+        </label>
+        <div style="flex:1"></div>
+        <button class="btn" id="conn-cancel">取消</button>
+        <button class="btn btn-primary" id="conn-submit">连接</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 重命名弹窗 -->
+  <div class="modal-mask" id="rename-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span>重命名连接</span>
+        <button class="modal-close" id="rename-close">×</button>
+      </div>
+      <div class="modal-body">
+        <label class="fld">
+          <span>连接名称</span>
+          <input type="text" id="rename-input" placeholder="例如：客户A-NAS" />
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="rename-cancel">取消</button>
+        <button class="btn btn-primary" id="rename-confirm">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 删除已保存连接确认弹窗（二次确认，不使用顶部 toast） -->
+  <div class="modal-mask" id="del-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span>删除连接</span>
+        <button class="modal-close" id="del-close">×</button>
+      </div>
+      <div class="modal-body">
+        <p>确定要删除已保存连接「<strong id="del-name"></strong>」吗？</p>
+        <p class="muted">删除后该连接将从左侧列表移除，且无法恢复（需重新新建并保存）。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="del-cancel">取消</button>
+        <button class="btn btn-danger" id="del-confirm">删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设置面板 -->
+  <div class="modal-mask" id="settings-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span>界面设置</span>
+        <button class="modal-close" id="settings-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="settings-row">
+          <span class="settings-label">左侧边栏宽度</span>
+          <div class="pct-control" data-target="sidebar">
+            <button class="btn btn-sm step" data-step="-5">-5%</button>
+            <button class="btn btn-sm step" data-step="-1">-1%</button>
+            <span class="pct-value" id="setting-sidebar-pct">22%</span>
+            <button class="btn btn-sm step" data-step="+1">+1%</button>
+            <button class="btn btn-sm step" data-step="+5">+5%</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">右侧文件传输宽度</span>
+          <div class="pct-control" data-target="sftp">
+            <button class="btn btn-sm step" data-step="-5">-5%</button>
+            <button class="btn btn-sm step" data-step="-1">-1%</button>
+            <span class="pct-value" id="setting-sftp-pct">32%</span>
+            <button class="btn btn-sm step" data-step="+1">+1%</button>
+            <button class="btn btn-sm step" data-step="+5">+5%</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">终端字体大小</span>
+          <div class="pct-control" data-target="font">
+            <button class="btn btn-sm step" data-step="-5">-5%</button>
+            <button class="btn btn-sm step" data-step="-1">-1%</button>
+            <span class="pct-value" id="setting-font-pct">108%</span>
+            <button class="btn btn-sm step" data-step="+1">+1%</button>
+            <button class="btn btn-sm step" data-step="+5">+5%</button>
+          </div>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">删除连接二次确认</span>
+          <label class="fld-check save-check">
+            <input type="checkbox" id="set-confirm-delete" checked />
+            <span>删除已保存连接时弹出确认窗口</span>
+          </label>
+        </div>
+        <div class="settings-row">
+          <span class="settings-label">SFTP 默认连接</span>
+          <label class="fld-check save-check">
+            <input type="checkbox" id="set-sftp-auto" checked />
+            <span>连接 SSH 时自动建立 SFTP 通道（关闭后需在文件传输面板手动连接；仅对新连接生效）</span>
+          </label>
+        </div>
+        <p class="muted">提示：左侧边栏和右侧文件传输也可直接拖动边缘调整；设置面板以窗口百分比精确控制。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="settings-reset">恢复默认</button>
+        <div style="flex:1"></div>
+        <button class="btn" id="settings-cancel">取消</button>
+        <button class="btn btn-primary" id="settings-confirm">应用</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 服务监控弹窗 -->
+  <div class="modal-mask" id="services-modal">
+    <div class="modal">
+      <div class="modal-head">
+        <span>NAS 服务监控（启动失败 / 异常退出）</span>
+        <button class="modal-close" id="services-close">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">通过 sudo 检测 systemd 失败单元、异常退出的 Docker 容器等；会自动读取 <code>/var/targets/</code> 区分绿联应用服务与系统服务。正常 stop 的服务不会提示。请先在左侧选择一个已连接的会话。</p>
+        <div id="services-result" class="services-result">
+          <div class="srv-empty">点击「开始检测」扫描当前会话所连 NAS。</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span id="services-summary" class="srv-summary"></span>
+        <div style="flex:1"></div>
+        <button class="btn" id="services-cancel">关闭</button>
+        <button class="btn btn-primary" id="services-check">开始检测</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SMART 硬盘健康弹窗（v1.39 新增，v1.41 加宽显示 10 列属性表） -->
+  <div class="modal-mask" id="smart-modal">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <span>硬盘健康检测（SMART）</span>
+        <button class="modal-close" id="smart-close">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">通过 sudo 执行 smartctl 检测每块硬盘的健康状态、温度、通电时间与关键预失败指标（重分配扇区 / 待定扇区等）。请先在左侧选择一个已连接的会话。</p>
+        <div id="smart-result" class="smart-result">
+          <div class="srv-empty">点击「开始检测」扫描当前会话所连 NAS 的硬盘。</div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span id="smart-summary" class="srv-summary"></span>
+        <div style="flex:1"></div>
+        <button class="btn" id="smart-cancel">关闭</button>
+        <button class="btn btn-primary" id="smart-check">开始检测</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 告警 / 提示 -->
+  <div class="toast-container" id="toasts"></div>
+
+  <script src="/static/vendor/xterm/xterm.js"></script>
+  <script src="/static/vendor/xterm/xterm-addon-fit.js"></script>
+  <script src="/static/js/status.js"></script>
+  <script src="/static/js/terminal.js"></script>
+  <script src="/static/js/sftp.js"></script>
+  <script src="/static/js/device.js"></script>
+  <script src="/static/js/tool.js"></script>
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
