@@ -2247,44 +2247,68 @@ class Session:
             # 必须等 merge 真正完成才能清理 loop/PV/img，否则 UI 提前报完成且清理有风险。
             # 取 origin 的 kernel major:minor 作为 dmsetup 轮询键（避开 vg/lv 名字里的
             # 连字符在 /dev/mapper 下的双写转义问题）。
+            # v2.08 修复：此处原用 _re.match（NameError 被 except 吞掉 → dm_key 永远为空、
+            # 合并监视自 v1.94 起从未生效，回退清理路径误报完成）；改用模块级 re，
+            # 并增加 /dev/mapper 名兜底，清理前必须确认当前不在 snapshot-merge。
+            mapper = ""
+            if origin:
+                mapper = vg_name.replace("-", "--") + "-" + origin.replace("-", "--")
             dm_key = ""
             try:
                 kv = await self._sudo_capture(
                     "lvs --noheadings --separator : -o kernel_major,kernel_minor "
                     "--select \"lv_name=" + origin + " && vg_name=" + vg_name + "\" 2>/dev/null")
                 mm = (kv or "").strip().split()
-                if mm and _re.match(r"^\d+:\d+$", mm[0]):
+                if mm and re.match(r"^\d+:\d+$", mm[0]):
                     dm_key = mm[0]
             except Exception:  # noqa: BLE001
                 dm_key = ""
 
-            if dm_key:
-                st = await self._sudo_run(f"dmsetup status {dm_key}")
-                line = ((st.stdout or "").strip().splitlines() or [""])[0]
-                if "snapshot-merge" in line:
-                    start_used = 0
-                    total = 0
-                    for tk in line.split():
-                        if "/" in tk and tk.split("/")[0].isdigit():
-                            start_used = int(tk.split("/")[0])
-                            total = int(tk.split("/")[1])
-                            break
-                    job = {
-                        "status": "merging", "device": dm_key, "vg": vg_name,
-                        "snap": snap_name, "origin": origin,
-                        "start_remaining": start_used, "total": total,
-                        "remaining": start_used, "percent": 0.0,
-                        "steps": steps, "loop": loop, "actual_img": actual_img,
-                        "msg": "内核合并进行中",
-                    }
-                    self.restore_job = job
-                    asyncio.create_task(self._watch_restore_merge(job))
-                    return {
-                        "ok": True, "merging": True, "steps": steps,
-                        "percent": 0.0, "total": total,
-                        "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
-                    }
-            # 拿不到 dm 信息（老系统无 dmsetup 等）：回退旧行为——直接清理（保持兼容）
+            # v2.08：逐个可用键探测当前 dm 表状态；只要查到 snapshot-merge 就必须走监视
+            merge_line = ""
+            for key in (dm_key, mapper):
+                if not key:
+                    continue
+                try:
+                    st = await self._sudo_run(f"dmsetup status {shlex.quote(key)}")
+                except Exception:  # noqa: BLE001
+                    st = None
+                _lines = ((st.stdout if st else "") or "").strip().splitlines()
+                _line = _lines[0].strip() if _lines else ""
+                if _line and "snapshot-merge" in _line:
+                    dm_key = key
+                    merge_line = _line
+                    break
+
+            if merge_line:
+                start_used = 0
+                total = 0
+                for tk in merge_line.split():
+                    if "/" in tk and tk.split("/")[0].isdigit():
+                        start_used = int(tk.split("/")[0])
+                        total = int(tk.split("/")[1])
+                        break
+                job = {
+                    "status": "merging", "device": dm_key, "vg": vg_name,
+                    "snap": snap_name, "origin": origin,
+                    "start_remaining": start_used, "total": total,
+                    "remaining": start_used, "percent": 0.0,
+                    "steps": steps, "loop": loop, "actual_img": actual_img,
+                    "msg": "内核合并进行中",
+                }
+                self.restore_job = job
+                asyncio.create_task(self._watch_restore_merge(job))
+                return {
+                    "ok": True, "merging": True, "steps": steps,
+                    "percent": 0.0, "total": total,
+                    "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
+                }
+            # 走到这里 = 所有可用键均确认当前不在 snapshot-merge（或老系统无 dmsetup）：
+            # 才允许执行同步清理（v1.94 前的旧行为，保持老系统兼容）。
+            # v2.08 守卫：loop 未抓到时按镜像文件反查一次，防止把仍被 COW 引用的
+            # 镜像 unlink（v2.07 现场：UI 报完成但 loop6/img 全残留）。
+            if not loop and actual_img:
+                loop = await self._find_loop_for_img(actual_img) or ""
             if loop:
                 res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
                 if res.returncode != 0:
@@ -2351,6 +2375,11 @@ class Session:
             loop = job.get("loop", "")
             actual_img = job.get("actual_img", "")
             vg_name = job.get("vg", "")
+            # v2.08 守卫：抓 loop 失败的任务合并完成后按镜像反查，防止残留/误删
+            if not loop and actual_img:
+                loop = await self._find_loop_for_img(actual_img) or ""
+                if loop:
+                    steps.append("按镜像文件反查到快照占用 loop：" + loop)
             if loop:
                 res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
                 if res.returncode != 0:
@@ -2479,6 +2508,17 @@ class Session:
                 continue
             # 输出形如：/dev/loop5(0) /dev/loop6(1)
             m = re.search(r"(/dev/loop\d+)", line)
+            if m:
+                return m.group(1)
+        # v2.08：部分机型快照 LV 的 devices 段指向 COW LV（<snap>-cow）而非 loop，
+        # 下钻一层 COW LV 的 devices 再找（实测：volume1-snap → volume1-snap-cow → /dev/loop6）
+        try:
+            out2 = await self._sudo_capture(
+                f"lvs --noheadings -o devices {shlex.quote(vg_name)}/{shlex.quote(lv_name + '-cow')} 2>/dev/null")
+        except Exception:  # noqa: BLE001
+            out2 = ""
+        for line in out2.splitlines():
+            m = re.search(r"(/dev/loop\d+)", line or "")
             if m:
                 return m.group(1)
         return ""
