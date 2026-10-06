@@ -3063,21 +3063,21 @@ class Session:
             cids = set()
             for p in procs:
                 cg = p.get("cg", "")
-                m = _re.search(r"/([A-Za-z0-9_@.-]+\.service)\s*$", cg)
+                m = re.search(r"/([A-Za-z0-9_@.-]+.service)\s*$", cg)
                 if m:
                     services.setdefault(m.group(1), []).append(p)
                     continue
-                m = _re.search(r"/docker-([0-9a-f]{12,64})\.scope", cg)
+                m = re.search(r"/docker-([0-9a-f]{12,64})\.scope", cg)
                 if m:
                     cids.add(m.group(1))
                     containers.setdefault(m.group(1), []).append(p)
                     continue
-                m = _re.search(r"/docker/([0-9a-f]{12,64})/", cg)
+                m = re.search(r"/docker/([0-9a-f]{12,64})/", cg)
                 if m:
                     cids.add(m.group(1))
                     containers.setdefault(m.group(1), []).append(p)
                     continue
-                m = _re.search(r"/(session-[^\s/]+\.scope)\s*$", cg)
+                m = re.search(r"/(session-[^\s/]+\.scope)\s*$", cg)
                 if m:
                     sessions.setdefault(m.group(1), []).append(p)
                     continue
