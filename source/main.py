@@ -2301,6 +2301,14 @@ def main() -> None:
                         window.events.loaded += lambda *a: _maximize_to_workarea()
                     except Exception:  # noqa: BLE001
                         pass
+            # v2.02：启动前清除系统残留的光标圈定。其他程序（远程工具/叠加层）
+            # 设置的 ClipCursor 若在其被强杀后残留，会使 frameless 窗口的
+            # 模态移动循环（拖动/边缘缩放）失效——每次启动自愈，无需注销/重启。
+            try:
+                ctypes.windll.user32.ClipCursor(None)
+                boot_log("已清除系统残留光标圈定（ClipCursor reset）")
+            except Exception:  # noqa: BLE001
+                pass
             boot_log("调用 webview.start() 打开窗口")
             webview.start(debug=False)
             boot_log("窗口已关闭，准备退出")
