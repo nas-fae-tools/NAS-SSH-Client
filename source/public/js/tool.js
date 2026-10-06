@@ -620,38 +620,25 @@ const Tool = (() => {
     const st = ensureState(sid());
     const mount = d.mount || "/volume1";
     const mountOpts = (d.mounts || []).map((m) => `<option value="${escapeHtml(m)}">`).join("");
+    // v1.99：紧凑布局——只列服务名（chip），去掉每行进程数与单独启停按钮；
+    // Docker 容器区整体移除（停 docker_serv 即带下容器，用户定）
+    const chips = (arr) => '<div class="volscan-chips">' +
+      arr.map((u) => `<span class="volscan-chip">${escapeHtml(u)}</span>`).join("") + "</div>";
     let rows = "";
-    const ctlBtn = (unit, action, label, kind) =>
-      `<button class="btn btn-sm" data-action="volctl" data-unit="${escapeHtml(unit)}" data-action-kind="${kind}" data-action-op="${action}">${label}</button>`;
-    const section = (title, list, renderRow) => {
-      if (!list.length) return "";
-      return `<div class="tool-snaps-title">${title}（${list.length}）</div><table class="tool-snap-table"><tbody>` +
-        list.map(renderRow).join("") + `</tbody></table>`;
-    };
-    const PROTECTED = (u) => u === "storage_serv.service" || u.startsWith("ssh") || u.startsWith("systemd-");
-    rows += section("systemd 服务", d.services || [], (x) => {
-      const prot = PROTECTED(x.unit);
-      return `<tr><td>${escapeHtml(x.unit)}</td><td>${x.count} 进程（${escapeHtml((x.comm || []).join(", "))}）</td><td>` +
-        (prot
-          ? `<span class="tool-hint">基础服务 · 禁止操作</span>`
-          : `${ctlBtn(x.unit, "stop", "⛔ 停用", "service")} ${ctlBtn(x.unit, "start", "▶ 启动", "service")}`) +
-        `</td></tr>`;
-    });
-    rows += section("Docker 容器", d.containers || [], (x) =>
-      `<tr><td>docker: ${escapeHtml((x.unit || "").replace("docker:", ""))}</td><td>${x.count} 进程（${escapeHtml((x.comm || []).join(", "))}）</td><td>` +
-      `${ctlBtn(x.unit, "stop", "⛔ 停止容器", "container")} ${ctlBtn(x.unit, "start", "▶ 启动容器", "container")}</td></tr>`);
-    rows += section("用户会话（应用进程组）", d.sessions || [], (x) =>
-      `<tr><td>${escapeHtml(x.unit)}</td><td>${x.count} 进程（${escapeHtml((x.comm || []).join(", "))}，uid ${escapeHtml(x.uid)}）</td><td>` +
-      `${ctlBtn(x.unit, "stop", "⛔ 停用", "session")}</td></tr>`);
+    const svcs = (d.services || []).map((x) => x.unit);
+    const sess = (d.sessions || []).map((x) => x.unit);
+    if (svcs.length) rows += `<div class="tool-snaps-title">systemd 服务（${svcs.length}）</div>` + chips(svcs);
+    if (sess.length) rows += `<div class="tool-snaps-title">用户会话（${sess.length}）</div>` + chips(sess);
     if ((d.loose || []).length) {
-      rows += `<div class="tool-snaps-title">其他进程（仅展示，不建议操作）</div><table class="tool-snap-table"><tbody>` +
-        d.loose.slice(0, 20).map((p) =>
-          `<tr><td>${escapeHtml(p.comm || "?")}</td><td>pid ${p.pid}${p.uid ? " · uid " + escapeHtml(p.uid) : ""}</td><td></td></tr>`).join("") +
-        `</tbody></table>`;
+      rows += `<div class="tool-snaps-title">其他进程（仅展示，${d.loose.length}）</div>` +
+        chips(d.loose.slice(0, 20).map((p) => (p.comm || "?") + "·" + p.pid));
     }
     const summary = d.total
-      ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。先停用相关服务，确认无占用后即可 umount；完成后用「启动」恢复。</div>`
+      ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。一键停用服务与会话后即可 umount（Docker 容器不在此列）。</div>`
       : `<div class="result-msg ok">当前无任何进程占用 ${escapeHtml(mount)}，可直接 umount。</div>`;
+    const stoppedN = (st.volscan.stopped || []).length;
+    const startBtn = stoppedN
+      ? `<button class="btn btn-sm" id="volscan-startlast">▶ 一键启动上次停用（${stoppedN}）</button>` : "";
     body.innerHTML = `
       <div class="tool-form">
         <div class="tool-row">
@@ -662,23 +649,34 @@ const Tool = (() => {
         <div class="tool-actions">
           <button class="btn btn-sm btn-primary" id="volscan-scan">🔎 扫描占用</button>
           <button class="btn btn-sm" id="volscan-stopall">⛔ 一键停用所有应用</button>
+          ${startBtn}
         </div>
-        <div class="tool-info">停用服务 → umount → 完成后「启动」恢复。storage_serv / ssh* / systemd-* 基础服务已禁止操作；Docker 容器走 docker stop/start。</div>
+        <div class="tool-info">停用 → umount → 一键启动恢复。storage_serv / ssh* / systemd-* 基础服务已排除；Docker 容器不处理。</div>
       </div>
       <div class="tool-result" id="volscan-result">${summary}${rows}</div>
       <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
-    const scanBtn = document.getElementById("volscan-scan");
-    if (scanBtn) scanBtn.addEventListener("click", () => volscanDetect());
-    const stopAllBtn = document.getElementById("volscan-stopall");
-    if (stopAllBtn) stopAllBtn.addEventListener("click", () => requestStopAll());
-    const goBtn = document.getElementById("volscan-stopall-go");
-    if (goBtn) goBtn.addEventListener("click", () => executeStopAll());
-    const cancelBtn = document.getElementById("volscan-stopall-cancel");
-    if (cancelBtn) cancelBtn.addEventListener("click", () => volscanDetect());
-    document.querySelectorAll("[data-action='volctl']").forEach((btn) => {
-      btn.addEventListener("click", () => volscanCtl(btn.dataset.unit, btn.dataset.actionOp, btn.dataset.actionKind));
-    });
+    bindVolScanButtons();
     persist();
+  }
+
+  function bindVolScanButtons() {
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el && !el.dataset.bound) {
+        el.dataset.bound = "1";
+        el.addEventListener("click", fn);
+      }
+    };
+    bind("volscan-scan", () => volscanDetect());
+    bind("volscan-stopall", () => requestStopAll());
+    bind("volscan-stopall-go", () => executeStopAll());
+    bind("volscan-stopall-cancel", () => volscanDetect());
+    bind("volscan-startlast", () => startLastStopped());
+  }
+
+  function showVolResult(html) {
+    const el = document.getElementById("volscan-result");
+    if (el) el.innerHTML = html;
   }
 
   // v1.98：一键停用所有应用——systemd 服务 + 用户会话 scope（Docker 容器不处理，
@@ -708,20 +706,18 @@ const Tool = (() => {
     showVolResult(
       `<div class="result-msg warn">一键停用将按顺序停止以下 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）：</div>` +
       `<ul class="result-steps">${items}</ul>` +
-      `<div class="result-msg warn">确认后逐一执行 systemctl stop，完成后自动重扫。</div>` +
+      `<div class="result-msg warn">确认后逐一执行 systemctl stop，完成后自动重扫；服务类停用项可用「一键启动上次停用」恢复。</div>` +
       `<div class="tool-actions"><button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
       `<button class="btn btn-sm" id="volscan-stopall-cancel">取消</button></div>`);
     persist();
-    const go = document.getElementById("volscan-stopall-go");
-    if (go) go.addEventListener("click", () => executeStopAll());
-    const cancel = document.getElementById("volscan-stopall-cancel");
-    if (cancel) cancel.addEventListener("click", () => volscanDetect());
+    bindVolScanButtons();
   }
   async function executeStopAll() {
     const st = ensureState(sid());
     const list = st.volscan.pending || [];
     let okN = 0;
     const fail = [];
+    st.volscan.stopped = st.volscan.stopped || [];
     for (let i = 0; i < list.length; i++) {
       const x = list[i];
       showVolResult(`<div class="result-msg ok">正在停用 ${i + 1}/${list.length}：${escapeHtml(x.label)} …</div>`);
@@ -730,37 +726,47 @@ const Tool = (() => {
         const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
           + "&unit=" + encodeURIComponent(x.unit) + "&action=stop", { method: "POST" });
         const j = await r.json();
-        if (j.ok) okN++; else fail.push(x.label + "：" + (j.message || "失败"));
+        if (j.ok) {
+          okN++;
+          if (x.kind === "服务") st.volscan.stopped.push({ unit: x.unit, kind: "服务" });
+        } else {
+          fail.push(x.label + "：" + (j.message || "失败"));
+        }
       } catch (e) {
         fail.push(x.label + "：" + (e.message || e));
       }
     }
     showVolResult(`<div class="result-msg ${fail.length ? "warn" : "ok"}">停用完成：成功 ${okN} / ${list.length}。` +
-      (fail.length ? "失败项：" + escapeHtml(fail.join("；")) : "") + ` 正在重新扫描…</div>`);
+      (fail.length ? "失败项：" + escapeHtml(fail.join("；")) : "") +
+      (st.volscan.stopped.length ? ` 服务类停用项可「一键启动上次停用」恢复。` : "") +
+      ` 正在重新扫描…</div>`);
     persist();
     await volscanDetect();
   }
-
-  function showVolResult(html) {
-    const el = document.getElementById("volscan-result");
-    if (el) el.innerHTML = html;
-  }
-
-  async function volscanCtl(unit, action, kind) {
-    const label = kind === "container" ? "容器" : (kind === "session" ? "会话" : "服务");
-    showVolResult(`<div class="result-msg ok">正在${action === "stop" ? "停用" : "启动"} ${escapeHtml(unit)} …</div>`);
-    try {
-      const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
-        + "&unit=" + encodeURIComponent(unit) + "&action=" + encodeURIComponent(action), { method: "POST" });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "操作失败");
-      logLine(`已${action === "stop" ? "停用" : "启动"} ${unit}`, "ok");
-      Status.toast(`${label}已${action === "stop" ? "停用" : "启动"}`, unit, "ok");
-    } catch (e) {
-      logLine(`操作失败 ${unit}：` + (e.message || e), "err");
-      Status.toast("操作失败", unit + "：" + (e.message || e), "err");
+  // v1.99：一键启动上次停用的服务（会话 scope 瞬态不参与，应用重启自动恢复）
+  async function startLastStopped() {
+    const st = ensureState(sid());
+    const list = (st.volscan.stopped || []).filter((x) => x.kind === "服务");
+    if (!list.length) return;
+    let okN = 0;
+    const remain = [];
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      showVolResult(`<div class="result-msg ok">正在启动 ${i + 1}/${list.length}：${escapeHtml(x.unit)} …</div>`);
+      persist();
+      try {
+        const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
+          + "&unit=" + encodeURIComponent(x.unit) + "&action=start", { method: "POST" });
+        const j = await r.json();
+        if (j.ok) okN++; else remain.push(x);
+      } catch (e) {
+        remain.push(x);
+      }
     }
-    await volscanDetect(); // 重新扫描刷新占用清单
+    st.volscan.stopped = remain;
+    showVolResult(`<div class="result-msg ${remain.length ? "warn" : "ok"}">启动完成：成功 ${okN} / ${list.length}。正在重新扫描…</div>`);
+    persist();
+    await volscanDetect();
   }
 
   function getInputValue(id, fallback) {
@@ -1511,12 +1517,6 @@ const Tool = (() => {
       volscanScan.dataset.bound = "1";
       volscanScan.addEventListener("click", () => volscanDetect());
     }
-    document.querySelectorAll("[data-action='volctl']").forEach((btn) => {
-      if (!btn.dataset.bound) {
-        btn.dataset.bound = "1";
-        btn.addEventListener("click", () => volscanCtl(btn.dataset.unit, btn.dataset.actionOp, btn.dataset.actionKind));
-      }
-    });
     const volscanScan2 = document.getElementById("volscan-scan");
     if (volscanScan2 && !volscanScan2.dataset.bound) {
       volscanScan2.dataset.bound = "1";
