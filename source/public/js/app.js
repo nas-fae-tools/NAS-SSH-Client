@@ -1359,18 +1359,9 @@
     const max = document.getElementById("tb-max");
     const close = document.getElementById("tb-close");
     const bind = (el, fn) => { if (el) el.addEventListener("click", fn); };
-    // v2.04：窗口控制走本地 HTTP API——pywebview 桥在个别实例上会间歇失灵
-    // （表现为拖动/缩放/窗口按钮全灭），而页面本身由本地服务器服务，HTTP 永远可用。
-    async function winPost(path) {
-      try {
-        const r = await fetch("/api/window/" + path, { method: "POST" });
-        const j = await r.json();
-        return j.ok ? j.data : null;
-      } catch (e) { return null; }
-    }
-    bind(min, () => { winPost("minimize"); });
-    bind(max, () => { winPost("maximize_toggle"); });
-    bind(close, () => { winPost("close"); });
+    bind(min, () => { try { window.pywebview.api.window_minimize(); } catch (e) {} });
+    bind(max, () => { try { window.pywebview.api.window_toggle_maximize(); } catch (e) {} });
+    bind(close, () => { try { window.pywebview.api.window_close(); } catch (e) {} });
 
     // 双击标题栏（拖拽区或整个标题栏）= 普通工作区最大化 / 还原切换，与系统标题栏行为一致
     const titlebarEl = document.getElementById("titlebar");
@@ -1378,7 +1369,7 @@
       // 点在按钮上不触发（按钮自身有 click）
       if (e && e.target && e.target.closest && e.target.closest(".titlebar-actions")) return;
       e && e.preventDefault();
-      winPost("maximize_toggle");
+      try { window.pywebview.api.window_toggle_maximize(); } catch (err) {}
     };
     const titleDrag = document.getElementById("titlebar-drag");
     if (titleDrag) titleDrag.addEventListener("dblclick", doToggleMax);
@@ -1472,8 +1463,8 @@
       rafId = null;
       const g = computeGeometry(dx, dy);
       try {
-        winPost("resize?dir=" + encodeURIComponent(dir) + "&x=" + Math.round(g.x) +
-          "&y=" + Math.round(g.y) + "&w=" + Math.round(g.w) + "&h=" + Math.round(g.h));
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
       } catch (e2) {}
     }
 
@@ -1508,8 +1499,8 @@
     function sendDragMove(nx, ny) {
       dragRaf = null;
       try {
-        winPost("resize?dir=move&x=" + Math.round(nx) + "&y=" + Math.round(ny) +
-          "&w=" + Math.round(dragW) + "&h=" + Math.round(dragH));
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+          window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
       } catch (e2) {}
     }
 
@@ -1528,7 +1519,7 @@
         startScreenX = e.screenX; startScreenY = e.screenY;
         document.body.classList.add("resizing");
         try {
-          const g = (await winPost("geometry")) || {};
+          const g = await window.pywebview.api.get_window_geometry();
           startX = g.x || 0; startY = g.y || 0;
           startOW = g.w || window.innerWidth; startOH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1549,7 +1540,7 @@
           // v1.87：mousedown 只取当前几何作基准，不做最大化还原——
           // 还原改到 mousemove 首次超阈值时走 window_drag_prepare（光标锚定），
           // 避免单击标题栏就触发还原（Windows 惯例：点击不还原，拖动才还原）
-          const g = (await winPost("geometry")) || {};
+          const g = await window.pywebview.api.get_window_geometry();
           dragBaseX = g.x || 0; dragBaseY = g.y || 0;
           dragW = g.w || window.innerWidth; dragH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1569,8 +1560,8 @@
           const ev = e;
           (async () => {
             try {
-              {
-                const g2 = await winPost("drag_prepare");
+              if (window.pywebview && window.pywebview.api && window.pywebview.api.window_drag_prepare) {
+                const g2 = await window.pywebview.api.window_drag_prepare();
                 if (dragging && g2 && g2.w
                     && (g2.x !== dragBaseX || g2.y !== dragBaseY || g2.w !== dragW || g2.h !== dragH)) {
                   // 最大化 → 已还原：以还原几何为新基准，拖动起点重置为当前光标
@@ -1608,8 +1599,8 @@
         const nx = dragBaseX + (e.screenX - dragStartSX);
         const ny = dragBaseY + (e.screenY - dragStartSY);
         try {
-          winPost("resize?dir=move&x=" + Math.round(nx) + "&y=" + Math.round(ny) +
-            "&w=" + Math.round(dragW) + "&h=" + Math.round(dragH));
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+            window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
         } catch (e2) {}
         document.body.style.cursor = "";
         return;
@@ -1622,8 +1613,8 @@
       const dy = e.screenY - startScreenY;
       const g = computeGeometry(dx, dy);
       try {
-        winPost("resize?dir=" + encodeURIComponent(dir) + "&x=" + Math.round(g.x) +
-          "&y=" + Math.round(g.y) + "&w=" + Math.round(g.w) + "&h=" + Math.round(g.h));
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
+          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
       } catch (e2) {}
       dir = "";
       document.body.style.cursor = "";
