@@ -927,3 +927,7 @@ body {
 .btn-danger { background: #fef2f2 !important; border-color: #ef4444 !important; color: #dc2626 !important; animation: bc-pulse .9s ease-in-out infinite; }
 :is([data-theme="dark"],[data-theme="catppuccin"],[data-theme="dracula"],[data-theme="nord"],[data-theme="tokyonight"],[data-theme="teal"]) .btn-danger { background: rgba(239,68,68,.12) !important; color: #f87171 !important; }
 @keyframes bc-pulse { 0%,100% { opacity: 1; } 50% { opacity: .65; } }
+
+/* v2.00: 卷占用扫描——日志式可滑动服务清单框 */
+.volscan-list-box { border: 1px solid var(--border); border-radius: 8px; max-height: 160px; overflow-y: auto; padding: 6px 10px; font-size: 12px; line-height: 1.7; color: var(--text); background: var(--bg); }
+.volscan-sec { color: var(--muted); font-weight: 600; margin-top: 4px; }

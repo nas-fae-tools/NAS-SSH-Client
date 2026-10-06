@@ -1095,6 +1095,82 @@ async def api_session_sftp_enable(request: web.Request) -> web.Response:
     return json_ok(session.to_dict())
 
 
+async def api_session_sftp_stop(request: web.Request) -> web.Response:
+    """v1.97：手动停止 SFTP 通道（文件传输面板「停止 SFTP」按钮）。SSH 连接保持。"""
+    session = get_session(request.match_info["sid"])
+    try:
+        result = await session.stop_sftp()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"SFTP 停止失败：{e}", code=502)
+    return json_ok(result)
+
+
+def _local_request(request: web.Request) -> bool:
+    """窗口控制端点仅允许本机调用（页面由本地服务器服务，其他来源一律拒绝）。"""
+    remote = (request.remote or "").replace("::ffff:", "")
+    return remote == "127.0.0.1"
+
+
+async def api_window_geometry_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        return web.json_response({"ok": True, "data": WindowApi().get_window_geometry()})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_drag_prepare_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        return web.json_response({"ok": True, "data": WindowApi().window_drag_prepare()})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_resize_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    q = request.query
+    try:
+        WindowApi().resize_from_edge(q.get("dir", "move"),
+                                     int(q.get("x", "0")), int(q.get("y", "0")),
+                                     int(q.get("w", "0")), int(q.get("h", "0")))
+        return web.json_response({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_minimize_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        WindowApi().window_minimize()
+        return web.json_response({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_maximize_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        return web.json_response({"ok": True, "data": {"maximized": WindowApi().window_toggle_maximize()}})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_close_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        WindowApi().window_close()
+        return web.json_response({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
 async def api_session_stop(request: web.Request) -> web.Response:
     sid = request.match_info["sid"]
     session = get_session(sid)
@@ -1610,6 +1686,45 @@ async def api_snapshot_restore(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
+    """v1.94：快照还原后台合并进度。返回 job 状态（merging/cleaning/done/error/none）。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    job = getattr(session, "restore_job", None)
+    if not job:
+        return json_ok({"status": "none"})
+    return json_ok({k: job.get(k) for k in
+                    ("status", "percent", "remaining", "total",
+                     "msg", "steps", "device", "vg", "snap")})
+
+
+async def api_volume_occupants(request: web.Request) -> web.Response:
+    """v1.95：扫描占用指定挂载点的进程（按服务/容器/会话归并）。参数 mount。"""
+    sid = request.query.get("sid", "")
+    mount = request.query.get("mount", "/volume1")
+    session = get_session(sid)
+    try:
+        result = await session.volume_occupants(mount)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"占用扫描失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_volume_service(request: web.Request) -> web.Response:
+    """v1.95：停用/启动占用卷的服务。参数 unit、action（stop/start）。"""
+    sid = request.query.get("sid", "")
+    unit = request.query.get("unit", "")
+    action = request.query.get("action", "")
+    if not unit or not action:
+        return json_err("缺少参数：unit / action")
+    session = get_session(sid)
+    try:
+        result = await session.volume_service_ctl(unit, action)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"服务操作失败：{e}", code=502)
+    return json_ok(result)
+
+
 async def api_sftp_upload(request: web.Request) -> web.Response:
     sid = request.query.get("sid", "")
     path = request.query.get("path", "")
@@ -1865,6 +1980,16 @@ def build_app() -> web.Application:
     app.router.add_get("/api/sessions/{sid}/conn-info", api_session_conn_info)  # v1.85 右键复制 SSH 信息
     app.router.add_post("/api/sessions/{sid}/edit-info", api_session_edit_info)  # v1.90 右键编辑连接信息
     app.router.add_post("/api/sessions/{sid}/sftp-enable", api_session_sftp_enable)  # v1.70 手动连接 SFTP
+    app.router.add_post("/api/sessions/{sid}/sftp-stop", api_session_sftp_stop)  # v1.97 手动停止 SFTP
+    # v2.04：窗口控制 HTTP 端点——pywebview 桥在个别实例上会间歇失灵（拖动/缩放/
+    # 窗口按钮全灭），改走本地 HTTP（页面本身由该服务器服务，永远可用）。仅本机可调。
+    for _wname, _wh in (("geometry", api_window_geometry_http),
+                        ("drag_prepare", api_window_drag_prepare_http),
+                        ("resize", api_window_resize_http),
+                        ("minimize", api_window_minimize_http),
+                        ("maximize_toggle", api_window_maximize_http),
+                        ("close", api_window_close_http)):
+        app.router.add_post("/api/window/" + _wname, _wh)
     app.router.add_delete("/api/sessions/{sid}", api_session_delete)
     app.router.add_post("/api/probe", api_probe)
     app.router.add_get("/api/clipboard/read", api_clipboard_read)
@@ -1890,6 +2015,9 @@ def build_app() -> web.Application:
     app.router.add_post("/api/snapshot/create", api_snapshot_create)
     app.router.add_post("/api/snapshot/delete", api_snapshot_delete)
     app.router.add_post("/api/snapshot/restore", api_snapshot_restore)
+    app.router.add_get("/api/snapshot/restore/progress", api_snapshot_restore_progress)  # v1.94 合并进度
+    app.router.add_get("/api/volume/occupants", api_volume_occupants)  # v1.95 卷占用扫描
+    app.router.add_post("/api/volume/service", api_volume_service)  # v1.95 服务停启
     app.router.add_get("/api/bcache/info", api_bcache_info)  # v1.54 bcache 卸载模块
     app.router.add_post("/api/bcache/unload", api_bcache_unload)  # v1.54 bcache 卸载模块
     # v1.79 BTRFS 平衡（balance）：扫描 /volume* btrfs 卷、fi us 解析、后台 balance、状态轮询、取消
@@ -2151,6 +2279,41 @@ def main() -> None:
             WS_MINIMIZEBOX = 0x00020000
             _TASKBAR_WNDPROC_CB = None  # 防止回调被 GC
 
+            def _clamp_window_into_workarea():
+                """v2.05：把还原后可能在屏幕外的窗口钳回当前显示器工作区。
+
+                双显示器/改过分辨率/远程会话切换后，保存的窗口几何可能落到
+                可视区域之外（如 T=-606，标题栏在屏幕上方不可见）——用户会
+                「拖不动、缩不了」。启动与 loaded 时各钳制一次。
+                """
+                try:
+                    hwnd = _get_main_hwnd()
+                    if not hwnd:
+                        return
+                    MONITOR_DEFAULTTONEAREST = 2
+                    class _R(ctypes.Structure):
+                        _fields_ = [("L", ctypes.c_long), ("T", ctypes.c_long),
+                                    ("R", ctypes.c_long), ("B", ctypes.c_long)]
+                    class _MI(ctypes.Structure):
+                        _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", _R),
+                                    ("rcWork", _R), ("dwFlags", ctypes.c_uint)]
+                    r = _R(); u32 = ctypes.windll.user32
+                    u32.GetWindowRect(hwnd, ctypes.byref(r))
+                    mi = _MI(); mi.cbSize = ctypes.sizeof(mi)
+                    mon = u32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                    u32.GetMonitorInfoW(mon, ctypes.byref(mi))
+                    wa = mi.rcWork
+                    w = r.R - r.L; h = r.B - r.T
+                    # 高度/宽度超过工作区时收缩到工作区
+                    nw = min(w, wa.R - wa.L); nh = min(h, wa.B - wa.T)
+                    nx = min(max(r.L, wa.L), max(wa.R - nw, wa.L))
+                    ny = min(max(r.T, wa.T), max(wa.B - nh, wa.T))
+                    if (nx, ny, nw, nh) != (r.L, r.T, w, h):
+                        u32.SetWindowPos(hwnd, 0, nx, ny, nw, nh, 0x0004)  # NOZORDER
+                        boot_log(f"窗口几何已钳回工作区：({r.L},{r.T},{w}x{h}) → ({nx},{ny},{nw}x{nh})")
+                except Exception as e:  # noqa: BLE001
+                    boot_log(f"窗口钳制失败：{e!r}")
+
             def _install_taskbar_minimize_hook(*_):
                 nonlocal _TASKBAR_WNDPROC_CB
                 try:
@@ -2239,6 +2402,7 @@ def main() -> None:
                 # frameless 无边框窗口默认不响应任务栏图标点击，安装 WndProc 子类化钩子实现最小化/还原
                 try:
                     window.events.loaded += _install_taskbar_minimize_hook
+                    window.events.loaded += lambda *_: _clamp_window_into_workarea()
                 except Exception:  # noqa: BLE001
                     pass
                 # 若上次是「工作区最大化」退出，窗口显示后(句柄就绪)用我们的工作区最大化重新应用，
@@ -2248,6 +2412,18 @@ def main() -> None:
                         window.events.loaded += lambda *a: _maximize_to_workarea()
                     except Exception:  # noqa: BLE001
                         pass
+            # v2.02：启动前清除系统残留的光标圈定。其他程序（远程工具/叠加层）
+            # 设置的 ClipCursor 若在其被强杀后残留，会使 frameless 窗口的
+            # 模态移动循环（拖动/边缘缩放）失效——每次启动自愈，无需注销/重启。
+            try:
+                ctypes.windll.user32.ClipCursor(None)
+                boot_log("已清除系统残留光标圈定（ClipCursor reset）")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                _clamp_window_into_workarea()
+            except Exception:  # noqa: BLE001
+                pass
             boot_log("调用 webview.start() 打开窗口")
             webview.start(debug=False)
             boot_log("窗口已关闭，准备退出")

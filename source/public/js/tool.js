@@ -13,6 +13,7 @@ const Tool = (() => {
   const SNAP_EMPTY = '<div class="tool-empty">点击「探测 LVM」获取远端卷组 / 逻辑卷信息，再选择目标创建快照。</div>';
   const BCACHE_EMPTY = '<div class="tool-empty">点击「探测 bcache」读取远端 bcache 缓存拓扑与数据库条目。</div>';
   const BTRFS_EMPTY = '<div class="tool-empty">点击「扫描存储卷」列出 /volume* 下的 BTRFS 存储卷，点选卡片后平衡。</div>';
+  const VOLSCAN_EMPTY = '<div class="tool-empty">填写挂载点（默认 /volume1）后点击「扫描占用」，列出占用该卷的服务并可停用/启动。</div>';
 
   // sid -> {
   //   module: null | "snapshot" | "bcache" | "btrfs"  当前所在模块（null = 模块入口列表）
@@ -27,12 +28,13 @@ const Tool = (() => {
   }
 
   function ensureState(s) {
-    if (!stateBySid.has(s)) {
+      if (!stateBySid.has(s)) {
       stateBySid.set(s, {
         module: null,
         snap: { html: SNAP_EMPTY, lvmCache: null },
         bcache: { html: BCACHE_EMPTY, infoCache: null },
         btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
+        volscan: { html: VOLSCAN_EMPTY, cache: null },
       });
     }
     return stateBySid.get(s);
@@ -41,6 +43,7 @@ const Tool = (() => {
   function slotOf(st) {
     if (st.module === "bcache") return st.bcache;
     if (st.module === "btrfs") return st.btrfs;
+    if (st.module === "volscan") return st.volscan;
     return st.snap;
   }
 
@@ -134,7 +137,7 @@ const Tool = (() => {
     const s = sid();
     if (!s) return;
     const st = ensureState(s);
-    if (st.module) slotOf(st).html = body.innerHTML;
+    if (st.module) slotOf(st).html = body.innerHTML.replace(/ data-bound="1"/g, "");
   }
 
   function updateHead(s) {
@@ -143,12 +146,14 @@ const Tool = (() => {
       headTitle.textContent = !st.module ? "工具"
         : st.module === "snapshot" ? "工具 — 自动打快照（LVM）"
         : st.module === "btrfs" ? "工具 — BTRFS Balance"
+        : st.module === "volscan" ? "工具 — 卷占用扫描"
         : "工具 — bcache 缓存卸载";
     }
     if (headDetect) {
       headDetect.style.display = st.module ? "" : "none";
       headDetect.textContent = st.module === "bcache" ? "🔍 探测 bcache"
-        : st.module === "btrfs" ? "🔍 扫描存储卷" : "🔍 探测 LVM";
+        : st.module === "btrfs" ? "🔍 扫描存储卷"
+        : st.module === "volscan" ? "🔍 扫描卷占用" : "🔍 探测 LVM";
     }
     if (headBack) headBack.style.display = st.module ? "" : "none";
   }
@@ -183,6 +188,14 @@ const Tool = (() => {
           </div>
           <div class="tm-arrow">›</div>
         </div>
+        <div class="tool-module-card" data-module="volscan">
+          <div class="tm-icon">🔎</div>
+          <div class="tm-info">
+            <div class="tm-name">卷占用扫描</div>
+            <div class="tm-desc">扫描占用卷的服务（fuser + /proc），可停用/启动，便于生产环境 umount</div>
+          </div>
+          <div class="tm-arrow">›</div>
+        </div>
       </div>`;
     updateHead(s);
     body.querySelectorAll(".tool-module-card").forEach((card) => {
@@ -202,6 +215,7 @@ const Tool = (() => {
     const st = ensureState(sid());
     if (st.module === "bcache") return bcacheDetect();
     if (st.module === "btrfs") return btrfsDetect();
+    if (st.module === "volscan") return volscanDetect();
     return snapshotDetect();
   }
 
@@ -511,6 +525,10 @@ const Tool = (() => {
       }
       if (j.data && j.data.delayed_merge) {
         logLine("快照已排队合并，loop/PV/img 需重启或重新激活 LV 后再清理。", "warn");
+      } else if (j.data && j.data.merging) {
+        // v1.94：内核后台合并已启动 → 轮询进度直到完全还原并清理完成
+        logLine("合并已在内核后台启动，正在监视进度（大快照可能耗时较长）…", "warn");
+        await pollRestoreProgress();
       } else {
         await snapshotDetect();
         logLine("快照已还原并清理完成，列表已刷新。", "ok");
@@ -521,6 +539,251 @@ const Tool = (() => {
       showResult({ ok: false, msg: e.message });
     }
     persist();
+  }
+
+  // v1.94：快照还原后台合并进度轮询（2s 一次，直到 done/error）
+  async function pollRestoreProgress() {
+    for (;;) {
+      await new Promise((res) => setTimeout(res, 2000));
+      let d;
+      try {
+        const r = await fetch("/api/snapshot/restore/progress?sid=" + encodeURIComponent(sid()));
+        const j = await r.json();
+        d = j.data || {};
+      } catch (e) {
+        showResult({ ok: false, msg: "进度查询失败：" + (e.message || e) });
+        persist();
+        return;
+      }
+      if (d.status === "merging") {
+        const pct = (d.percent == null) ? "…" : d.percent + "%";
+        showResult({
+          ok: true, merging: true,
+          msg: `内核合并中 ${pct}（剩余 ${d.remaining == null ? "?" : d.remaining} / ${d.total == null ? "?" : d.total} 扇区），完成后自动清理 loop/PV/img`,
+        });
+        persist();
+        continue;
+      }
+      if (d.status === "cleaning") {
+        showResult({ ok: true, merging: true, msg: "内核合并完成，正在清理 loop/PV/img…" });
+        persist();
+        continue;
+      }
+      if (d.status === "done") {
+        showResult({ ok: true, steps: d.steps, msg: d.msg || "快照已还原并清理完成" });
+        persist();
+        await snapshotDetect();
+        logLine("快照已完全还原并清理完成，列表已刷新。", "ok");
+        persist();
+        return;
+      }
+      if (d.status === "error") {
+        showResult({ ok: false, steps: d.steps, msg: d.msg || "还原后台任务出错" });
+        persist();
+        logLine("⚠️ 快照还原后台任务出错，详见结果区。", "err");
+        return;
+      }
+      return; // status none：无任务
+    }
+  }
+
+  // =====================================================================
+  // 模块 4：卷占用扫描（v1.95）—— fuser + /proc 归并到服务/容器/会话，可停启
+  // =====================================================================
+  async function volscanDetect() {
+    const s = sid();
+    if (!s) {
+      logLine("请先在左侧选择一个已连接的会话。", "err");
+      persist();
+      return;
+    }
+    const mount = getInputValue("volscan-mount", "/volume1") || "/volume1";
+    showVolResult(`<div class="result-msg ok">正在扫描 ${escapeHtml(mount)} 的占用进程（fuser + /proc）…</div>`);
+    persist();
+    try {
+      const r = await fetch("/api/volume/occupants?sid=" + encodeURIComponent(s)
+        + "&mount=" + encodeURIComponent(mount));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "扫描失败");
+      const st = ensureState(s);
+      st.volscan.cache = j.data;
+      renderVolScan(j.data);
+      logLine(j.data.total ? `扫描完成：${j.data.total} 个占用进程。` : "扫描完成：无占用进程，可直接 umount。", "ok");
+    } catch (e) {
+      showVolResult(`<div class="result-msg err">扫描失败：${escapeHtml(e.message || e)}</div>`);
+      logLine("扫描失败：" + (e.message || e), "err");
+    }
+    persist();
+  }
+
+  function renderVolScan(d) {
+    const st = ensureState(sid());
+    const mount = d.mount || "/volume1";
+    // v2.03：原生 datalist 样式与 UI 不匹配，改为与 VG/LV 一致的下拉列表
+    const mountOpts = (d.mounts || []).map((m) =>
+      `<option value="${escapeHtml(m)}"${m === mount ? " selected" : ""}>${escapeHtml(m)}</option>`).join("");
+    // v1.99：紧凑布局——只列服务名（chip），去掉每行进程数与单独启停按钮；
+    // Docker 容器区整体移除（停 docker_serv 即带下容器，用户定）
+    // v2.00：日志式可滑动列表框，一行一个服务
+    let rows = "";
+    const svcs = (d.services || []).map((x) => x.unit);
+    const sess = (d.sessions || []).map((x) => x.unit);
+    let listLines = "";
+    if (svcs.length) {
+      listLines += `<div class="volscan-sec">systemd 服务（${svcs.length}）</div>`;
+      svcs.forEach((u) => { listLines += `<div>• ${escapeHtml(u)}</div>`; });
+    }
+    if (sess.length) {
+      listLines += `<div class="volscan-sec">用户会话（${sess.length}）</div>`;
+      sess.forEach((u) => { listLines += `<div>• ${escapeHtml(u)}</div>`; });
+    }
+    if ((d.loose || []).length) {
+      listLines += `<div class="volscan-sec">其他进程（仅展示，${d.loose.length}）</div>`;
+      d.loose.slice(0, 20).forEach((p) => { listLines += `<div>• ${escapeHtml(p.comm || "?")}（pid ${p.pid}）</div>`; });
+    }
+    rows = listLines ? `<div class="volscan-list-box">${listLines}</div>` : "";
+    const summary = d.total
+      ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。一键停用服务与会话后即可 umount（Docker 容器不在此列）。</div>`
+      : `<div class="result-msg ok">当前无任何进程占用 ${escapeHtml(mount)}，可直接 umount。</div>`;
+    const stoppedN = (st.volscan.stopped || []).length;
+    const startBtn = stoppedN
+      ? `<button class="btn btn-sm" id="volscan-startlast">▶ 一键启动上次停用（${stoppedN}）</button>` : "";
+    body.innerHTML = `
+      <div class="tool-form">
+        <div class="tool-row">
+          <label>挂载点</label>
+          <select id="volscan-mount">${mountOpts}</select>
+        </div>
+        <div class="tool-actions">
+          <button class="btn btn-sm btn-primary" id="volscan-scan">🔎 扫描占用</button>
+          <button class="btn btn-sm" id="volscan-stopall">⛔ 一键停用所有应用</button>
+          ${startBtn}
+        </div>
+        <div class="tool-info">停用 → umount → 一键启动恢复。storage_serv / ssh* / systemd-* 基础服务已排除；Docker 容器不处理。</div>
+      </div>
+      <div class="tool-result" id="volscan-result">${summary}${rows}</div>
+      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
+    bindVolScanButtons();
+    persist();
+  }
+
+  function bindVolScanButtons() {
+    const bind = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el && !el.dataset.bound) {
+        el.dataset.bound = "1";
+        el.addEventListener("click", fn);
+      }
+    };
+    bind("volscan-scan", () => volscanDetect());
+    bind("volscan-stopall", () => requestStopAll());
+    bind("volscan-stopall-go", () => executeStopAll());
+    bind("volscan-stopall-cancel", () => volscanDetect());
+    bind("volscan-startlast", () => startLastStopped());
+  }
+
+  function showVolResult(html) {
+    const el = document.getElementById("volscan-result");
+    if (el) el.innerHTML = html;
+  }
+
+  // v1.98：一键停用所有应用——systemd 服务 + 用户会话 scope（Docker 容器不处理，
+  // storage_serv/ssh*/systemd-* 基础服务排除），先展示确认清单再逐一执行
+  function buildStopAllList(d) {
+    const PROTECTED = (u) => u === "storage_serv.service" || u.startsWith("ssh") || u.startsWith("systemd-");
+    const list = [];
+    (d.services || []).forEach((x) => {
+      if (!PROTECTED(x.unit)) list.push({ unit: x.unit, kind: "服务", label: x.unit, count: x.count });
+    });
+    (d.sessions || []).forEach((x) => {
+      list.push({ unit: x.unit, kind: "会话", label: x.unit + "（" + ((x.comm || []).join(", ") || "应用进程") + "）", count: x.count });
+    });
+    return list;
+  }
+  // v2.01：确认条插在结果区顶部（占用清单已在下方日志框中，不再重复枚举）
+  function requestStopAll() {
+    const st = ensureState(sid());
+    const list = buildStopAllList(st.volscan.cache || {});
+    const el = document.getElementById("volscan-result");
+    if (!el) return;
+    const old = document.getElementById("volscan-stopall-banner");
+    if (old) old.remove();
+    if (!list.length) {
+      const tip = document.createElement("div");
+      tip.className = "result-msg ok";
+      tip.textContent = "当前没有可停用的应用（Docker 容器不在此列，基础服务已排除）。";
+      el.insertBefore(tip, el.firstChild);
+      persist();
+      return;
+    }
+    st.volscan.pending = list;
+    const banner = document.createElement("div");
+    banner.id = "volscan-stopall-banner";
+    banner.className = "result-msg warn";
+    banner.innerHTML = `一键停用将按上方清单顺序停止 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）。` +
+      ` <button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
+      ` <button class="btn btn-sm" id="volscan-stopall-cancel">取消</button>`;
+    el.insertBefore(banner, el.firstChild);
+    persist();
+    bindVolScanButtons();
+  }
+  function setStopAllBanner(html) {
+    const b = document.getElementById("volscan-stopall-banner");
+    if (b) b.innerHTML = html;
+    persist();
+  }
+  async function executeStopAll() {
+    const st = ensureState(sid());
+    const list = st.volscan.pending || [];
+    let okN = 0;
+    const fail = [];
+    st.volscan.stopped = st.volscan.stopped || [];
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      setStopAllBanner(`⏳ 正在停用 ${i + 1}/${list.length}：${escapeHtml(x.label)} …`);
+      try {
+        const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
+          + "&unit=" + encodeURIComponent(x.unit) + "&action=stop", { method: "POST" });
+        const j = await r.json();
+        if (j.ok) {
+          okN++;
+          if (x.kind === "服务") st.volscan.stopped.push({ unit: x.unit, kind: "服务" });
+        } else {
+          fail.push(x.label + "：" + (j.message || "失败"));
+        }
+      } catch (e) {
+        fail.push(x.label + "：" + (e.message || e));
+      }
+    }
+    setStopAllBanner(`${fail.length ? "⚠️" : "✅"} 停用完成：成功 ${okN} / ${list.length}。` +
+      (fail.length ? "失败项：" + escapeHtml(fail.join("；")) : "") +
+      (st.volscan.stopped.length ? " 服务类停用项可「一键启动上次停用」恢复。" : ""));
+    await volscanDetect();
+  }
+  // v1.99：一键启动上次停用的服务（会话 scope 瞬态不参与，应用重启自动恢复）
+  async function startLastStopped() {
+    const st = ensureState(sid());
+    const list = (st.volscan.stopped || []).filter((x) => x.kind === "服务");
+    if (!list.length) return;
+    let okN = 0;
+    const remain = [];
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      showVolResult(`<div class="result-msg ok">正在启动 ${i + 1}/${list.length}：${escapeHtml(x.unit)} …</div>`);
+      persist();
+      try {
+        const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
+          + "&unit=" + encodeURIComponent(x.unit) + "&action=start", { method: "POST" });
+        const j = await r.json();
+        if (j.ok) okN++; else remain.push(x);
+      } catch (e) {
+        remain.push(x);
+      }
+    }
+    st.volscan.stopped = remain;
+    showVolResult(`<div class="result-msg ${remain.length ? "warn" : "ok"}">启动完成：成功 ${okN} / ${list.length}。正在重新扫描…</div>`);
+    persist();
+    await volscanDetect();
   }
 
   function getInputValue(id, fallback) {
@@ -1265,6 +1528,8 @@ const Tool = (() => {
         if (v >= 1 && v <= 100) ensureState(sid()).btrfs.dusageVal = v;
       });
     }
+    // ---- 卷占用扫描模块（v2.00：统一走 bindVolScanButtons） ----
+    bindVolScanButtons();
   }
 
   // 头部「返回模块列表」按钮（静态 DOM，绑定一次即可）
