@@ -516,6 +516,11 @@ const Tool = (() => {
         + "&img=" + encodeURIComponent(img), { method: "POST" });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "失败");
+      // v2.09：后端 json_ok 全字段透传，data.ok===false 是真实失败（含详细 msg），
+      // 绝不能走 else 兜底报"完成"（v2.08 现场假完成根因）
+      if (j.data && j.data.ok === false) {
+        throw new Error(j.data.msg || "快照还原失败（后端未返回详细信息）");
+      }
       showResult(Object.assign({ ok: true }, j.data));
       persist();
       // 后端检测到源 LV 已挂载，要求先卸载
@@ -642,6 +647,18 @@ const Tool = (() => {
       d.loose.slice(0, 20).forEach((p) => { listLines += `<div>• ${escapeHtml(p.comm || "?")}（pid ${p.pid}）</div>`; });
     }
     rows = listLines ? `<div class="volscan-list-box">${listLines}</div>` : "";
+    // v2.09：NFS 导出占用提示（nfsd 内核持有，lsof/fuser 不可见）+ 同存储空间挂载点聚合
+    let extraMsgs = "";
+    const nfs = d.nfs || { exports: [], active: false };
+    if ((nfs.exports || []).length) {
+      extraMsgs += `<div class="result-msg warn">⚠️ NFS 导出占用（nfsd 内核持有，lsof/fuser 看不见）：${escapeHtml(nfs.exports.join("、"))}` +
+        `（nfsd ${nfs.active ? "运行中" : "未运行，但内核导出仍生效"}）。一键停用将先执行 exportfs -ua 撤销导出。</div>`;
+    }
+    const sdm = d.same_device_mounts || [];
+    if (sdm.length) {
+      extraMsgs += `<div class="result-msg warn">📁 同存储空间挂载点：${sdm.map((x) => escapeHtml(x.mount)).join("、")}（同 device ${escapeHtml((sdm[0] || {}).device || "?")}）。` +
+        `停服务扫描已按设备覆盖这些挂载点，无需单独再清一次。</div>`;
+    }
     const summary = d.total
       ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。一键停用服务与会话后即可 umount（Docker 容器不在此列）。</div>`
       : `<div class="result-msg ok">当前无任何进程占用 ${escapeHtml(mount)}，可直接 umount。</div>`;
@@ -661,7 +678,7 @@ const Tool = (() => {
         </div>
         <div class="tool-info">停用 → umount → 一键启动恢复。storage_serv / ssh* / systemd-* 基础服务已排除；Docker 容器不处理。</div>
       </div>
-      <div class="tool-result" id="volscan-result">${summary}${rows}</div>
+      <div class="tool-result" id="volscan-result">${extraMsgs}${summary}${rows}</div>
       <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
     bindVolScanButtons();
     persist();
@@ -692,6 +709,11 @@ const Tool = (() => {
   function buildStopAllList(d) {
     const PROTECTED = (u) => u === "storage_serv.service" || u.startsWith("ssh") || u.startsWith("systemd-");
     const list = [];
+    // v2.09：NFS 导出占用（nfsd 内核持有）排最前，stop = exportfs -ua 撤销导出
+    const nfs = d.nfs || { exports: [], active: false };
+    if ((nfs.exports || []).length) {
+      list.push({ unit: "nfs:exports", kind: "NFS", label: "撤销 NFS 导出（exportfs -ua）", count: nfs.exports.length });
+    }
     (d.services || []).forEach((x) => {
       if (!PROTECTED(x.unit)) list.push({ unit: x.unit, kind: "服务", label: x.unit, count: x.count });
     });
@@ -747,7 +769,8 @@ const Tool = (() => {
         const j = await r.json();
         if (j.ok) {
           okN++;
-          if (x.kind === "服务") st.volscan.stopped.push({ unit: x.unit, kind: "服务" });
+          // v2.09：NFS 项（exportfs -ua）也记录进 stopped，供一键启动恢复（exportfs -ra）
+          if (x.kind === "服务" || x.kind === "NFS") st.volscan.stopped.push({ unit: x.unit, kind: x.kind });
         } else {
           fail.push(x.label + "：" + (j.message || "失败"));
         }
@@ -761,9 +784,10 @@ const Tool = (() => {
     await volscanDetect();
   }
   // v1.99：一键启动上次停用的服务（会话 scope 瞬态不参与，应用重启自动恢复）
+  // v2.09：NFS 导出（exportfs -ra 重导出）一并恢复
   async function startLastStopped() {
     const st = ensureState(sid());
-    const list = (st.volscan.stopped || []).filter((x) => x.kind === "服务");
+    const list = (st.volscan.stopped || []).filter((x) => x.kind === "服务" || x.kind === "NFS");
     if (!list.length) return;
     let okN = 0;
     const remain = [];
