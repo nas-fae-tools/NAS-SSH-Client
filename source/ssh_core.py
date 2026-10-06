@@ -94,6 +94,8 @@ class Session:
         self.status = "init"       # init | connecting | connected | error | closed
         self.last_error: Optional[str] = None
         self.created_at = time.time()
+        # v1.94：快照还原后台合并任务状态（dm snapshot-merge 进度监视）
+        self.restore_job: dict = {}
 
     def to_dict(self) -> dict:
         return {
@@ -2217,7 +2219,48 @@ class Session:
                     ),
                 }
 
-            # 即时合并成功，继续清理 loop/PV/img（使用 merge 前记录好的 loop）
+            # v1.94：内核合并是异步的（dm snapshot-merge 后台跑，大快照可能很久），
+            # 必须等 merge 真正完成才能清理 loop/PV/img，否则 UI 提前报完成且清理有风险。
+            # 取 origin 的 kernel major:minor 作为 dmsetup 轮询键（避开 vg/lv 名字里的
+            # 连字符在 /dev/mapper 下的双写转义问题）。
+            dm_key = ""
+            try:
+                kv = await self._sudo_capture(
+                    "lvs --noheadings --separator : -o kernel_major,kernel_minor "
+                    "--select \"lv_name=" + origin + " && vg_name=" + vg_name + "\" 2>/dev/null")
+                mm = (kv or "").strip().split()
+                if mm and _re.match(r"^\d+:\d+$", mm[0]):
+                    dm_key = mm[0]
+            except Exception:  # noqa: BLE001
+                dm_key = ""
+
+            if dm_key:
+                st = await self._sudo_run(f"dmsetup status {dm_key}")
+                line = ((st.stdout or "").strip().splitlines() or [""])[0]
+                if "snapshot-merge" in line:
+                    start_used = 0
+                    total = 0
+                    for tk in line.split():
+                        if "/" in tk and tk.split("/")[0].isdigit():
+                            start_used = int(tk.split("/")[0])
+                            total = int(tk.split("/")[1])
+                            break
+                    job = {
+                        "status": "merging", "device": dm_key, "vg": vg_name,
+                        "snap": snap_name, "origin": origin,
+                        "start_remaining": start_used, "total": total,
+                        "remaining": start_used, "percent": 0.0,
+                        "steps": steps, "loop": loop, "actual_img": actual_img,
+                        "msg": "内核合并进行中",
+                    }
+                    self.restore_job = job
+                    asyncio.create_task(self._watch_restore_merge(job))
+                    return {
+                        "ok": True, "merging": True, "steps": steps,
+                        "percent": 0.0, "total": total,
+                        "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
+                    }
+            # 拿不到 dm 信息（老系统无 dmsetup 等）：回退旧行为——直接清理（保持兼容）
             if loop:
                 res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
                 if res.returncode != 0:
@@ -2243,6 +2286,73 @@ class Session:
             return {"ok": True, "steps": steps, "msg": f"快照 {vg_name}/{snap_name} 还原并清理完成"}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "steps": steps, "msg": str(e)}
+
+    async def _watch_restore_merge(self, job: dict) -> None:
+        """v1.94：后台监视内核 dm snapshot-merge 直到完成，再执行 loop/PV/img 清理。
+
+        每 2 秒轮询 `dmsetup status <major:minor>`：
+          - 输出仍含 "snapshot-merge" → 解析剩余扇区（随合并递减），换算进度百分比；
+          - 不再含 "snapshot-merge" → 合并完成，执行与原同步路径相同的清理
+            （vgreduce → pvremove → losetup -d → rm img），结果写入 job。
+        job.status：merging → cleaning → done / error。
+        """
+        import shlex
+        steps: list = job.get("steps", [])
+        try:
+            start = time.time()
+            merged = False
+            while time.time() - start < 86400:  # 上限 24h，防孤儿任务
+                if self.conn is None or self.conn.is_closed():
+                    job.update(status="error", msg="SSH 连接已断开，合并监视中止（NAS 端合并不受影响，重连后可重新探测清理）")
+                    return
+                res = await self._sudo_run(f"dmsetup status {job['device']}")
+                line = ((res.stdout or "").strip().splitlines() or [""])[0]
+                if "snapshot-merge" not in line:
+                    merged = True
+                    break
+                rem = None
+                for tk in line.split():
+                    if "/" in tk and tk.split("/")[0].isdigit():
+                        rem = int(tk.split("/")[0])
+                        break
+                if rem is not None and job.get("start_remaining"):
+                    pct = (1 - rem / job["start_remaining"]) * 100.0
+                    job.update(percent=round(max(0.0, min(100.0, pct)), 1), remaining=rem)
+                await asyncio.sleep(2)
+            if not merged:
+                job.update(status="error", msg="合并监视超时（24h 上限），请重新探测清理")
+                return
+            job.update(status="cleaning", percent=100.0, msg="内核合并完成，正在清理 loop/PV/img")
+
+            loop = job.get("loop", "")
+            actual_img = job.get("actual_img", "")
+            vg_name = job.get("vg", "")
+            if loop:
+                res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
+                if res.returncode != 0:
+                    raise RuntimeError("vgreduce 失败：" + (res.stderr or res.stdout)[-500:])
+                steps.append("已 vgreduce " + vg_name + " " + loop)
+
+                res = await self._sudo_run(f"pvremove -y {shlex.quote(loop)}")
+                if res.returncode != 0:
+                    raise RuntimeError("pvremove 失败：" + (res.stderr or res.stdout)[-500:])
+                steps.append("已 pvremove " + loop)
+
+                res = await self._sudo_run(f"losetup -d {shlex.quote(loop)}")
+                if res.returncode != 0:
+                    raise RuntimeError("losetup -d 失败：" + (res.stderr or res.stdout)[-500:])
+                steps.append("已 losetup -d " + loop)
+            else:
+                steps.append("未发现该快照占用的 loop，跳过 vg/pv/losetup 清理")
+
+            res = await self._sudo_run(f"rm -f {shlex.quote(actual_img)}")
+            if res.returncode != 0:
+                raise RuntimeError("删除镜像文件失败：" + (res.stderr or res.stdout)[-500:])
+            steps.append("已删除镜像文件 " + actual_img)
+            job.update(status="done", percent=100.0,
+                       msg=f"快照 {job.get('vg')}/{job.get('snap')} 已完全还原并清理完成")
+        except Exception as e:  # noqa: BLE001
+            job.update(status="error", msg=str(e))
 
     async def _snapshot_cleanup(self, vg_name: str, loop: str, img_path: str, snap_name: str = "snap") -> None:
         """创建失败时的回滚清理（忽略错误）。"""
@@ -2894,6 +3004,148 @@ class Session:
             return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"BTRFS 总览读取失败：{e}"}
+
+    async def volume_occupants(self, mount: str) -> dict:
+        """v1.95：扫描占用指定挂载点的进程，按 systemd 服务 / docker 容器 / 用户会话归并。
+
+        用 fuser -m（sudo）取占用 PID，再单次批处理读 /proc/<pid> 的 comm/UID/cgroup，
+        避免 60~80 个 PID 逐个往返。生产用途：先停用相关服务再 umount。
+        """
+        import shlex
+        if self.conn is None or not self.password:
+            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
+        mp = (mount or "").strip() or "/volume1"
+        try:
+            chk = await self._sudo_run(f"mountpoint -q {shlex.quote(mp)} && echo yes || echo no")
+            if (chk.stdout or "").strip() != "yes":
+                return {"ok": False, "msg": f"{mp} 不是挂载点（或当前不可访问）", "not_mountpoint": True}
+            mout = await self._sudo_capture(
+                "mount | awk '$3 ~ /^\\/(volume|mnt|media)/ {print $3}' 2>/dev/null "
+                "| grep -vE '/merged|/@docker' | sort -u")
+            mounts = [x.strip() for x in (mout or "").splitlines() if x.strip()]
+            if mp not in mounts:
+                mounts = sorted(set([mp] + mounts))
+            out = await self._sudo_run(f"cd /; fuser -m {shlex.quote(mp)} 2>/dev/null || true")
+            pids = [p for p in (out.stdout or "").split() if p.isdigit()][:80]
+            procs = []
+            if pids:
+                script = ("for p in " + " ".join(pids) + "; do "
+                          "echo \"PID $p\"; "
+                          "cat /proc/$p/comm 2>/dev/null; "
+                          "echo \"UID $(stat -c %u /proc/$p 2>/dev/null)\"; "
+                          "tail -1 /proc/$p/cgroup 2>/dev/null; "
+                          "done")
+                blk = await self._sudo_run(script)
+                cur = None
+                for ln in ((blk.stdout or "") + (blk.stderr or "")).splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("[sudo]"):
+                        continue  # sudo 密码提示噪声
+                    if ln.startswith("PID "):
+                        cur = {"pid": int(ln[4:]) if ln[4:].isdigit() else 0,
+                               "comm": "", "uid": "", "cg": ""}
+                        procs.append(cur)
+                        continue
+                    if cur is None:
+                        continue
+                    if ln.startswith("UID "):
+                        cur["uid"] = ln[4:].strip()
+                        continue
+                    if ln.startswith("0::") or ln.startswith("::"):
+                        cur["cg"] = ln
+                        continue
+                    if not cur["comm"]:
+                        cur["comm"] = ln
+            services: dict = {}
+            containers: dict = {}
+            sessions: dict = {}
+            loose = []
+            cids = set()
+            for p in procs:
+                cg = p.get("cg", "")
+                m = re.search(r"/([A-Za-z0-9_@.-]+.service)\s*$", cg)
+                if m:
+                    services.setdefault(m.group(1), []).append(p)
+                    continue
+                m = re.search(r"/docker-([0-9a-f]{12,64})\.scope", cg)
+                if m:
+                    cids.add(m.group(1))
+                    containers.setdefault(m.group(1), []).append(p)
+                    continue
+                m = re.search(r"/docker/([0-9a-f]{12,64})/", cg)
+                if m:
+                    cids.add(m.group(1))
+                    containers.setdefault(m.group(1), []).append(p)
+                    continue
+                m = re.search(r"/(session-[^\s/]+\.scope)\s*$", cg)
+                if m:
+                    sessions.setdefault(m.group(1), []).append(p)
+                    continue
+                loose.append(p)
+            names = {}
+            if cids:
+                dout = await self._sudo_capture(
+                    "docker ps -a --format '{{.ID}}\\t{{.Names}}' 2>/dev/null || true")
+                for ln in (dout or "").splitlines():
+                    parts = ln.split("\t")
+                    if len(parts) == 2:
+                        names[parts[0]] = parts[1]
+                        for cid in list(cids):
+                            if cid and (parts[0].startswith(cid[:12]) or cid.startswith(parts[0][:12])):
+                                names[cid] = parts[1]
+
+            def pack(lst):
+                return {"pids": [p["pid"] for p in lst], "count": len(lst),
+                        "comm": sorted({p["comm"] for p in lst if p["comm"]})[:4],
+                        "uid": lst[0].get("uid", "") if lst else ""}
+
+            svc_list = [{"unit": u, "kind": "service", **pack(v)} for u, v in sorted(services.items())]
+            ctr_list = [{"unit": "docker:" + (names.get(c) or c), "cid": c,
+                         "kind": "container", **pack(v)} for c, v in sorted(containers.items())]
+            ses_list = [{"unit": u, "kind": "session", **pack(v)} for u, v in sorted(sessions.items())]
+            return {"ok": True, "mount": mp, "mounts": mounts, "total": len(procs),
+                    "services": svc_list, "containers": ctr_list, "sessions": ses_list,
+                    "loose": [{"pid": p["pid"], "comm": p["comm"], "uid": p["uid"]} for p in loose]}
+        except asyncio.TimeoutError:
+            return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"占用扫描失败：{e}"}
+
+    async def volume_service_ctl(self, unit: str, action: str) -> dict:
+        """v1.95：停用/启动占用卷的服务（systemctl；docker 容器走 docker stop/start）。
+
+        基础服务（storage_serv / ssh* / systemd-*）禁止远程停启；会话 scope 瞬态
+        单元只允许 stop（进程重启后会话自动恢复，start 无意义）。
+        """
+        import shlex
+        if self.conn is None or not self.password:
+            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
+        unit = (unit or "").strip()
+        action = (action or "").strip()
+        if action not in ("stop", "start"):
+            return {"ok": False, "msg": "action 仅支持 stop / start"}
+        if not unit:
+            return {"ok": False, "msg": "缺少单元名"}
+        if unit == "storage_serv.service" or unit.startswith(("ssh", "systemd-")):
+            return {"ok": False, "msg": "基础服务（storage_serv / ssh* / systemd-*）禁止远程停启"}
+        try:
+            if unit.startswith("docker:"):
+                name = unit[len("docker:"):]
+                res = await self._sudo_run(f"docker {action} {shlex.quote(name)}")
+            elif unit.startswith("session-"):
+                if action == "start":
+                    return {"ok": False, "msg": "会话 scope 为瞬态单元，无法直接启动（对应进程/应用重启后会自动恢复）"}
+                res = await self._sudo_run(f"systemctl stop {shlex.quote(unit)}")
+            else:
+                res = await self._sudo_run(f"systemctl {action} {shlex.quote(unit)}")
+            out = ((res.stdout or "") + (res.stderr or "")).strip()
+            if res.returncode != 0:
+                return {"ok": False, "msg": out[-300:] or f"{action} {unit} 失败"}
+            return {"ok": True, "msg": f"已 {action} {unit}"}
+        except asyncio.TimeoutError:
+            return {"ok": False, "msg": "SSH 命令执行超时（25s）"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"操作失败：{e}"}
 
     async def _graceful_release(self, mp: str) -> tuple:
         """释放挂载点占用（v1.57 优雅停服务，v1.61 扩展 scope，v1.63 扩展 kill SSH 会话）。

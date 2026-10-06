@@ -1610,6 +1610,45 @@ async def api_snapshot_restore(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
+    """v1.94：快照还原后台合并进度。返回 job 状态（merging/cleaning/done/error/none）。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    job = getattr(session, "restore_job", None)
+    if not job:
+        return json_ok({"status": "none"})
+    return json_ok({k: job.get(k) for k in
+                    ("status", "percent", "remaining", "total",
+                     "msg", "steps", "device", "vg", "snap")})
+
+
+async def api_volume_occupants(request: web.Request) -> web.Response:
+    """v1.95：扫描占用指定挂载点的进程（按服务/容器/会话归并）。参数 mount。"""
+    sid = request.query.get("sid", "")
+    mount = request.query.get("mount", "/volume1")
+    session = get_session(sid)
+    try:
+        result = await session.volume_occupants(mount)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"占用扫描失败：{e}", code=502)
+    return json_ok(result)
+
+
+async def api_volume_service(request: web.Request) -> web.Response:
+    """v1.95：停用/启动占用卷的服务。参数 unit、action（stop/start）。"""
+    sid = request.query.get("sid", "")
+    unit = request.query.get("unit", "")
+    action = request.query.get("action", "")
+    if not unit or not action:
+        return json_err("缺少参数：unit / action")
+    session = get_session(sid)
+    try:
+        result = await session.volume_service_ctl(unit, action)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"服务操作失败：{e}", code=502)
+    return json_ok(result)
+
+
 async def api_sftp_upload(request: web.Request) -> web.Response:
     sid = request.query.get("sid", "")
     path = request.query.get("path", "")
@@ -1890,6 +1929,9 @@ def build_app() -> web.Application:
     app.router.add_post("/api/snapshot/create", api_snapshot_create)
     app.router.add_post("/api/snapshot/delete", api_snapshot_delete)
     app.router.add_post("/api/snapshot/restore", api_snapshot_restore)
+    app.router.add_get("/api/snapshot/restore/progress", api_snapshot_restore_progress)  # v1.94 合并进度
+    app.router.add_get("/api/volume/occupants", api_volume_occupants)  # v1.95 卷占用扫描
+    app.router.add_post("/api/volume/service", api_volume_service)  # v1.95 服务停启
     app.router.add_get("/api/bcache/info", api_bcache_info)  # v1.54 bcache 卸载模块
     app.router.add_post("/api/bcache/unload", api_bcache_unload)  # v1.54 bcache 卸载模块
     # v1.79 BTRFS 平衡（balance）：扫描 /volume* btrfs 卷、fi us 解析、后台 balance、状态轮询、取消
