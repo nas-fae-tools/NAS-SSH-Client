@@ -625,7 +625,7 @@ const Tool = (() => {
       `<button class="btn btn-sm" data-action="volctl" data-unit="${escapeHtml(unit)}" data-action-kind="${kind}" data-action-op="${action}">${label}</button>`;
     const section = (title, list, renderRow) => {
       if (!list.length) return "";
-      return `<div class="tool-snaps-title">${title}（${list.length}）</div><table class="snap-table"><tbody>` +
+      return `<div class="tool-snaps-title">${title}（${list.length}）</div><table class="tool-snap-table"><tbody>` +
         list.map(renderRow).join("") + `</tbody></table>`;
     };
     const PROTECTED = (u) => u === "storage_serv.service" || u.startsWith("ssh") || u.startsWith("systemd-");
@@ -644,7 +644,7 @@ const Tool = (() => {
       `<tr><td>${escapeHtml(x.unit)}</td><td>${x.count} 进程（${escapeHtml((x.comm || []).join(", "))}，uid ${escapeHtml(x.uid)}）</td><td>` +
       `${ctlBtn(x.unit, "stop", "⛔ 停用", "session")}</td></tr>`);
     if ((d.loose || []).length) {
-      rows += `<div class="tool-snaps-title">其他进程（仅展示，不建议操作）</div><table class="snap-table"><tbody>` +
+      rows += `<div class="tool-snaps-title">其他进程（仅展示，不建议操作）</div><table class="tool-snap-table"><tbody>` +
         d.loose.slice(0, 20).map((p) =>
           `<tr><td>${escapeHtml(p.comm || "?")}</td><td>pid ${p.pid}${p.uid ? " · uid " + escapeHtml(p.uid) : ""}</td><td></td></tr>`).join("") +
         `</tbody></table>`;
