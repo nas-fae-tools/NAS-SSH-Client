@@ -1105,6 +1105,72 @@ async def api_session_sftp_stop(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+def _local_request(request: web.Request) -> bool:
+    """窗口控制端点仅允许本机调用（页面由本地服务器服务，其他来源一律拒绝）。"""
+    remote = (request.remote or "").replace("::ffff:", "")
+    return remote == "127.0.0.1"
+
+
+async def api_window_geometry_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        return web.json_response({"ok": True, "data": WindowApi().get_window_geometry()})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_drag_prepare_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        return web.json_response({"ok": True, "data": WindowApi().window_drag_prepare()})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_resize_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    q = request.query
+    try:
+        WindowApi().resize_from_edge(q.get("dir", "move"),
+                                     int(q.get("x", "0")), int(q.get("y", "0")),
+                                     int(q.get("w", "0")), int(q.get("h", "0")))
+        return web.json_response({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_minimize_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        WindowApi().window_minimize()
+        return web.json_response({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_maximize_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        return web.json_response({"ok": True, "data": {"maximized": WindowApi().window_toggle_maximize()}})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_close_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    try:
+        WindowApi().window_close()
+        return web.json_response({"ok": True})
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
 async def api_session_stop(request: web.Request) -> web.Response:
     sid = request.match_info["sid"]
     session = get_session(sid)
@@ -1915,6 +1981,15 @@ def build_app() -> web.Application:
     app.router.add_post("/api/sessions/{sid}/edit-info", api_session_edit_info)  # v1.90 右键编辑连接信息
     app.router.add_post("/api/sessions/{sid}/sftp-enable", api_session_sftp_enable)  # v1.70 手动连接 SFTP
     app.router.add_post("/api/sessions/{sid}/sftp-stop", api_session_sftp_stop)  # v1.97 手动停止 SFTP
+    # v2.04：窗口控制 HTTP 端点——pywebview 桥在个别实例上会间歇失灵（拖动/缩放/
+    # 窗口按钮全灭），改走本地 HTTP（页面本身由该服务器服务，永远可用）。仅本机可调。
+    for _wname, _wh in (("geometry", api_window_geometry_http),
+                        ("drag_prepare", api_window_drag_prepare_http),
+                        ("resize", api_window_resize_http),
+                        ("minimize", api_window_minimize_http),
+                        ("maximize_toggle", api_window_maximize_http),
+                        ("close", api_window_close_http)):
+        app.router.add_post("/api/window/" + _wname, _wh)
     app.router.add_delete("/api/sessions/{sid}", api_session_delete)
     app.router.add_post("/api/probe", api_probe)
     app.router.add_get("/api/clipboard/read", api_clipboard_read)
