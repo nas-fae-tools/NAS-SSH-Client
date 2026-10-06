@@ -1610,6 +1610,18 @@ async def api_snapshot_restore(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
+    """v1.94：快照还原后台合并进度。返回 job 状态（merging/cleaning/done/error/none）。"""
+    sid = request.query.get("sid", "")
+    session = get_session(sid)
+    job = getattr(session, "restore_job", None)
+    if not job:
+        return json_ok({"status": "none"})
+    return json_ok({k: job.get(k) for k in
+                    ("status", "percent", "remaining", "total",
+                     "msg", "steps", "device", "vg", "snap")})
+
+
 async def api_sftp_upload(request: web.Request) -> web.Response:
     sid = request.query.get("sid", "")
     path = request.query.get("path", "")
@@ -1890,6 +1902,7 @@ def build_app() -> web.Application:
     app.router.add_post("/api/snapshot/create", api_snapshot_create)
     app.router.add_post("/api/snapshot/delete", api_snapshot_delete)
     app.router.add_post("/api/snapshot/restore", api_snapshot_restore)
+    app.router.add_get("/api/snapshot/restore/progress", api_snapshot_restore_progress)  # v1.94 合并进度
     app.router.add_get("/api/bcache/info", api_bcache_info)  # v1.54 bcache 卸载模块
     app.router.add_post("/api/bcache/unload", api_bcache_unload)  # v1.54 bcache 卸载模块
     # v1.79 BTRFS 平衡（balance）：扫描 /volume* btrfs 卷、fi us 解析、后台 balance、状态轮询、取消

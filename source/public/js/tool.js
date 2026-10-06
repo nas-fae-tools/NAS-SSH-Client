@@ -511,6 +511,10 @@ const Tool = (() => {
       }
       if (j.data && j.data.delayed_merge) {
         logLine("快照已排队合并，loop/PV/img 需重启或重新激活 LV 后再清理。", "warn");
+      } else if (j.data && j.data.merging) {
+        // v1.94：内核后台合并已启动 → 轮询进度直到完全还原并清理完成
+        logLine("合并已在内核后台启动，正在监视进度（大快照可能耗时较长）…", "warn");
+        await pollRestoreProgress();
       } else {
         await snapshotDetect();
         logLine("快照已还原并清理完成，列表已刷新。", "ok");
@@ -521,6 +525,52 @@ const Tool = (() => {
       showResult({ ok: false, msg: e.message });
     }
     persist();
+  }
+
+  // v1.94：快照还原后台合并进度轮询（2s 一次，直到 done/error）
+  async function pollRestoreProgress() {
+    for (;;) {
+      await new Promise((res) => setTimeout(res, 2000));
+      let d;
+      try {
+        const r = await fetch("/api/snapshot/restore/progress?sid=" + encodeURIComponent(sid()));
+        const j = await r.json();
+        d = j.data || {};
+      } catch (e) {
+        showResult({ ok: false, msg: "进度查询失败：" + (e.message || e) });
+        persist();
+        return;
+      }
+      if (d.status === "merging") {
+        const pct = (d.percent == null) ? "…" : d.percent + "%";
+        showResult({
+          ok: true, merging: true,
+          msg: `内核合并中 ${pct}（剩余 ${d.remaining == null ? "?" : d.remaining} / ${d.total == null ? "?" : d.total} 扇区），完成后自动清理 loop/PV/img`,
+        });
+        persist();
+        continue;
+      }
+      if (d.status === "cleaning") {
+        showResult({ ok: true, merging: true, msg: "内核合并完成，正在清理 loop/PV/img…" });
+        persist();
+        continue;
+      }
+      if (d.status === "done") {
+        showResult({ ok: true, steps: d.steps, msg: d.msg || "快照已还原并清理完成" });
+        persist();
+        await snapshotDetect();
+        logLine("快照已完全还原并清理完成，列表已刷新。", "ok");
+        persist();
+        return;
+      }
+      if (d.status === "error") {
+        showResult({ ok: false, steps: d.steps, msg: d.msg || "还原后台任务出错" });
+        persist();
+        logLine("⚠️ 快照还原后台任务出错，详见结果区。", "err");
+        return;
+      }
+      return; // status none：无任务
+    }
   }
 
   function getInputValue(id, fallback) {

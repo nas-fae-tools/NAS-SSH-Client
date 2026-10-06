@@ -94,6 +94,8 @@ class Session:
         self.status = "init"       # init | connecting | connected | error | closed
         self.last_error: Optional[str] = None
         self.created_at = time.time()
+        # v1.94：快照还原后台合并任务状态（dm snapshot-merge 进度监视）
+        self.restore_job: dict = {}
 
     def to_dict(self) -> dict:
         return {
@@ -2217,7 +2219,48 @@ class Session:
                     ),
                 }
 
-            # 即时合并成功，继续清理 loop/PV/img（使用 merge 前记录好的 loop）
+            # v1.94：内核合并是异步的（dm snapshot-merge 后台跑，大快照可能很久），
+            # 必须等 merge 真正完成才能清理 loop/PV/img，否则 UI 提前报完成且清理有风险。
+            # 取 origin 的 kernel major:minor 作为 dmsetup 轮询键（避开 vg/lv 名字里的
+            # 连字符在 /dev/mapper 下的双写转义问题）。
+            dm_key = ""
+            try:
+                kv = await self._sudo_capture(
+                    "lvs --noheadings --separator : -o kernel_major,kernel_minor "
+                    "--select \"lv_name=" + origin + " && vg_name=" + vg_name + "\" 2>/dev/null")
+                mm = (kv or "").strip().split()
+                if mm and _re.match(r"^\d+:\d+$", mm[0]):
+                    dm_key = mm[0]
+            except Exception:  # noqa: BLE001
+                dm_key = ""
+
+            if dm_key:
+                st = await self._sudo_run(f"dmsetup status {dm_key}")
+                line = ((st.stdout or "").strip().splitlines() or [""])[0]
+                if "snapshot-merge" in line:
+                    start_used = 0
+                    total = 0
+                    for tk in line.split():
+                        if "/" in tk and tk.split("/")[0].isdigit():
+                            start_used = int(tk.split("/")[0])
+                            total = int(tk.split("/")[1])
+                            break
+                    job = {
+                        "status": "merging", "device": dm_key, "vg": vg_name,
+                        "snap": snap_name, "origin": origin,
+                        "start_remaining": start_used, "total": total,
+                        "remaining": start_used, "percent": 0.0,
+                        "steps": steps, "loop": loop, "actual_img": actual_img,
+                        "msg": "内核合并进行中",
+                    }
+                    self.restore_job = job
+                    asyncio.create_task(self._watch_restore_merge(job))
+                    return {
+                        "ok": True, "merging": True, "steps": steps,
+                        "percent": 0.0, "total": total,
+                        "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
+                    }
+            # 拿不到 dm 信息（老系统无 dmsetup 等）：回退旧行为——直接清理（保持兼容）
             if loop:
                 res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
                 if res.returncode != 0:
@@ -2243,6 +2286,73 @@ class Session:
             return {"ok": True, "steps": steps, "msg": f"快照 {vg_name}/{snap_name} 还原并清理完成"}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "steps": steps, "msg": str(e)}
+
+    async def _watch_restore_merge(self, job: dict) -> None:
+        """v1.94：后台监视内核 dm snapshot-merge 直到完成，再执行 loop/PV/img 清理。
+
+        每 2 秒轮询 `dmsetup status <major:minor>`：
+          - 输出仍含 "snapshot-merge" → 解析剩余扇区（随合并递减），换算进度百分比；
+          - 不再含 "snapshot-merge" → 合并完成，执行与原同步路径相同的清理
+            （vgreduce → pvremove → losetup -d → rm img），结果写入 job。
+        job.status：merging → cleaning → done / error。
+        """
+        import shlex
+        steps: list = job.get("steps", [])
+        try:
+            start = time.time()
+            merged = False
+            while time.time() - start < 86400:  # 上限 24h，防孤儿任务
+                if self.conn is None or self.conn.is_closed():
+                    job.update(status="error", msg="SSH 连接已断开，合并监视中止（NAS 端合并不受影响，重连后可重新探测清理）")
+                    return
+                res = await self._sudo_run(f"dmsetup status {job['device']}")
+                line = ((res.stdout or "").strip().splitlines() or [""])[0]
+                if "snapshot-merge" not in line:
+                    merged = True
+                    break
+                rem = None
+                for tk in line.split():
+                    if "/" in tk and tk.split("/")[0].isdigit():
+                        rem = int(tk.split("/")[0])
+                        break
+                if rem is not None and job.get("start_remaining"):
+                    pct = (1 - rem / job["start_remaining"]) * 100.0
+                    job.update(percent=round(max(0.0, min(100.0, pct)), 1), remaining=rem)
+                await asyncio.sleep(2)
+            if not merged:
+                job.update(status="error", msg="合并监视超时（24h 上限），请重新探测清理")
+                return
+            job.update(status="cleaning", percent=100.0, msg="内核合并完成，正在清理 loop/PV/img")
+
+            loop = job.get("loop", "")
+            actual_img = job.get("actual_img", "")
+            vg_name = job.get("vg", "")
+            if loop:
+                res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
+                if res.returncode != 0:
+                    raise RuntimeError("vgreduce 失败：" + (res.stderr or res.stdout)[-500:])
+                steps.append("已 vgreduce " + vg_name + " " + loop)
+
+                res = await self._sudo_run(f"pvremove -y {shlex.quote(loop)}")
+                if res.returncode != 0:
+                    raise RuntimeError("pvremove 失败：" + (res.stderr or res.stdout)[-500:])
+                steps.append("已 pvremove " + loop)
+
+                res = await self._sudo_run(f"losetup -d {shlex.quote(loop)}")
+                if res.returncode != 0:
+                    raise RuntimeError("losetup -d 失败：" + (res.stderr or res.stdout)[-500:])
+                steps.append("已 losetup -d " + loop)
+            else:
+                steps.append("未发现该快照占用的 loop，跳过 vg/pv/losetup 清理")
+
+            res = await self._sudo_run(f"rm -f {shlex.quote(actual_img)}")
+            if res.returncode != 0:
+                raise RuntimeError("删除镜像文件失败：" + (res.stderr or res.stdout)[-500:])
+            steps.append("已删除镜像文件 " + actual_img)
+            job.update(status="done", percent=100.0,
+                       msg=f"快照 {job.get('vg')}/{job.get('snap')} 已完全还原并清理完成")
+        except Exception as e:  # noqa: BLE001
+            job.update(status="error", msg=str(e))
 
     async def _snapshot_cleanup(self, vg_name: str, loop: str, img_path: str, snap_name: str = "snap") -> None:
         """创建失败时的回滚清理（忽略错误）。"""
