@@ -2279,6 +2279,41 @@ def main() -> None:
             WS_MINIMIZEBOX = 0x00020000
             _TASKBAR_WNDPROC_CB = None  # 防止回调被 GC
 
+            def _clamp_window_into_workarea():
+                """v2.05：把还原后可能在屏幕外的窗口钳回当前显示器工作区。
+
+                双显示器/改过分辨率/远程会话切换后，保存的窗口几何可能落到
+                可视区域之外（如 T=-606，标题栏在屏幕上方不可见）——用户会
+                「拖不动、缩不了」。启动与 loaded 时各钳制一次。
+                """
+                try:
+                    hwnd = _get_main_hwnd()
+                    if not hwnd:
+                        return
+                    MONITOR_DEFAULTTONEAREST = 2
+                    class _R(ctypes.Structure):
+                        _fields_ = [("L", ctypes.c_long), ("T", ctypes.c_long),
+                                    ("R", ctypes.c_long), ("B", ctypes.c_long)]
+                    class _MI(ctypes.Structure):
+                        _fields_ = [("cbSize", ctypes.c_uint), ("rcMonitor", _R),
+                                    ("rcWork", _R), ("dwFlags", ctypes.c_uint)]
+                    r = _R(); u32 = ctypes.windll.user32
+                    u32.GetWindowRect(hwnd, ctypes.byref(r))
+                    mi = _MI(); mi.cbSize = ctypes.sizeof(mi)
+                    mon = u32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                    u32.GetMonitorInfoW(mon, ctypes.byref(mi))
+                    wa = mi.rcWork
+                    w = r.R - r.L; h = r.B - r.T
+                    # 高度/宽度超过工作区时收缩到工作区
+                    nw = min(w, wa.R - wa.L); nh = min(h, wa.B - wa.T)
+                    nx = min(max(r.L, wa.L), max(wa.R - nw, wa.L))
+                    ny = min(max(r.T, wa.T), max(wa.B - nh, wa.T))
+                    if (nx, ny, nw, nh) != (r.L, r.T, w, h):
+                        u32.SetWindowPos(hwnd, 0, nx, ny, nw, nh, 0x0004)  # NOZORDER
+                        boot_log(f"窗口几何已钳回工作区：({r.L},{r.T},{w}x{h}) → ({nx},{ny},{nw}x{nh})")
+                except Exception as e:  # noqa: BLE001
+                    boot_log(f"窗口钳制失败：{e!r}")
+
             def _install_taskbar_minimize_hook(*_):
                 nonlocal _TASKBAR_WNDPROC_CB
                 try:
@@ -2367,6 +2402,7 @@ def main() -> None:
                 # frameless 无边框窗口默认不响应任务栏图标点击，安装 WndProc 子类化钩子实现最小化/还原
                 try:
                     window.events.loaded += _install_taskbar_minimize_hook
+                    window.events.loaded += lambda *_: _clamp_window_into_workarea()
                 except Exception:  # noqa: BLE001
                     pass
                 # 若上次是「工作区最大化」退出，窗口显示后(句柄就绪)用我们的工作区最大化重新应用，
@@ -2382,6 +2418,10 @@ def main() -> None:
             try:
                 ctypes.windll.user32.ClipCursor(None)
                 boot_log("已清除系统残留光标圈定（ClipCursor reset）")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                _clamp_window_into_workarea()
             except Exception:  # noqa: BLE001
                 pass
             boot_log("调用 webview.start() 打开窗口")
