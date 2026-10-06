@@ -3005,6 +3005,148 @@ class Session:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"BTRFS 总览读取失败：{e}"}
 
+    async def volume_occupants(self, mount: str) -> dict:
+        """v1.95：扫描占用指定挂载点的进程，按 systemd 服务 / docker 容器 / 用户会话归并。
+
+        用 fuser -m（sudo）取占用 PID，再单次批处理读 /proc/<pid> 的 comm/UID/cgroup，
+        避免 60~80 个 PID 逐个往返。生产用途：先停用相关服务再 umount。
+        """
+        import shlex
+        if self.conn is None or not self.password:
+            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
+        mp = (mount or "").strip() or "/volume1"
+        try:
+            chk = await self._sudo_run(f"mountpoint -q {shlex.quote(mp)} && echo yes || echo no")
+            if (chk.stdout or "").strip() != "yes":
+                return {"ok": False, "msg": f"{mp} 不是挂载点（或当前不可访问）", "not_mountpoint": True}
+            mout = await self._sudo_capture(
+                "mount | awk '$3 ~ /^\\/(volume|mnt|media)/ {print $3}' 2>/dev/null "
+                "| grep -vE '/merged|/@docker' | sort -u")
+            mounts = [x.strip() for x in (mout or "").splitlines() if x.strip()]
+            if mp not in mounts:
+                mounts = sorted(set([mp] + mounts))
+            out = await self._sudo_run(f"cd /; fuser -m {shlex.quote(mp)} 2>/dev/null || true")
+            pids = [p for p in (out.stdout or "").split() if p.isdigit()][:80]
+            procs = []
+            if pids:
+                script = ("for p in " + " ".join(pids) + "; do "
+                          "echo \"PID $p\"; "
+                          "cat /proc/$p/comm 2>/dev/null; "
+                          "echo \"UID $(stat -c %u /proc/$p 2>/dev/null)\"; "
+                          "tail -1 /proc/$p/cgroup 2>/dev/null; "
+                          "done")
+                blk = await self._sudo_run(script)
+                cur = None
+                for ln in ((blk.stdout or "") + (blk.stderr or "")).splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("[sudo]"):
+                        continue  # sudo 密码提示噪声
+                    if ln.startswith("PID "):
+                        cur = {"pid": int(ln[4:]) if ln[4:].isdigit() else 0,
+                               "comm": "", "uid": "", "cg": ""}
+                        procs.append(cur)
+                        continue
+                    if cur is None:
+                        continue
+                    if ln.startswith("UID "):
+                        cur["uid"] = ln[4:].strip()
+                        continue
+                    if ln.startswith("0::") or ln.startswith("::"):
+                        cur["cg"] = ln
+                        continue
+                    if not cur["comm"]:
+                        cur["comm"] = ln
+            services: dict = {}
+            containers: dict = {}
+            sessions: dict = {}
+            loose = []
+            cids = set()
+            for p in procs:
+                cg = p.get("cg", "")
+                m = _re.search(r"/([A-Za-z0-9_@.-]+\.service)\s*$", cg)
+                if m:
+                    services.setdefault(m.group(1), []).append(p)
+                    continue
+                m = _re.search(r"/docker-([0-9a-f]{12,64})\.scope", cg)
+                if m:
+                    cids.add(m.group(1))
+                    containers.setdefault(m.group(1), []).append(p)
+                    continue
+                m = _re.search(r"/docker/([0-9a-f]{12,64})/", cg)
+                if m:
+                    cids.add(m.group(1))
+                    containers.setdefault(m.group(1), []).append(p)
+                    continue
+                m = _re.search(r"/(session-[^\s/]+\.scope)\s*$", cg)
+                if m:
+                    sessions.setdefault(m.group(1), []).append(p)
+                    continue
+                loose.append(p)
+            names = {}
+            if cids:
+                dout = await self._sudo_capture(
+                    "docker ps -a --format '{{.ID}}\\t{{.Names}}' 2>/dev/null || true")
+                for ln in (dout or "").splitlines():
+                    parts = ln.split("\t")
+                    if len(parts) == 2:
+                        names[parts[0]] = parts[1]
+                        for cid in list(cids):
+                            if cid and (parts[0].startswith(cid[:12]) or cid.startswith(parts[0][:12])):
+                                names[cid] = parts[1]
+
+            def pack(lst):
+                return {"pids": [p["pid"] for p in lst], "count": len(lst),
+                        "comm": sorted({p["comm"] for p in lst if p["comm"]})[:4],
+                        "uid": lst[0].get("uid", "") if lst else ""}
+
+            svc_list = [{"unit": u, "kind": "service", **pack(v)} for u, v in sorted(services.items())]
+            ctr_list = [{"unit": "docker:" + (names.get(c) or c), "cid": c,
+                         "kind": "container", **pack(v)} for c, v in sorted(containers.items())]
+            ses_list = [{"unit": u, "kind": "session", **pack(v)} for u, v in sorted(sessions.items())]
+            return {"ok": True, "mount": mp, "mounts": mounts, "total": len(procs),
+                    "services": svc_list, "containers": ctr_list, "sessions": ses_list,
+                    "loose": [{"pid": p["pid"], "comm": p["comm"], "uid": p["uid"]} for p in loose]}
+        except asyncio.TimeoutError:
+            return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"占用扫描失败：{e}"}
+
+    async def volume_service_ctl(self, unit: str, action: str) -> dict:
+        """v1.95：停用/启动占用卷的服务（systemctl；docker 容器走 docker stop/start）。
+
+        基础服务（storage_serv / ssh* / systemd-*）禁止远程停启；会话 scope 瞬态
+        单元只允许 stop（进程重启后会话自动恢复，start 无意义）。
+        """
+        import shlex
+        if self.conn is None or not self.password:
+            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
+        unit = (unit or "").strip()
+        action = (action or "").strip()
+        if action not in ("stop", "start"):
+            return {"ok": False, "msg": "action 仅支持 stop / start"}
+        if not unit:
+            return {"ok": False, "msg": "缺少单元名"}
+        if unit == "storage_serv.service" or unit.startswith(("ssh", "systemd-")):
+            return {"ok": False, "msg": "基础服务（storage_serv / ssh* / systemd-*）禁止远程停启"}
+        try:
+            if unit.startswith("docker:"):
+                name = unit[len("docker:"):]
+                res = await self._sudo_run(f"docker {action} {shlex.quote(name)}")
+            elif unit.startswith("session-"):
+                if action == "start":
+                    return {"ok": False, "msg": "会话 scope 为瞬态单元，无法直接启动（对应进程/应用重启后会自动恢复）"}
+                res = await self._sudo_run(f"systemctl stop {shlex.quote(unit)}")
+            else:
+                res = await self._sudo_run(f"systemctl {action} {shlex.quote(unit)}")
+            out = ((res.stdout or "") + (res.stderr or "")).strip()
+            if res.returncode != 0:
+                return {"ok": False, "msg": out[-300:] or f"{action} {unit} 失败"}
+            return {"ok": True, "msg": f"已 {action} {unit}"}
+        except asyncio.TimeoutError:
+            return {"ok": False, "msg": "SSH 命令执行超时（25s）"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"操作失败：{e}"}
+
     async def _graceful_release(self, mp: str) -> tuple:
         """释放挂载点占用（v1.57 优雅停服务，v1.61 扩展 scope，v1.63 扩展 kill SSH 会话）。
 
