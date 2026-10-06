@@ -699,25 +699,37 @@ const Tool = (() => {
     });
     return list;
   }
+  // v2.01：确认条插在结果区顶部（占用清单已在下方日志框中，不再重复枚举）
   function requestStopAll() {
     const st = ensureState(sid());
     const list = buildStopAllList(st.volscan.cache || {});
+    const el = document.getElementById("volscan-result");
+    if (!el) return;
+    const old = document.getElementById("volscan-stopall-banner");
+    if (old) old.remove();
     if (!list.length) {
-      showVolResult('<div class="result-msg ok">当前没有可停用的应用（Docker 容器不在此列，基础服务已排除）。</div>');
+      const tip = document.createElement("div");
+      tip.className = "result-msg ok";
+      tip.textContent = "当前没有可停用的应用（Docker 容器不在此列，基础服务已排除）。";
+      el.insertBefore(tip, el.firstChild);
       persist();
       return;
     }
     st.volscan.pending = list;
-    const items = list.map((x, i) =>
-      `<li>${i + 1}. [${x.kind}] ${escapeHtml(x.label)}（${x.count} 进程）</li>`).join("");
-    showVolResult(
-      `<div class="result-msg warn">一键停用将按顺序停止以下 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）：</div>` +
-      `<ul class="result-steps">${items}</ul>` +
-      `<div class="result-msg warn">确认后逐一执行 systemctl stop，完成后自动重扫；服务类停用项可用「一键启动上次停用」恢复。</div>` +
-      `<div class="tool-actions"><button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
-      `<button class="btn btn-sm" id="volscan-stopall-cancel">取消</button></div>`);
+    const banner = document.createElement("div");
+    banner.id = "volscan-stopall-banner";
+    banner.className = "result-msg warn";
+    banner.innerHTML = `一键停用将按上方清单顺序停止 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）。` +
+      ` <button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
+      ` <button class="btn btn-sm" id="volscan-stopall-cancel">取消</button>`;
+    el.insertBefore(banner, el.firstChild);
     persist();
     bindVolScanButtons();
+  }
+  function setStopAllBanner(html) {
+    const b = document.getElementById("volscan-stopall-banner");
+    if (b) b.innerHTML = html;
+    persist();
   }
   async function executeStopAll() {
     const st = ensureState(sid());
@@ -727,8 +739,7 @@ const Tool = (() => {
     st.volscan.stopped = st.volscan.stopped || [];
     for (let i = 0; i < list.length; i++) {
       const x = list[i];
-      showVolResult(`<div class="result-msg ok">正在停用 ${i + 1}/${list.length}：${escapeHtml(x.label)} …</div>`);
-      persist();
+      setStopAllBanner(`⏳ 正在停用 ${i + 1}/${list.length}：${escapeHtml(x.label)} …`);
       try {
         const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
           + "&unit=" + encodeURIComponent(x.unit) + "&action=stop", { method: "POST" });
@@ -743,11 +754,9 @@ const Tool = (() => {
         fail.push(x.label + "：" + (e.message || e));
       }
     }
-    showVolResult(`<div class="result-msg ${fail.length ? "warn" : "ok"}">停用完成：成功 ${okN} / ${list.length}。` +
+    setStopAllBanner(`${fail.length ? "⚠️" : "✅"} 停用完成：成功 ${okN} / ${list.length}。` +
       (fail.length ? "失败项：" + escapeHtml(fail.join("；")) : "") +
-      (st.volscan.stopped.length ? ` 服务类停用项可「一键启动上次停用」恢复。` : "") +
-      ` 正在重新扫描…</div>`);
-    persist();
+      (st.volscan.stopped.length ? " 服务类停用项可「一键启动上次停用」恢复。" : ""));
     await volscanDetect();
   }
   // v1.99：一键启动上次停用的服务（会话 scope 瞬态不参与，应用重启自动恢复）
