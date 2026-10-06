@@ -619,7 +619,9 @@ const Tool = (() => {
   function renderVolScan(d) {
     const st = ensureState(sid());
     const mount = d.mount || "/volume1";
-    const mountOpts = (d.mounts || []).map((m) => `<option value="${escapeHtml(m)}">`).join("");
+    // v2.03：原生 datalist 样式与 UI 不匹配，改为与 VG/LV 一致的下拉列表
+    const mountOpts = (d.mounts || []).map((m) =>
+      `<option value="${escapeHtml(m)}"${m === mount ? " selected" : ""}>${escapeHtml(m)}</option>`).join("");
     // v1.99：紧凑布局——只列服务名（chip），去掉每行进程数与单独启停按钮；
     // Docker 容器区整体移除（停 docker_serv 即带下容器，用户定）
     // v2.00：日志式可滑动列表框，一行一个服务
@@ -650,9 +652,8 @@ const Tool = (() => {
       <div class="tool-form">
         <div class="tool-row">
           <label>挂载点</label>
-          <input type="text" id="volscan-mount" list="volscan-mounts" value="${escapeHtml(mount)}" />
+          <select id="volscan-mount">${mountOpts}</select>
         </div>
-        <datalist id="volscan-mounts">${mountOpts}</datalist>
         <div class="tool-actions">
           <button class="btn btn-sm btn-primary" id="volscan-scan">🔎 扫描占用</button>
           <button class="btn btn-sm" id="volscan-stopall">⛔ 一键停用所有应用</button>

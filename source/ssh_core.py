@@ -3043,9 +3043,10 @@ class Session:
             chk = await self._sudo_run(f"mountpoint -q {shlex.quote(mp)} && echo yes || echo no")
             if (chk.stdout or "").strip() != "yes":
                 return {"ok": False, "msg": f"{mp} 不是挂载点（或当前不可访问）", "not_mountpoint": True}
+            # v2.03：候选挂载点只取 /volumeN 顶层卷（用户定：子目录/@iso/mnt 不显示），
+            # 改用 /proc/mounts（比 mount 输出更稳定，兼容 UGOS Pro 的 bind mount）
             mout = await self._sudo_capture(
-                "mount | awk '$3 ~ /^\\/(volume|mnt|media)/ {print $3}' 2>/dev/null "
-                "| grep -vE '/merged|/@docker' | sort -u")
+                "awk '$2 ~ /^\\/volume[0-9]+$/ {print $2}' /proc/mounts 2>/dev/null | sort -u")
             mounts = [x.strip() for x in (mout or "").splitlines() if x.strip()]
             if mp not in mounts:
                 mounts = sorted(set([mp] + mounts))
