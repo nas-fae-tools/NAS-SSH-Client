@@ -661,6 +661,7 @@ const Tool = (() => {
         <datalist id="volscan-mounts">${mountOpts}</datalist>
         <div class="tool-actions">
           <button class="btn btn-sm btn-primary" id="volscan-scan">🔎 扫描占用</button>
+          <button class="btn btn-sm" id="volscan-stopall">⛔ 一键停用所有应用</button>
         </div>
         <div class="tool-info">停用服务 → umount → 完成后「启动」恢复。storage_serv / ssh* / systemd-* 基础服务已禁止操作；Docker 容器走 docker stop/start。</div>
       </div>
@@ -668,10 +669,76 @@ const Tool = (() => {
       <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
     const scanBtn = document.getElementById("volscan-scan");
     if (scanBtn) scanBtn.addEventListener("click", () => volscanDetect());
+    const stopAllBtn = document.getElementById("volscan-stopall");
+    if (stopAllBtn) stopAllBtn.addEventListener("click", () => requestStopAll());
+    const goBtn = document.getElementById("volscan-stopall-go");
+    if (goBtn) goBtn.addEventListener("click", () => executeStopAll());
+    const cancelBtn = document.getElementById("volscan-stopall-cancel");
+    if (cancelBtn) cancelBtn.addEventListener("click", () => volscanDetect());
     document.querySelectorAll("[data-action='volctl']").forEach((btn) => {
       btn.addEventListener("click", () => volscanCtl(btn.dataset.unit, btn.dataset.actionOp, btn.dataset.actionKind));
     });
     persist();
+  }
+
+  // v1.98：一键停用所有应用——systemd 服务 + 用户会话 scope（Docker 容器不处理，
+  // storage_serv/ssh*/systemd-* 基础服务排除），先展示确认清单再逐一执行
+  function buildStopAllList(d) {
+    const PROTECTED = (u) => u === "storage_serv.service" || u.startsWith("ssh") || u.startsWith("systemd-");
+    const list = [];
+    (d.services || []).forEach((x) => {
+      if (!PROTECTED(x.unit)) list.push({ unit: x.unit, kind: "服务", label: x.unit, count: x.count });
+    });
+    (d.sessions || []).forEach((x) => {
+      list.push({ unit: x.unit, kind: "会话", label: x.unit + "（" + ((x.comm || []).join(", ") || "应用进程") + "）", count: x.count });
+    });
+    return list;
+  }
+  function requestStopAll() {
+    const st = ensureState(sid());
+    const list = buildStopAllList(st.volscan.cache || {});
+    if (!list.length) {
+      showVolResult('<div class="result-msg ok">当前没有可停用的应用（Docker 容器不在此列，基础服务已排除）。</div>');
+      persist();
+      return;
+    }
+    st.volscan.pending = list;
+    const items = list.map((x, i) =>
+      `<li>${i + 1}. [${x.kind}] ${escapeHtml(x.label)}（${x.count} 进程）</li>`).join("");
+    showVolResult(
+      `<div class="result-msg warn">一键停用将按顺序停止以下 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）：</div>` +
+      `<ul class="result-steps">${items}</ul>` +
+      `<div class="result-msg warn">确认后逐一执行 systemctl stop，完成后自动重扫。</div>` +
+      `<div class="tool-actions"><button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
+      `<button class="btn btn-sm" id="volscan-stopall-cancel">取消</button></div>`);
+    persist();
+    const go = document.getElementById("volscan-stopall-go");
+    if (go) go.addEventListener("click", () => executeStopAll());
+    const cancel = document.getElementById("volscan-stopall-cancel");
+    if (cancel) cancel.addEventListener("click", () => volscanDetect());
+  }
+  async function executeStopAll() {
+    const st = ensureState(sid());
+    const list = st.volscan.pending || [];
+    let okN = 0;
+    const fail = [];
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i];
+      showVolResult(`<div class="result-msg ok">正在停用 ${i + 1}/${list.length}：${escapeHtml(x.label)} …</div>`);
+      persist();
+      try {
+        const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
+          + "&unit=" + encodeURIComponent(x.unit) + "&action=stop", { method: "POST" });
+        const j = await r.json();
+        if (j.ok) okN++; else fail.push(x.label + "：" + (j.message || "失败"));
+      } catch (e) {
+        fail.push(x.label + "：" + (e.message || e));
+      }
+    }
+    showVolResult(`<div class="result-msg ${fail.length ? "warn" : "ok"}">停用完成：成功 ${okN} / ${list.length}。` +
+      (fail.length ? "失败项：" + escapeHtml(fail.join("；")) : "") + ` 正在重新扫描…</div>`);
+    persist();
+    await volscanDetect();
   }
 
   function showVolResult(html) {
@@ -1450,6 +1517,16 @@ const Tool = (() => {
         btn.addEventListener("click", () => volscanCtl(btn.dataset.unit, btn.dataset.actionOp, btn.dataset.actionKind));
       }
     });
+    const volscanScan2 = document.getElementById("volscan-scan");
+    if (volscanScan2 && !volscanScan2.dataset.bound) {
+      volscanScan2.dataset.bound = "1";
+      volscanScan2.addEventListener("click", () => volscanDetect());
+    }
+    const stopAll2 = document.getElementById("volscan-stopall");
+    if (stopAll2 && !stopAll2.dataset.bound) {
+      stopAll2.dataset.bound = "1";
+      stopAll2.addEventListener("click", () => requestStopAll());
+    }
   }
 
   // 头部「返回模块列表」按钮（静态 DOM，绑定一次即可）
