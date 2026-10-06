@@ -334,6 +334,30 @@ class Session:
             return True
         return await self._start_sftp()
 
+    async def stop_sftp(self) -> dict:
+        """v1.97：手动停止 SFTP 通道（文件传输面板「停止 SFTP」按钮）。
+
+        优雅退出 SFTP 子系统会话（exit 超时则强制 close），SSH 连接本身不受影响
+        （终端保持在线）。停止后 sftp_available=False，可随时用「连接 SFTP」重建。
+        """
+        if self.light_mode:
+            return {"ok": False, "msg": "轻量连接无 SFTP 通道"}
+        if self.sftp is None:
+            return {"ok": True, "msg": "SFTP 通道本就未建立"}
+        try:
+            try:
+                await asyncio.wait_for(self.sftp.exit(), timeout=5)
+            except Exception:  # noqa: BLE001
+                try:
+                    self.sftp.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        finally:
+            self.sftp = None
+            self.sftp_available = False
+        boot_log("SFTP 通道已手动停止（SSH 连接保持）")
+        return {"ok": True, "msg": "SFTP 通道已停止（终端连接保持，可随时重新连接）"}
+
     async def shell_list_dir(self, path: str) -> list[dict]:
         """通过非交互式 shell + sudo -i 获取目录列表，与终端视角保持一致。
 

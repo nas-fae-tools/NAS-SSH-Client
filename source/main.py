@@ -1095,6 +1095,16 @@ async def api_session_sftp_enable(request: web.Request) -> web.Response:
     return json_ok(session.to_dict())
 
 
+async def api_session_sftp_stop(request: web.Request) -> web.Response:
+    """v1.97：手动停止 SFTP 通道（文件传输面板「停止 SFTP」按钮）。SSH 连接保持。"""
+    session = get_session(request.match_info["sid"])
+    try:
+        result = await session.stop_sftp()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"SFTP 停止失败：{e}", code=502)
+    return json_ok(result)
+
+
 async def api_session_stop(request: web.Request) -> web.Response:
     sid = request.match_info["sid"]
     session = get_session(sid)
@@ -1904,6 +1914,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/sessions/{sid}/conn-info", api_session_conn_info)  # v1.85 右键复制 SSH 信息
     app.router.add_post("/api/sessions/{sid}/edit-info", api_session_edit_info)  # v1.90 右键编辑连接信息
     app.router.add_post("/api/sessions/{sid}/sftp-enable", api_session_sftp_enable)  # v1.70 手动连接 SFTP
+    app.router.add_post("/api/sessions/{sid}/sftp-stop", api_session_sftp_stop)  # v1.97 手动停止 SFTP
     app.router.add_delete("/api/sessions/{sid}", api_session_delete)
     app.router.add_post("/api/probe", api_probe)
     app.router.add_get("/api/clipboard/read", api_clipboard_read)

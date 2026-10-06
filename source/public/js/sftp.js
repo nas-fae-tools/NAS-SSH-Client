@@ -165,6 +165,33 @@ const SFTP = (() => {
       load("/");
     }
   }
+  // v1.97：停止 SFTP 通道（优雅 exit，SSH 连接保持；停止后给出「连接 SFTP」重连入口）
+  async function stopSftp() {
+    footEl.textContent = "SFTP 停止中…";
+    try {
+      const r = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/sftp-stop", { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message);
+      listEl.innerHTML = '<div class="sftp-empty">SFTP 通道已停止（终端连接保持）。</div>'
+        + '<div class="sftp-empty"><button class="btn btn-sm" id="sftp-manual-connect">🔌 连接 SFTP</button></div>';
+      footEl.textContent = "SFTP 已停止 — 重新连接可随时恢复";
+      const btn = document.getElementById("sftp-manual-connect");
+      if (btn) btn.addEventListener("click", async () => {
+        footEl.textContent = "SFTP 连接中…";
+        try {
+          await fetch("/api/sessions/" + encodeURIComponent(sid) + "/sftp-enable", { method: "POST" });
+          open(sid, {});
+        } catch (e) {
+          footEl.textContent = "SFTP 连接失败：" + (e.message || e);
+        }
+      });
+      if (window.Status) Status.toast("SFTP 已停止", "终端连接保持，可随时重新连接", "ok");
+    } catch (e) {
+      footEl.textContent = "SFTP 停止失败：" + (e.message || e);
+      if (window.Status) Status.toast("SFTP 停止失败", e.message || String(e), "err");
+    }
+  }
+
   function setSid(s) { sid = s; }
   function refresh() { load(path); }
   function updir() {
@@ -366,10 +393,11 @@ const SFTP = (() => {
     if (sid) load(path);
   }
 
-  return { open, setSid, refresh, updir, goto, mkdir, pickFile, upload, download, setShellView };
+  return { open, setSid, refresh, updir, goto, mkdir, pickFile, upload, download, setShellView, stopSftp };
 })();
 
 document.getElementById("sftp-refresh").addEventListener("click", () => SFTP.refresh());
+document.getElementById("sftp-stop").addEventListener("click", () => SFTP.stopSftp());
 document.getElementById("sftp-updir").addEventListener("click", () => SFTP.updir());
 document.getElementById("sftp-goto").addEventListener("click", () => SFTP.goto());
 document.getElementById("sftp-mkdir").addEventListener("click", () => SFTP.mkdir());
