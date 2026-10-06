@@ -2224,67 +2224,107 @@ class Session:
                     }
 
             res = await self._sudo_run(
-                f"lvconvert --merge {shlex.quote(vg_name)}/{shlex.quote(snap_name)}")
+                f"setsid nohup lvconvert --merge {shlex.quote(vg_name)}/{shlex.quote(snap_name)} "
+                f"> /tmp/.nssh_lvconvert_merge.log 2>&1 & echo __MERGE_LAUNCHED__")
             out = (res.stdout or "") + (res.stderr or "")
-            if res.returncode != 0:
-                raise RuntimeError("lvconvert --merge 失败：" + out[-500:])
-            steps.append("已 lvconvert --merge（快照还原，快照自动删除）")
+            if "__MERGE_LAUNCHED__" not in out:
+                raise RuntimeError("lvconvert --merge 启动失败：" + out[-500:])
+            steps.append("已 lvconvert --merge（后台执行，快照自动删除）")
 
-            # 检测延迟合并：LVM 会提示 "Merging of snapshot ... will occur on next activation"
-            if "next activation" in out.lower() or "will occur on" in out.lower():
-                return {
-                    "ok": True,
-                    "steps": steps,
-                    "delayed_merge": True,
-                    "msg": (
-                        f"快照 {vg_name}/{snap_name} 已排队合并。由于源 LV 正在使用，"
-                        "LVM 需等待下次激活（或重启 NAS）才能真正完成合并。"
-                        "loop/PV/img 暂不能清理，请完成合并后重新探测并清理。"
-                    ),
-                }
-
-            # v1.94：内核合并是异步的（dm snapshot-merge 后台跑，大快照可能很久），
-            # 必须等 merge 真正完成才能清理 loop/PV/img，否则 UI 提前报完成且清理有风险。
             # 取 origin 的 kernel major:minor 作为 dmsetup 轮询键（避开 vg/lv 名字里的
-            # 连字符在 /dev/mapper 下的双写转义问题）。
+            # 连字符在 /dev/mapper 下的双写转义问题），并准备 /dev/mapper 名兜底。
+            # （v2.08 修复保留：模块级 re + mapper 名兜底，清理前必须确认不在 snapshot-merge）
+            mapper = ""
+            if origin:
+                mapper = vg_name.replace("-", "--") + "-" + origin.replace("-", "--")
             dm_key = ""
             try:
                 kv = await self._sudo_capture(
                     "lvs --noheadings --separator : -o kernel_major,kernel_minor "
                     "--select \"lv_name=" + origin + " && vg_name=" + vg_name + "\" 2>/dev/null")
                 mm = (kv or "").strip().split()
-                if mm and _re.match(r"^\d+:\d+$", mm[0]):
+                if mm and re.match(r"^\d+:\d+$", mm[0]):
                     dm_key = mm[0]
             except Exception:  # noqa: BLE001
                 dm_key = ""
 
-            if dm_key:
-                st = await self._sudo_run(f"dmsetup status {dm_key}")
-                line = ((st.stdout or "").strip().splitlines() or [""])[0]
-                if "snapshot-merge" in line:
-                    start_used = 0
-                    total = 0
-                    for tk in line.split():
-                        if "/" in tk and tk.split("/")[0].isdigit():
-                            start_used = int(tk.split("/")[0])
-                            total = int(tk.split("/")[1])
+            # v2.09：lvconvert 同步执行会在 kernel 合并期间阻塞（实测大 COW 下 >60s），
+            # 导致 SSH 超时误报；改为后台启动后等表切换（1~8s 内出现 snapshot-merge，
+            # 小数据量可能已合并完成变 linear）。探测键 mapper 名优先（裸 major:minor
+            # 在部分系统 dmsetup 不识别）。
+            merge_line = ""
+            linear_line = ""
+            for _ in range(8):
+                await asyncio.sleep(1)
+                for key in (mapper, dm_key):
+                    if not key:
+                        continue
+                    try:
+                        st = await self._sudo_run(f"dmsetup status {shlex.quote(key)}")
+                    except Exception:  # noqa: BLE001
+                        st = None
+                    _lines = ((st.stdout if st else "") or "").strip().splitlines()
+                    _line = _lines[0].strip() if _lines else ""
+                    if not _line:
+                        continue
+                    if "snapshot-merge" in _line:
+                        dm_key = key
+                        merge_line = _line
+                        break
+                    if linear_line == "" and " " in _line:
+                        linear_line = _line
+                if merge_line:
+                    break
+            if not merge_line:
+                # v2.09 兜底：键名缺失/不识别（origin 拿不到、裸 major:minor 无效等）
+                # 时全表扫描 snapshot-merge，解析真实键名再查 status；
+                # 老系统无 dmsetup 时此命令失败 → merge_line 保持空 → 维持旧行为。
+                try:
+                    tbl = await self._sudo_run("dmsetup table 2>/dev/null || true")
+                    for ln in (tbl.stdout or "").splitlines():
+                        if "snapshot-merge" not in ln or ":" not in ln:
+                            continue
+                        cand_key = ln.split(":", 1)[0].strip()
+                        if not cand_key:
+                            continue
+                        st2 = await self._sudo_run(f"dmsetup status {shlex.quote(cand_key)}")
+                        _ls = ((st2.stdout if st2 else "") or "").strip().splitlines()
+                        _l2 = _ls[0].strip() if _ls else ""
+                        if "snapshot-merge" in _l2:
+                            dm_key = cand_key
+                            merge_line = _l2
                             break
-                    job = {
-                        "status": "merging", "device": dm_key, "vg": vg_name,
-                        "snap": snap_name, "origin": origin,
-                        "start_remaining": start_used, "total": total,
-                        "remaining": start_used, "percent": 0.0,
-                        "steps": steps, "loop": loop, "actual_img": actual_img,
-                        "msg": "内核合并进行中",
-                    }
-                    self.restore_job = job
-                    asyncio.create_task(self._watch_restore_merge(job))
-                    return {
-                        "ok": True, "merging": True, "steps": steps,
-                        "percent": 0.0, "total": total,
-                        "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
-                    }
-            # 拿不到 dm 信息（老系统无 dmsetup 等）：回退旧行为——直接清理（保持兼容）
+                except Exception:  # noqa: BLE001
+                    pass
+            if merge_line:
+                start_used = 0
+                total = 0
+                for tk in merge_line.split():
+                    if "/" in tk and tk.split("/")[0].isdigit():
+                        start_used = int(tk.split("/")[0])
+                        total = int(tk.split("/")[1])
+                        break
+                job = {
+                    "status": "merging", "device": dm_key, "vg": vg_name,
+                    "snap": snap_name, "origin": origin,
+                    "start_remaining": start_used, "total": total,
+                    "remaining": start_used, "percent": 0.0,
+                    "steps": steps, "loop": loop, "actual_img": actual_img,
+                    "msg": "内核合并进行中",
+                }
+                self.restore_job = job
+                asyncio.create_task(self._watch_restore_merge(job))
+                return {
+                    "ok": True, "merging": True, "steps": steps,
+                    "percent": 0.0, "total": total,
+                    "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
+                }
+            # 走到这里 = 所有可用键均确认当前不在 snapshot-merge（或老系统无 dmsetup）：
+            # 才允许执行同步清理（v1.94 前的旧行为，保持老系统兼容）。
+            # v2.08 守卫：loop 未抓到时按镜像文件反查一次，防止把仍被 COW 引用的
+            # 镜像 unlink（v2.07 现场：UI 报完成但 loop6/img 全残留）。
+            if not loop and actual_img:
+                loop = await self._find_loop_for_img(actual_img) or ""
             if loop:
                 res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
                 if res.returncode != 0:
@@ -2309,7 +2349,8 @@ class Session:
             steps.append("已删除镜像文件 " + actual_img)
             return {"ok": True, "steps": steps, "msg": f"快照 {vg_name}/{snap_name} 还原并清理完成"}
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "steps": steps, "msg": str(e)}
+            msg = str(e) or type(e).__name__
+            return {"ok": False, "steps": steps, "msg": f"快照还原失败：{msg}"}
 
     async def _watch_restore_merge(self, job: dict) -> None:
         """v1.94：后台监视内核 dm snapshot-merge 直到完成，再执行 loop/PV/img 清理。
@@ -2325,12 +2366,25 @@ class Session:
         try:
             start = time.time()
             merged = False
+            empty_polls = 0
             while time.time() - start < 86400:  # 上限 24h，防孤儿任务
                 if self.conn is None or self.conn.is_closed():
                     job.update(status="error", msg="SSH 连接已断开，合并监视中止（NAS 端合并不受影响，重连后可重新探测清理）")
                     return
                 res = await self._sudo_run(f"dmsetup status {job['device']}")
                 line = ((res.stdout or "").strip().splitlines() or [""])[0]
+                if not line:
+                    # v2.09 守卫：空输出 ≠ 合并完成（完成后表变 linear 仍有输出）。
+                    # 可能是偶发 SSH 执行失败，连续 15 次（30s）无输出才判定状态
+                    # 未知并中止，绝不贸然清理。
+                    empty_polls += 1
+                    if empty_polls >= 15:
+                        job.update(status="error",
+                                   msg="dmsetup 轮询持续无输出，合并状态未知；请在 NAS 端手动确认合并完成后清理 loop/PV/img")
+                        return
+                    await asyncio.sleep(2)
+                    continue
+                empty_polls = 0
                 if "snapshot-merge" not in line:
                     merged = True
                     break
@@ -2351,6 +2405,11 @@ class Session:
             loop = job.get("loop", "")
             actual_img = job.get("actual_img", "")
             vg_name = job.get("vg", "")
+            # v2.08 守卫：抓 loop 失败的任务合并完成后按镜像反查，防止残留/误删
+            if not loop and actual_img:
+                loop = await self._find_loop_for_img(actual_img) or ""
+                if loop:
+                    steps.append("按镜像文件反查到快照占用 loop：" + loop)
             if loop:
                 res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
                 if res.returncode != 0:
@@ -2376,7 +2435,7 @@ class Session:
             job.update(status="done", percent=100.0,
                        msg=f"快照 {job.get('vg')}/{job.get('snap')} 已完全还原并清理完成")
         except Exception as e:  # noqa: BLE001
-            job.update(status="error", msg=str(e))
+            job.update(status="error", msg=str(e) or type(e).__name__)
 
     async def _snapshot_cleanup(self, vg_name: str, loop: str, img_path: str, snap_name: str = "snap") -> None:
         """创建失败时的回滚清理（忽略错误）。"""
@@ -2479,6 +2538,17 @@ class Session:
                 continue
             # 输出形如：/dev/loop5(0) /dev/loop6(1)
             m = re.search(r"(/dev/loop\d+)", line)
+            if m:
+                return m.group(1)
+        # v2.08：部分机型快照 LV 的 devices 段指向 COW LV（<snap>-cow）而非 loop，
+        # 下钻一层 COW LV 的 devices 再找（实测：volume1-snap → volume1-snap-cow → /dev/loop6）
+        try:
+            out2 = await self._sudo_capture(
+                f"lvs --noheadings -o devices {shlex.quote(vg_name)}/{shlex.quote(lv_name + '-cow')} 2>/dev/null")
+        except Exception:  # noqa: BLE001
+            out2 = ""
+        for line in out2.splitlines():
+            m = re.search(r"(/dev/loop\d+)", line or "")
             if m:
                 return m.group(1)
         return ""
@@ -3045,11 +3115,44 @@ class Session:
                 return {"ok": False, "msg": f"{mp} 不是挂载点（或当前不可访问）", "not_mountpoint": True}
             # v2.03：候选挂载点只取 /volumeN 顶层卷（用户定：子目录/@iso/mnt 不显示），
             # 改用 /proc/mounts（比 mount 输出更稳定，兼容 UGOS Pro 的 bind mount）
+            # v2.07：纳入 /home（junoh 机型 /home 与 /volume1 同 LVM 卷双挂载，umount /home 需扫描停服务）
+            # v2.09：同时取 device 列，用于同存储空间挂载点聚合显示
             mout = await self._sudo_capture(
-                "awk '$2 ~ /^\\/volume[0-9]+$/ {print $2}' /proc/mounts 2>/dev/null | sort -u")
-            mounts = [x.strip() for x in (mout or "").splitlines() if x.strip()]
+                "awk '$2 ~ /^\\/volume[0-9]+$/ || $2==\"/home\" {print $1, $2}' /proc/mounts 2>/dev/null | sort -u -k2")
+            dev_pairs = []
+            mounts = []
+            for x in (mout or "").splitlines():
+                xs = x.strip().split()
+                if len(xs) >= 2 and xs[1] and xs[1] not in mounts:
+                    dev_pairs.append((xs[0], xs[1]))
+                    mounts.append(xs[1])
             if mp not in mounts:
                 mounts = sorted(set([mp] + mounts))
+            # v2.09：与 mp 同 device 的其他挂载点（如 /home 与 /volume1 同 LVM 卷双挂载）
+            mdev = next((d for d, m in dev_pairs if m == mp), "")
+            same_device_mounts = [
+                {"mount": m, "device": d} for d, m in dev_pairs
+                if d == mdev and m != mp
+            ]
+            # v2.09：NFS 导出检测（nfsd v4 root 内核持有 lsof/fuser 不可见；
+            # /etc/exports 行首路径前缀匹配即视为占用源，stop 走 exportfs -ua 撤销）
+            nfs = {"exports": [], "active": False}
+            try:
+                ex_out = await self._sudo_capture(
+                    "grep -Ev '^[[:space:]]*(#|$)' /etc/exports 2>/dev/null || true")
+                for ln in (ex_out or "").splitlines():
+                    parts = ln.strip().split()
+                    if parts:
+                        path = parts[0]
+                        if path == mp or path.startswith(mp.rstrip("/") + "/"):
+                            nfs["exports"].append(path)
+                pg = await self._sudo_run("pgrep -c nfsd 2>/dev/null || true")
+                try:
+                    nfs["active"] = int((pg.stdout or "0").strip() or "0") > 0
+                except ValueError:
+                    nfs["active"] = False
+            except Exception:  # noqa: BLE001
+                pass
             out = await self._sudo_run(f"cd /; fuser -m {shlex.quote(mp)} 2>/dev/null || true")
             pids = [p for p in (out.stdout or "").split() if p.isdigit()][:80]
             procs = []
@@ -3130,7 +3233,8 @@ class Session:
             ses_list = [{"unit": u, "kind": "session", **pack(v)} for u, v in sorted(sessions.items())]
             return {"ok": True, "mount": mp, "mounts": mounts, "total": len(procs),
                     "services": svc_list, "containers": ctr_list, "sessions": ses_list,
-                    "loose": [{"pid": p["pid"], "comm": p["comm"], "uid": p["uid"]} for p in loose]}
+                    "loose": [{"pid": p["pid"], "comm": p["comm"], "uid": p["uid"]} for p in loose],
+                    "nfs": nfs, "same_device_mounts": same_device_mounts}
         except asyncio.TimeoutError:
             return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
         except Exception as e:  # noqa: BLE001
@@ -3157,6 +3261,11 @@ class Session:
             if unit.startswith("docker:"):
                 name = unit[len("docker:"):]
                 res = await self._sudo_run(f"docker {action} {shlex.quote(name)}")
+            elif unit == "nfs:exports":
+                # v2.09：NFS 导出撤销/恢复（exportfs 是内核态操作，不是 systemd 单元；
+                # stop=-ua 撤销全部导出解除 nfsd 占用，start=-ra 按 /etc/exports 重导出）
+                cmd = "exportfs -ua" if action == "stop" else "exportfs -ra"
+                res = await self._sudo_run(cmd)
             elif unit.startswith("session-"):
                 if action == "start":
                     return {"ok": False, "msg": "会话 scope 为瞬态单元，无法直接启动（对应进程/应用重启后会自动恢复）"}
