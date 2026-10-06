@@ -137,7 +137,7 @@ const Tool = (() => {
     const s = sid();
     if (!s) return;
     const st = ensureState(s);
-    if (st.module) slotOf(st).html = body.innerHTML;
+    if (st.module) slotOf(st).html = body.innerHTML.replace(/ data-bound="1"/g, "");
   }
 
   function updateHead(s) {
@@ -622,17 +622,24 @@ const Tool = (() => {
     const mountOpts = (d.mounts || []).map((m) => `<option value="${escapeHtml(m)}">`).join("");
     // v1.99：紧凑布局——只列服务名（chip），去掉每行进程数与单独启停按钮；
     // Docker 容器区整体移除（停 docker_serv 即带下容器，用户定）
-    const chips = (arr) => '<div class="volscan-chips">' +
-      arr.map((u) => `<span class="volscan-chip">${escapeHtml(u)}</span>`).join("") + "</div>";
+    // v2.00：日志式可滑动列表框，一行一个服务
     let rows = "";
     const svcs = (d.services || []).map((x) => x.unit);
     const sess = (d.sessions || []).map((x) => x.unit);
-    if (svcs.length) rows += `<div class="tool-snaps-title">systemd 服务（${svcs.length}）</div>` + chips(svcs);
-    if (sess.length) rows += `<div class="tool-snaps-title">用户会话（${sess.length}）</div>` + chips(sess);
-    if ((d.loose || []).length) {
-      rows += `<div class="tool-snaps-title">其他进程（仅展示，${d.loose.length}）</div>` +
-        chips(d.loose.slice(0, 20).map((p) => (p.comm || "?") + "·" + p.pid));
+    let listLines = "";
+    if (svcs.length) {
+      listLines += `<div class="volscan-sec">systemd 服务（${svcs.length}）</div>`;
+      svcs.forEach((u) => { listLines += `<div>• ${escapeHtml(u)}</div>`; });
     }
+    if (sess.length) {
+      listLines += `<div class="volscan-sec">用户会话（${sess.length}）</div>`;
+      sess.forEach((u) => { listLines += `<div>• ${escapeHtml(u)}</div>`; });
+    }
+    if ((d.loose || []).length) {
+      listLines += `<div class="volscan-sec">其他进程（仅展示，${d.loose.length}）</div>`;
+      d.loose.slice(0, 20).forEach((p) => { listLines += `<div>• ${escapeHtml(p.comm || "?")}（pid ${p.pid}）</div>`; });
+    }
+    rows = listLines ? `<div class="volscan-list-box">${listLines}</div>` : "";
     const summary = d.total
       ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。一键停用服务与会话后即可 umount（Docker 容器不在此列）。</div>`
       : `<div class="result-msg ok">当前无任何进程占用 ${escapeHtml(mount)}，可直接 umount。</div>`;
@@ -1511,22 +1518,8 @@ const Tool = (() => {
         if (v >= 1 && v <= 100) ensureState(sid()).btrfs.dusageVal = v;
       });
     }
-    // ---- 卷占用扫描模块（v1.95） ----
-    const volscanScan = document.getElementById("volscan-scan");
-    if (volscanScan && !volscanScan.dataset.bound) {
-      volscanScan.dataset.bound = "1";
-      volscanScan.addEventListener("click", () => volscanDetect());
-    }
-    const volscanScan2 = document.getElementById("volscan-scan");
-    if (volscanScan2 && !volscanScan2.dataset.bound) {
-      volscanScan2.dataset.bound = "1";
-      volscanScan2.addEventListener("click", () => volscanDetect());
-    }
-    const stopAll2 = document.getElementById("volscan-stopall");
-    if (stopAll2 && !stopAll2.dataset.bound) {
-      stopAll2.dataset.bound = "1";
-      stopAll2.addEventListener("click", () => requestStopAll());
-    }
+    // ---- 卷占用扫描模块（v2.00：统一走 bindVolScanButtons） ----
+    bindVolScanButtons();
   }
 
   // 头部「返回模块列表」按钮（静态 DOM，绑定一次即可）
