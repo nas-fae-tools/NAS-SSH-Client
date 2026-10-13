@@ -323,10 +323,19 @@ class TreeTracker(Tracker):
                     if self.w.exited(r['handle']):
                         continue
                     handle = self.w.k.OpenProcess(0x100000 | 0x1000 | 1, False, r['pid'])
+                    if not handle and self.w.exited(r['handle']):
+                        continue
                     require(handle, '无法获得自有进程终止句柄')
                     try:
-                        require(self.w.identity(handle) == r['created'] and self.w.image(handle) == r['image'],
-                                '自有进程身份变化，拒绝终止')
+                        require(self.w.identity(handle) == r['created'], '自有进程身份变化，拒绝终止')
+                        try:
+                            image = self.w.image(handle)
+                        except (OSError, ValueError):
+                            # 仅同一身份句柄已退出时容许映像查询与退出竞争。
+                            if self.w.exited(handle):
+                                continue
+                            raise
+                        require(image == r['image'], '自有进程身份变化，拒绝终止')
                         require(self.w.k.TerminateProcess(handle, 1) or self.w.exited(handle), '无法停止自有进程')
                     finally:
                         self.w.close(handle)
