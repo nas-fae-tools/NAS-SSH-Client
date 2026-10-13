@@ -18,6 +18,14 @@ import time
 import webbrowser
 from pathlib import Path
 
+# v2.10：独立助手必须先于 GUI、配置和单实例初始化，避免激活旧窗口。
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--update-helper":
+    from updater import run_helper
+    raise SystemExit(run_helper(sys.argv[2]))
+
+from update_runtime import UpdateRuntime
+from updater import write_health
+
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
 from aiohttp import web, WSMsgType
 
@@ -122,6 +130,7 @@ _SETTINGS_DEFAULTS = {
     "ui_pct": {"sidebar": 22, "sftp": 32, "font": 108},
     "saved_ratio": 40,
     "scrollback": 5000,
+    "auto_update_check": True,
 }
 
 
@@ -178,11 +187,14 @@ def _persist_ui_state(state: dict) -> None:
     global SETTINGS
     try:
         SETTINGS = _deep_merge(SETTINGS, state or {})
+        if _update_runtime is not None:
+            _update_runtime.settings = SETTINGS
         _schedule_save_settings()
     except Exception:  # noqa: BLE001
         pass
 
 manager = SessionManager()
+_update_runtime: UpdateRuntime | None = None
 # 服务监听端口：14222-14333 之间随机。
 # 每次启动把整个区间随机排序后依次尝试，规避固定低端口（3000-3004）被
 # 占用或被 Windows 保留端口范围/安全策略拦截（winerror 10013）的问题。
@@ -673,6 +685,14 @@ class WindowApi:
         except Exception:  # noqa: BLE001
             pass
         return self.get_window_geometry()
+
+    def confirm_update(self, _message=None) -> bool:
+        # 不采用网页传入的提示内容，保证用户确认的是固定的更新断开行为。
+        message = ("更新将断开所有 SSH 会话并重启客户端，连接配置和主题会保留。\n"
+                   "正在传文件、快照还原/清理或已知 BTRFS 任务时会暂缓更新。\n"
+                   "手动终端命令无法追踪，请先确认已安全完成。\n"
+                   "更新不会取消或自动重跑 NAS 命令。\n\n是否继续？")
+        return ctypes.windll.user32.MessageBoxW(0, message, "确认在线更新", 0x24) == 6
 
     def window_close(self) -> None:
         try:
@@ -1969,8 +1989,46 @@ async def index(request: web.Request) -> web.Response:
     return web.Response(text=html, content_type="text/html")
 
 
+def _flush_for_update() -> None:
+    """更新交接必须确认配置完整落盘，不沿用吞掉异常的普通节流保存。"""
+    with _save_lock:
+        if _save_timer is not None:
+            _save_timer.cancel()
+            _save_timer.join(timeout=2)
+        data = json.dumps(SETTINGS, ensure_ascii=False)
+        temporary = SETTINGS_FILE.with_suffix(".update.tmp")
+        with open(temporary, "w", encoding="utf-8") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, SETTINGS_FILE)
+        if json.loads(SETTINGS_FILE.read_text(encoding="utf-8")) != SETTINGS:
+            raise OSError("更新前配置回读校验失败")
+
+
+def _exit_for_update() -> None:
+    # 正常销毁窗口；已由更新运行层关闭 SSH，不能使用强杀部署脚本。
+    if webview.windows:
+        webview.windows[0].destroy()
+    else:
+        _stop_server()
+
+
+def _after_update_loaded(*_args) -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "--after-update":
+        try:
+            write_health(sys.argv[2], sys.argv[3], _pe_file_version())
+            boot_log("在线更新后窗口及版本健康确认成功")
+        except Exception as exc:
+            boot_log(f"在线更新健康确认失败：{exc}")
+
+
 def build_app() -> web.Application:
+    global _update_runtime
     app = web.Application()
+    _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
+                                    _pe_file_version, _flush_for_update, _exit_for_update)
+    _update_runtime.install(app)
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/sessions", api_sessions_list)
     app.router.add_post("/api/sessions", api_session_create)
@@ -2109,7 +2167,9 @@ def _run_server() -> None:
                 if not await _self_check(url):
                     boot_log(f"端口 {port} 监听成功但 HTTP 自检未通过，仍视为可用")
                 _set_server_ready(url)
+                _update_runtime.start()
                 await _server_stop.wait()  # 常驻，直到窗口关闭
+                await _update_runtime.close()
                 await runner.cleanup()
                 return
             if attempt < max_rounds:
@@ -2184,6 +2244,8 @@ def on_closing() -> bool:
 
     返回 False 可取消关闭（pywebview 的 closing 事件语义）。
     """
+    if _update_runtime is not None and _update_runtime.status().get("committed"):
+        return True
     try:
         n = manager.active_count()
     except Exception:  # noqa: BLE001
@@ -2403,6 +2465,7 @@ def main() -> None:
                 try:
                     window.events.loaded += _install_taskbar_minimize_hook
                     window.events.loaded += lambda *_: _clamp_window_into_workarea()
+                    window.events.loaded += _after_update_loaded
                 except Exception:  # noqa: BLE001
                     pass
                 # 若上次是「工作区最大化」退出，窗口显示后(句柄就绪)用我们的工作区最大化重新应用，
@@ -2448,6 +2511,10 @@ def main() -> None:
                 pass
     finally:
         boot_log("正在停止本地服务并退出")
+        try:
+            _flush_for_update()
+        except Exception as exc:
+            boot_log(f"退出时配置落盘失败：{exc}")
         _stop_server()
         if srv_thread is not None:
             srv_thread.join(timeout=5.0)

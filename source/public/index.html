@@ -334,6 +334,22 @@
             <span>连接 SSH 时自动建立 SFTP 通道（关闭后需在文件传输面板手动连接；仅对新连接生效）</span>
           </label>
         </div>
+        <div class="settings-row">
+          <span class="settings-label">局域网更新</span>
+          <label class="fld-check save-check">
+            <input type="checkbox" id="set-update-auto" checked />
+            <span>启动后自动检查，只提醒，不自动重启</span>
+          </label>
+        </div>
+        <div class="settings-row" style="flex-wrap:wrap;gap:8px">
+          <button class="btn btn-sm" id="update-check" type="button">检查更新</button>
+          <button class="btn btn-sm" id="update-download" type="button" hidden>下载新版</button>
+          <button class="btn btn-sm btn-primary" id="update-apply" type="button" hidden>更新并重启</button>
+          <button class="btn btn-sm" id="update-cancel" type="button" hidden>取消更新</button>
+          <span class="muted" id="update-status" role="status" aria-live="polite">尚未检查更新</span>
+        </div>
+        <progress id="update-progress" max="100" value="0" style="width:100%" hidden></progress>
+        <p class="muted" id="update-notes" style="white-space:pre-wrap;max-height:100px;overflow:auto" hidden></p>
         <p class="muted">提示：左侧边栏和右侧文件传输也可直接拖动边缘调整；设置面板以窗口百分比精确控制。</p>
       </div>
       <div class="modal-foot">
