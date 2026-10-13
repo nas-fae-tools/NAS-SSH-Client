@@ -1,10 +1,12 @@
 name: DingTalk Notify
-# v1.96: push/PR 事件推送钉钉群（自定义机器人，关键词 GitHub）
+# GitHub push/PR 通知：真实段落换行、中文状态，事件文本只作为数据读取。
 on:
   push:
     branches: [main, dev]
   pull_request:
     types: [opened, closed]
+permissions:
+  contents: read
 jobs:
   notify:
     runs-on: ubuntu-latest
@@ -13,25 +15,83 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
         run: |
-          set -e
-          EVENT="${{ github.event_name }}"
-          REPO="${{ github.repository }}"
-          if [ "$EVENT" = "push" ]; then
-            BR="${GITHUB_REF##*/}"
-            N=$(jq '.commits | length' "$GITHUB_EVENT_PATH")
-            MSG=$(jq -r '.head_commit.message // "—"' "$GITHUB_EVENT_PATH" | head -1)
-            TITLE="🚀 GitHub Push · ${REPO}"
-            TEXT="### 🚀 GitHub Push 通知\n**仓库**：${REPO}\n**分支**：\`${BR}\`\n**提交者**：${{ github.actor }}\n**提交数**：${N}\n**说明**：${MSG}\n[查看变更](${{ github.event.compare }})"
-          else
-            ACT="${{ github.event.action }}"
-            NUM="${{ github.event.pull_request.number }}"
-            PRT="${{ github.event.pull_request.title }}"
-            USR="${{ github.event.pull_request.user.login }}"
-            URL="${{ github.event.pull_request.html_url }}"
-            MERGED=$(jq -r '.pull_request.merged // false' "$GITHUB_EVENT_PATH")
-            STATE="$ACT"; [ "$ACT" = "closed" ] && [ "$MERGED" = "true" ] && STATE="merged"
-            TITLE="🔀 GitHub PR · ${REPO}"
-            TEXT="### 🔀 GitHub PR ${STATE}\n**仓库**：${REPO}\n**PR #${NUM}**：${PRT}\n**发起人**：${USR}\n[查看 PR](${URL})"
-          fi
-          jq -n --arg t "$TITLE" --arg x "$TEXT" '{msgtype:"markdown",markdown:{title:$t,text:$x}}' > payload.json
-          curl -s -X POST -H 'Content-Type: application/json' -d @payload.json "$WEBHOOK"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.parse
+          import urllib.request
+          from pathlib import Path
+
+          def plain(value, limit=160):
+              text = " ".join(str(value or "—").split())
+              return text if len(text) <= limit else text[:limit - 1] + "…"
+
+          def md(value, limit=160):
+              # 不可信标题、提交内容不能注入链接或破坏 Markdown 层级。
+              return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", plain(value, limit))
+
+          def link(url, caption):
+              parsed = urllib.parse.urlsplit(str(url or ""))
+              if parsed.scheme != "https" or parsed.netloc != "github.com":
+                  raise ValueError("通知链接不是有效的 GitHub HTTPS 地址")
+              safe = urllib.parse.quote(str(url), safe=":/?=&%#-._~")
+              return "[" + caption + "](" + safe + ")"
+
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          owner, _, project = repo.partition("/")
+          actor = os.environ["GITHUB_ACTOR"]
+          name = os.environ["GITHUB_EVENT_NAME"]
+          if name == "push":
+              branch = str(event.get("ref") or os.environ["GITHUB_REF"]).removeprefix("refs/heads/")
+              commits = event.get("commits") or []
+              heading = "GitHub · 代码已推送"
+              title = heading + " · " + plain(branch, 60)
+              lines = ["### " + heading, "", "**项目：** " + md(project or owner), "",
+                       "**组织：** " + md(owner), "",
+                       "**分支：** " + md(branch, 100), "",
+                       "**推送人：** " + md(actor, 80), "",
+                       "**本次提交：** " + str(len(commits)) + " 个", "", "**更新摘要**", ""]
+              for commit in commits[:5]:
+                  message_lines = str(commit.get("message") or "").splitlines()
+                  message = message_lines[0] if message_lines and message_lines[0].strip() else "无提交说明"
+                  lines.append("- " + md(str(commit.get("id") or "")[:7], 7) + " · " + md(message))
+              if not commits:
+                  lines.append("- 本次未包含提交明细，请查看变更链接。")
+              elif len(commits) > 5:
+                  lines.append("- 其余 " + str(len(commits) - 5) + " 个提交见变更详情。")
+              lines += ["", link(event.get("compare"), "查看本次变更")]
+          elif name == "pull_request":
+              pr = event["pull_request"]
+              action = event.get("action")
+              merged = action == "closed" and pr.get("merged") is True
+              state = "已合并" if merged else "已关闭（未合并）" if action == "closed" else "草稿" if pr.get("draft") is True else "待审查"
+              heading = "GitHub · PR " + state
+              number = str(pr["number"])
+              title = heading + " · #" + number
+              author = (pr.get("user") or {}).get("login") or actor
+              lines = ["### " + heading, "", "**PR #" + number + "：** " + md(pr["title"], 200),
+                       "", "**项目：** " + md(project or owner), "",
+                       "**组织：** " + md(owner), "",
+                       "**分支：** " + md(pr["head"]["ref"], 100) + " → " + md(pr["base"]["ref"], 100), "",
+                       "**发起人：** " + md(author, 80)]
+              if action == "closed":
+                  lines += ["", "**操作人：** " + md((pr.get("merged_by") or {}).get("login") if merged else actor, 80)]
+              lines += ["", link(pr["html_url"], "查看 PR #" + number)]
+          else:
+              raise ValueError("不支持的通知事件")
+
+          # 每个字段间留空行形成独立段落；序列化器编码真实换行，不展开用户转义文本。
+          payload = {"msgtype": "markdown", "markdown": {"title": title, "text": "\n".join(lines)}}
+          webhook = os.environ.get("WEBHOOK")
+          if not webhook:
+              raise ValueError("未配置钉钉通知 Webhook")
+          request = urllib.request.Request(webhook, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                           headers={"Content-Type": "application/json"}, method="POST")
+          with urllib.request.urlopen(request, timeout=20) as response:
+              result = json.load(response)
+          if result.get("errcode") != 0:
+              raise RuntimeError("钉钉通知发送失败，错误码：" + str(result.get("errcode")))
+          print("钉钉通知发送成功：" + title)
+          PY
