@@ -19,10 +19,11 @@ from rebuild_v210 import (
     _update_pe_resources, _join_carchive, _sign, _load_updater,
 )
 
-BASE_SHA256 = '35449e2b3a605e0962ca6b4f5094a8138af1c9c0160574154028690691a77cc7'
+# 维护者2026-10-13明确授权测试双版同步启动弹窗；旧基底完整保留在发布备份。
+BASE_SHA256 = '5af71a8dbccbd5238467a84474210eb6b077227d2b53c534dc1e63333db25623'
 VERSION = '2.11'
 PACKAGE_NAME = 'ugreen-NAS-SSH-Client-v2.11.exe'
-NOTES = '与v2.10功能完全相同，仅提升版本标识用于验证在线升级'
+NOTES = '2026-10-13授权测试包同步：与同步后的v2.10功能完全相同，均包含启动主动弹窗、稍后/前往更新及清单哈希缓存键；仅提升版本标识用于验证直接升级最新版。仅LAN，不VPS。'
 NUMERIC = (2, 11, 2026, 1013)
 
 

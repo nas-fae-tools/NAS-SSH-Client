@@ -389,7 +389,10 @@ class UpdateClient:
                     output.write(chunk)
                     digest.update(chunk)
                     self._status['progress'] = total / manifest['size']
-                total = await self._stream(self.source + manifest['package'], manifest['size'],
+                # 清单哈希构成下载缓存键，防止授权测试同版本换包时命中旧缓存。
+                # 查询参数由客户端生成，不接受清单提供的任意 URL 或凭据。
+                package_url = self.source + manifest['package'] + '?sha256=' + manifest['sha256']
+                total = await self._stream(package_url, manifest['size'],
                                            DOWNLOAD_TIMEOUT, consume)
                 output.flush()
                 os.fsync(output.fileno())

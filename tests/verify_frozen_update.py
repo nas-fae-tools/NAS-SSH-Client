@@ -140,7 +140,7 @@ class FixtureServer(ThreadingHTTPServer):
 class FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.requests_seen.append(self.path)
-        content = self.server.payloads.get(self.path)
+        content = self.server.payloads.get(self.path.split('?', 1)[0])
         if content is None:
             self.send_error(404)
             return

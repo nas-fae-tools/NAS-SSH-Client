@@ -46,8 +46,9 @@ class PackageTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory(prefix='test-v211-')
         cls.addClassCleanup(cls.temp.cleanup)
         cls.work = Path(cls.temp.name)
-        cls.base = ROOT.parent / 'outputs/v2.10/ugreen-NAS-SSH-Client-v2.10.exe'
-        cls.base_manifest = ROOT.parent / 'outputs/v2.10/latest.json'
+        base_dir = Path(os.environ['V210_OUTPUT_DIR']) if os.environ.get('V210_OUTPUT_DIR') else ROOT.parent / 'outputs/v2.10'
+        cls.base = base_dir / 'ugreen-NAS-SSH-Client-v2.10.exe'
+        cls.base_manifest = base_dir / 'latest.json'
         cls.key = Path(os.environ['V211_SIGNING_KEY'])
         cls.updater = r._load_updater()
         cls.base_bytes = cls.base.read_bytes()
@@ -84,6 +85,10 @@ class PackageTests(unittest.TestCase):
         self.assertEqual((path, whole, archive.toc, version),
                          (self.base, self.base_bytes, self.original.toc, self.old))
         self.assertEqual(self.updater._product_info(self.base)['ProductName'], self.updater.PE_PRODUCT)
+        app_js = self.original.extract(r'public\js\app.js').decode('utf-8')
+        self.assertIn('function showUpdateNotice', app_js)
+        self.assertIn('updateStartupPollingUntil', app_js)
+        self.assertIn('update-notice-modal', self.original.extract(r'public\index.html').decode('utf-8'))
 
     def test_real_versions_numeric_and_strings(self):
         self.assertRegex(self.version, r'^2\.11\.2026\.1013-\d{4}$')
@@ -285,7 +290,7 @@ class PackageTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             def do_GET(handler):
                 seen.append(handler.path)
-                data = payloads.get(handler.path)
+                data = payloads.get(handler.path.split('?', 1)[0])
                 if data is None:
                     handler.send_error(404)
                     return
@@ -320,7 +325,7 @@ class PackageTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=2)
-        self.assertEqual(seen, ['/ssh-client/latest.json', '/ssh-client/' + self.signed['package'],
+        self.assertEqual(seen, ['/ssh-client/latest.json', '/ssh-client/' + self.signed['package'] + '?sha256=' + self.signed['sha256'],
                                 '/ssh-client/latest.json'])
 
 

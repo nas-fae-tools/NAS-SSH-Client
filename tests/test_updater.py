@@ -187,6 +187,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         return web.Response(body=u._json_bytes(self.manifest))
 
     async def handle_package(self, request):
+        self.last_package_query = dict(request.query)
         if self.mode == 'redirect':
             return web.Response(status=307, headers={'Location': 'http://8.8.8.8/evil.exe'})
         if self.mode == 'wrong_hash':
@@ -231,10 +232,26 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.client.status()['available'])
             result = await self.client.download()
         self.assertEqual(Path(result).read_bytes(), DATA)
+        self.assertEqual(self.last_package_query, {'sha256': self.manifest['sha256']})
         self.assertEqual(self.client.status()['state'], 'downloaded')
         self.assertEqual(self.client.status()['progress'], 1.0)
         self.assertFalse(self.client.status()['busy'])
         self.assertFalse(list(self.root.rglob('*.part')))
+
+    async def test_cross_major_directly_downloads_latest(self):
+        self.manifest = signed(version='4.20')
+        # 使用同一签名协议，验证只请求最新包，不请求中间版本。
+        calls = []
+        async def stream(url, limit, timeout, consumer):
+            calls.append(url)
+            consumer(DATA, len(DATA))
+            return len(DATA)
+        await self.client.check()
+        self.assertEqual(self.client.manifest['version'], '4.20')
+        with mock.patch.object(self.client, '_stream', side_effect=stream), \
+                mock.patch.object(u, '_read_pe_info', return_value=pe_info('4.20.2026.1013-1425')):
+            await self.client.download()
+        self.assertEqual(calls, [self.source + self.manifest['package'] + '?sha256=' + self.manifest['sha256']])
 
     async def test_no_downgrade_or_same_version(self):
         for current in ('2.10', '2.11'):
