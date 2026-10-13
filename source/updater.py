@@ -859,6 +859,30 @@ def _atomic_replace(source, target):
             time.sleep(0.1)
 
 
+def _cleanup_success_backup(backup, target, job, child):
+    """只清理本次助手生成的旧 EXE；不枚举同目录或历史通配符。"""
+    target = _safe_path(target, exists=True)
+    backup = _safe_path(backup, exists=True)
+    expected = re.escape(target.name) + r'\.[0-9a-f]{32}\.bak'
+    if backup.parent != target.parent or not re.fullmatch(expected, backup.name):
+        raise UpdateError('备份清理路径不属于本次客户端')
+    before = backup.stat()
+    if before.st_nlink != 1:
+        raise UpdateError('备份存在硬链接，保留不清理')
+    verify_package(target, job['manifest'])
+    if (_hash_file(backup) != job['old_hash']
+            or _product_info(backup)['FileVersion'] != job['old_version']):
+        raise UpdateError('旧版备份身份已改变，保留不清理')
+    # 健康检查后再次确认存活和文件身份，清理失败不会使成功更新回滚。
+    after = _safe_path(backup, exists=True).stat()
+    if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_nlink)
+            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_nlink)):
+        raise UpdateError('备份在检查期间发生变化，保留不清理')
+    if not child.alive():
+        raise UpdateError('新客户端已退出，保留旧备份')
+    backup.unlink()
+
+
 def _replace_and_restart(job, windows):
     target = _safe_path(job['target'], exists=True)
     helper = _safe_path(job['helper'], exists=True)
@@ -884,7 +908,7 @@ def _replace_and_restart(job, windows):
             output.flush()
             os.fsync(output.fileno())
         verify_package(temporary, job['manifest'])
-        # 最后一次检查目标及路径，备份永不主动删除。
+        # 最后一次检查目标及路径；健康确认前必须保留旧备份。
         _safe_path(target, exists=True)
         _safe_path(backup)
         _safe_path(temporary, exists=True)
@@ -897,6 +921,9 @@ def _replace_and_restart(job, windows):
         _log(work, f'已原子替换；旧版备份保留：{backup.name}')
         child = windows.launch(target, ['--after-update', job['health'], job['token']])
         _wait_health(child, job)
+        if not child.alive():
+            raise UpdateError('新客户端健康确认后已退出')
+        healthy_child = child
         child.release()
         child = None
         _log(work, '新客户端健康确认成功，更新完成')
@@ -927,6 +954,13 @@ def _replace_and_restart(job, windows):
             _atomic_replace(temporary, target)
             _log(work, '更新失败；已恢复旧客户端，备份保留，请手动重启')
         raise
+    else:
+        # 已成功运行的新版不能因清理失败而被停止或回滚。
+        try:
+            _cleanup_success_backup(backup, target, job, healthy_child)
+            _log(work, f'已清理本次更新旧版备份：{backup.name}')
+        except Exception as exc:
+            _log(work, f'更新已成功，旧版备份暂未清理：{exc}')
     finally:
         temporary.unlink(missing_ok=True)
         lock.unlink(missing_ok=True)
