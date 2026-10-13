@@ -2226,6 +2226,51 @@
   let updateSnapshot = null;
   let updateNoticeVersion = "";
   let updateRequestPending = false;
+  let updateStatusPending = false;
+  const updateStartupPollingUntil = Date.now() + 60000;
+  const updateNoticeModal = document.getElementById("update-notice-modal");
+  let updateNoticePreviousFocus = null;
+  function closeUpdateNotice() {
+    updateNoticeModal.classList.remove("show");
+    if (updateNoticePreviousFocus && updateNoticePreviousFocus.isConnected) updateNoticePreviousFocus.focus();
+  }
+  function showUpdateNotice(d) {
+    if (!d.available || !d.version || d.busy || updateRequestPending ||
+        d.auto_check_enabled === false || (readAppSettings().auto_update_check === false && d.auto_check_enabled == null)) return;
+    const noticeKey = "ugreen-update-notice:" + d.token + ":" + d.version;
+    let seen = false;
+    try { seen = sessionStorage.getItem(noticeKey) === "shown"; } catch (e) {}
+    if (d.version === updateNoticeVersion || seen) return;
+    // 正在设置中查看结果时不叠加提醒；其它弹窗关闭后再提示。
+    if (!settingsModal.classList.contains("show") && document.querySelector(".modal-mask.show")) return;
+    updateNoticeVersion = d.version;
+    try { sessionStorage.setItem(noticeKey, "shown"); } catch (e) {}
+    if (settingsModal.classList.contains("show")) return;
+    document.getElementById("update-notice-current").textContent = "v" + d.current;
+    document.getElementById("update-notice-version").textContent = "v" + d.version;
+    document.getElementById("update-notice-notes").textContent = d.notes || "发布者未填写更新说明。";
+    updateNoticePreviousFocus = document.activeElement;
+    updateNoticeModal.classList.add("show");
+    document.getElementById("update-notice-go").focus();
+  }
+  document.getElementById("update-notice-later").addEventListener("click", closeUpdateNotice);
+  document.getElementById("update-notice-close").addEventListener("click", closeUpdateNotice);
+  document.getElementById("update-notice-go").addEventListener("click", () => {
+    closeUpdateNotice();
+    openSettingsModal();
+    document.getElementById("update-check").scrollIntoView({ block: "center" });
+    document.getElementById("update-download").focus();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!updateNoticeModal.classList.contains("show")) return;
+    if (event.key === "Escape") { event.preventDefault(); closeUpdateNotice(); }
+    if (event.key === "Tab") {
+      const controls = [document.getElementById("update-notice-close"), document.getElementById("update-notice-later"), document.getElementById("update-notice-go")];
+      const index = controls.indexOf(document.activeElement);
+      event.preventDefault();
+      controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
+    }
+  });
   function renderUpdateStatus(d) {
     updateSnapshot = d;
     const pct = Math.round((d.progress || 0) * 100);
@@ -2244,17 +2289,20 @@
     const notes = document.getElementById("update-notes");
     notes.hidden = !d.available || !d.notes;
     notes.textContent = d.notes || "";
-    if (d.available && d.version !== updateNoticeVersion) {
-      updateNoticeVersion = d.version;
-      Status.toast("发现新版 v" + d.version, "可在设置中下载更新；不会自动断开 SSH", "ok", 8000);
-    }
+    showUpdateNotice(d);
   }
   async function refreshUpdateStatus() {
+    if (updateStatusPending) return;
+    updateStatusPending = true;
     try {
       const r = await fetch("/api/update/status", { cache: "no-store" });
       const j = await r.json();
       if (j.ok && j.data) renderUpdateStatus(j.data);
-    } catch (e) {}
+    } catch (e) {
+      // LAN 不可达或检查失败不打断启动；仍可从设置手动重试。
+    } finally {
+      updateStatusPending = false;
+    }
   }
   async function updateAction(action, body) {
     if (updateRequestPending) return;
@@ -2297,7 +2345,8 @@
     await checkHealth();
     refreshUpdateStatus();
     setInterval(() => {
-      if (settingsModal.classList.contains("show") || !updateSnapshot || updateSnapshot.busy) refreshUpdateStatus();
+      if (Date.now() < updateStartupPollingUntil || settingsModal.classList.contains("show") ||
+          !updateSnapshot || updateSnapshot.busy || (updateSnapshot.available && updateSnapshot.version !== updateNoticeVersion)) refreshUpdateStatus();
     }, 1000);
     setInterval(refreshUpdateStatus, 30000);
     initVersionBadge();
