@@ -282,6 +282,25 @@
     </div>
   </div>
 
+  <!-- 启动检查发现新版后主动提示，不自动下载或断开 SSH。 -->
+  <div class="modal-mask" id="update-notice-modal" role="dialog" aria-modal="true" aria-labelledby="update-notice-title">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span id="update-notice-title">发现新版本</span>
+        <button class="modal-close" id="update-notice-close" aria-label="稍后更新">×</button>
+      </div>
+      <div class="modal-body">
+        <p>当前版本 <strong id="update-notice-current"></strong>，可升级到 <strong id="update-notice-version"></strong>。</p>
+        <p id="update-notice-notes" class="muted" style="white-space:pre-wrap;max-height:160px;overflow:auto"></p>
+        <p class="muted">直接下载最新版，无需逐版升级。不会自动下载、断开 SSH 或重启；可稍后在设置中更新。</p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="update-notice-later">稍后</button>
+        <button class="btn btn-primary" id="update-notice-go">前往更新</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 设置面板 -->
   <div class="modal-mask" id="settings-modal">
     <div class="modal modal-sm">

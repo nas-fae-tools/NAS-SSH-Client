@@ -121,6 +121,7 @@ class UpdateRuntime:
         value.update(busy=self._busy(), current=self.current,
                      source=self.client.source, token=self.token,
                      preparing=self.preparing, committed=self._committed,
+                     auto_check_enabled=self.settings.get('auto_update_check', True) is not False,
                      blockers=self._blockers(),
                      disconnect_warning='更新将断开所有 SSH 会话；无法追踪手动终端命令，'
                                         '请确认这些命令已安全完成，更新不会取消 NAS 后台任务。')

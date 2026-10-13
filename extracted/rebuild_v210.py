@@ -446,6 +446,10 @@ def _verify_new(main_code, updater_code, pyz, ar):
              '助手分支必须在 webview 等第三方导入之前')
     app_js = ar.extract(r'public\js\app.js').decode('utf-8')
     _require('/api/update/' in app_js, '更新前端须集成 app.js，不允许遗漏新增 update.js')
+    _require('function showUpdateNotice' in app_js and 'updateStartupPollingUntil' in app_js,
+             '正式包必须包含启动主动更新弹窗及启动快速状态刷新')
+    _require('update-notice-modal' in ar.extract(r'public\index.html').decode('utf-8'),
+             '正式归档缺少启动更新弹窗结构')
 
 
 def _sign(manifest, key_path, updater):
