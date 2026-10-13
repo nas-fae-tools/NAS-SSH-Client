@@ -1641,7 +1641,9 @@
     if (cd) cd.checked = confirmDelete !== false;
     const sa = document.getElementById("set-sftp-auto");
     if (sa) sa.checked = sftpAutoConnect;
+    document.getElementById("set-update-auto").checked = readAppSettings().auto_update_check !== false;
     settingsModal.classList.add("show");
+    refreshUpdateStatus();
   }
   function closeSettingsModal() { settingsModal.classList.remove("show"); }
   document.getElementById("btn-settings").addEventListener("click", openSettingsModal);
@@ -1673,6 +1675,7 @@
     const sa = document.getElementById("set-sftp-auto");
     sftpAutoConnect = !!(sa && sa.checked);
     saveUiState({ sftp_auto_connect: sftpAutoConnect });
+    saveUiState({ auto_update_check: document.getElementById("set-update-auto").checked });
     applyUiSettings(uiPctTemp);
     closeSettingsModal();
     Status.toast("设置已应用", "已应用", "ok");
@@ -1690,6 +1693,8 @@
     saveUiState({ sftp_auto_connect: true });
     const sa = document.getElementById("set-sftp-auto");
     if (sa) sa.checked = true;
+    saveUiState({ auto_update_check: true });
+    document.getElementById("set-update-auto").checked = true;
     applyUiSettings(uiPctTemp);
     Status.toast("已恢复默认", "界面尺寸已重置", "ok");
   });
@@ -2217,8 +2222,84 @@
     } catch (e) { /* 版本号获取失败则不显示标签 */ }
   }
 
+  // v2.10：仅局域网签名更新；只新增设置入口，不改其它界面。
+  let updateSnapshot = null;
+  let updateNoticeVersion = "";
+  let updateRequestPending = false;
+  function renderUpdateStatus(d) {
+    updateSnapshot = d;
+    const pct = Math.round((d.progress || 0) * 100);
+    const blockers = (d.blockers || []).join("；");
+    document.getElementById("update-status").textContent =
+      (d.message || "尚未检查更新") + (d.version ? " · v" + d.version : "") +
+      (d.state === "downloading" ? " · " + pct + "%" : "") + (blockers ? "；" + blockers : "");
+    document.getElementById("update-status").title = "更新源：" + d.source;
+    document.getElementById("update-check").disabled = d.busy || updateRequestPending;
+    document.getElementById("update-download").hidden = !d.available || d.state === "downloaded" || d.busy;
+    document.getElementById("update-apply").hidden = d.state !== "downloaded" || d.busy;
+    document.getElementById("update-cancel").hidden = !d.busy || d.committed;
+    const progress = document.getElementById("update-progress");
+    progress.hidden = d.state !== "downloading";
+    progress.value = pct;
+    const notes = document.getElementById("update-notes");
+    notes.hidden = !d.available || !d.notes;
+    notes.textContent = d.notes || "";
+    if (d.available && d.version !== updateNoticeVersion) {
+      updateNoticeVersion = d.version;
+      Status.toast("发现新版 v" + d.version, "可在设置中下载更新；不会自动断开 SSH", "ok", 8000);
+    }
+  }
+  async function refreshUpdateStatus() {
+    try {
+      const r = await fetch("/api/update/status", { cache: "no-store" });
+      const j = await r.json();
+      if (j.ok && j.data) renderUpdateStatus(j.data);
+    } catch (e) {}
+  }
+  async function updateAction(action, body) {
+    if (updateRequestPending) return;
+    updateRequestPending = true;
+    try {
+      if (!updateSnapshot || !updateSnapshot.token) await refreshUpdateStatus();
+      if (!updateSnapshot || !updateSnapshot.token) throw new Error("无法读取本机更新状态，请重试");
+      const r = await fetch("/api/update/" + action, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Update-Token": updateSnapshot.token },
+        body: JSON.stringify(body || {}),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "更新操作未完成");
+      await refreshUpdateStatus();
+    } catch (e) {
+      Status.toast("更新未完成", e.message || "请重试", "err");
+    } finally {
+      updateRequestPending = false;
+      await refreshUpdateStatus();
+    }
+  }
+  document.getElementById("update-check").addEventListener("click", () => updateAction("check"));
+  document.getElementById("update-download").addEventListener("click", () => updateAction("download"));
+  document.getElementById("update-cancel").addEventListener("click", () => updateAction("cancel"));
+  document.getElementById("update-apply").addEventListener("click", async () => {
+    await refreshUpdateStatus();
+    if (!updateSnapshot) return;
+    const warning = "更新将断开所有 SSH 会话并重启客户端，连接配置和主题会保留。\n" +
+      "SFTP 传输、快照还原与清理、已知 BTRFS 任务未安全结束时不会更新。\n" +
+      "手动终端命令无法追踪，请确认已经安全完成。更新不会取消或自动重跑 NAS 命令。\n\n是否继续？";
+    let confirmed = false;
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_update) {
+      confirmed = await window.pywebview.api.confirm_update(warning);
+    } else {
+      confirmed = window.confirm(warning);
+    }
+    if (confirmed) await updateAction("apply", { confirm_disconnect: true });
+  });
   async function init() {
     await checkHealth();
+    refreshUpdateStatus();
+    setInterval(() => {
+      if (settingsModal.classList.contains("show") || !updateSnapshot || updateSnapshot.busy) refreshUpdateStatus();
+    }, 1000);
+    setInterval(refreshUpdateStatus, 30000);
     initVersionBadge();
     // 先载入保存的排序，再恢复服务端已有会话（程序未退出时刷新页面可保留）
     loadOrder();

@@ -1,0 +1,632 @@
+"""隔离测试：网络仅 loopback，进程及 PE 就位使用 mock，不运行任何 EXE。"""
+import asyncio
+import base64
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'source'))
+import updater as u
+from aiohttp import web
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+# 仅在测试内存中生成临时测试密钥，不读取或生成生产私钥。
+KEY = ec.generate_private_key(ec.SECP256R1())
+PUBLIC = base64.b64encode(KEY.public_key().public_bytes(
+    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+DATA = b'MZ' + b'isolated package' * 8192
+
+
+def signed(data=DATA, version='2.10', **changes):
+    value = dict(product=u.PRODUCT, version=version,
+                 package=f'{version}/ugreen-NAS-SSH-Client-v{version}.exe',
+                 size=len(data), sha256=hashlib.sha256(data).hexdigest(), notes='局域网更新说明')
+    value.update(changes)
+    signature = KEY.sign(u._json_bytes([value[k] for k in u._FIELDS]), ec.ECDSA(hashes.SHA256()))
+    r, s = utils.decode_dss_signature(signature)
+    value['sig'] = base64.b64encode(r.to_bytes(32, 'big') + s.to_bytes(32, 'big')).decode()
+    return value
+
+
+def pe_info(version='2.10.2026.106-1737'):
+    return dict(FileVersion=version, ProductName=u.PE_PRODUCT, FileDescription=u.PE_PRODUCT)
+
+
+class ManifestTests(unittest.TestCase):
+    def test_numeric_versions(self):
+        self.assertEqual(u.parse_version('2.09'), (2, 9))
+        self.assertLess(u.parse_version('2.09'), u.parse_version('2.10'))
+        self.assertGreater(u.parse_version('2.10'), u.parse_version('2.9'))
+        self.assertEqual(u.parse_version('2.09'), u.parse_version('2.9'))
+        for value in ('v2.10', '2.10.1', '2', '2.1e2', '2.-1', '2.65536', '02.10', 2.10):
+            with self.subTest(value=value), self.assertRaises(u.UpdateError):
+                u.parse_version(value)
+
+    def test_signature_canonical_utf8_p1363(self):
+        value = signed()
+        self.assertEqual(u.verify_manifest(value, PUBLIC), value)
+        self.assertEqual(len(base64.b64decode(value['sig'])), 64)
+        self.assertNotIn(b'\\u', u._json_bytes([value[k] for k in u._FIELDS]))
+        changed = dict(value, notes='被篡改')
+        with self.assertRaises(u.UpdateError):
+            u.verify_manifest(changed, PUBLIC)
+        with self.assertRaises(u.UpdateError):
+            u.verify_manifest(value)
+
+    def test_signature_required(self):
+        for sig in (None, '', 'not base64', base64.b64encode(b'x' * 63).decode()):
+            value = signed()
+            value['sig'] = sig
+            with self.subTest(sig=sig), self.assertRaises(u.UpdateError):
+                u.verify_manifest(value, PUBLIC)
+        value.pop('sig')
+        with self.assertRaises(u.UpdateError):
+            u.verify_manifest(value, PUBLIC)
+
+    def test_cross_product_and_paths(self):
+        changes = [dict(product='diagnostic-assistant'), dict(version='2.10.1'),
+                   dict(package='../evil.exe'), dict(package='https://1.1.1.1/evil.exe'),
+                   dict(package='2.09/ugreen-NAS-SSH-Client-v2.10.exe'),
+                   dict(package='2.10/ugreen-NAS-SSH-Client-v2.10.exe?x=1'),
+                   dict(package='2.10\\ugreen-NAS-SSH-Client-v2.10.exe'),
+                   dict(package='2.10/%2e%2e/evil.exe'), dict(size=True), dict(size=0),
+                   dict(size=u.MAX_PACKAGE_BYTES + 1), dict(sha256='A' * 64),
+                   dict(notes='字' * 8192)]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(u.UpdateError):
+                u.verify_manifest(signed(**change), PUBLIC)
+        with self.assertRaises(u.UpdateError):
+            u.verify_manifest(dict(signed(), extra='x'), PUBLIC)
+
+    def test_url_boundary(self):
+        for url in ('http://10.0.0.1:8788/ssh-client/', 'https://172.31.0.2/',
+                    'http://192.168.1.2/', 'http://127.0.0.1:65535/'):
+            self.assertEqual(u.validate_source(url), url)
+        for url in ('http://example.com/', 'http://8.8.8.8/', 'http://169.254.1.1/',
+                    'http://100.64.1.1/', 'http://0.0.0.0/', 'http://[::1]/',
+                    'http://127.0.0.1:0/', 'http://127.0.0.1:65536/',
+                    'http://u:p@127.0.0.1/', 'http://127.0.0.1/?',
+                    'http://127.0.0.1/#', 'http://127.0.0.1/../',
+                    'http://127.0.0.1/%2e%2e/', 'http://127.0.0.1/a',
+                    'http://127.0.0.1/\\evil/', 'ftp://127.0.0.1/',
+                    'http://127.0.0.1/\n'):
+            with self.subTest(url=url), self.assertRaises(u.UpdateError):
+                u.validate_source(url)
+
+    def test_duplicate_json(self):
+        with self.assertRaises(u.UpdateError):
+            u._decode_json(b'{"version":"2.10","version":"2.9"}')
+        with self.assertRaises(u.UpdateError):
+            u._decode_json(b'{"size":NaN}')
+
+    def test_package_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'package.exe'
+            path.write_bytes(DATA)
+            with mock.patch.object(u, '_read_pe_info', return_value=pe_info()):
+                u.verify_package(path, signed(), PUBLIC)
+                for manifest in (signed(size=len(DATA) - 1), signed(sha256='0' * 64)):
+                    with self.assertRaises(u.UpdateError):
+                        u.verify_package(path, manifest, PUBLIC)
+            for info in (pe_info('2.09.2026.106-1737'), dict(pe_info(), ProductName='Other'),
+                         dict(pe_info(), FileDescription='Other')):
+                with mock.patch.object(u, '_read_pe_info', return_value=info), self.assertRaises(u.UpdateError):
+                    u.verify_package(path, signed(), PUBLIC)
+
+    @unittest.skipUnless(os.name == 'nt', '基底资源仅在 Windows 上读取')
+    def test_real_base_pe_read_only(self):
+        path = Path(__file__).resolve().parents[1] / 'base/ugreen-NAS-SSH-Client-v1.34.exe'
+        info = u._product_info(path)
+        self.assertEqual(info['ProductName'], 'NAS SSH Client')
+        self.assertEqual(u.read_pe_version(path), '1.34.2026.827-1949')
+
+    def test_reparse_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'file'
+            path.write_bytes(b'x')
+            info = mock.Mock(st_mode=0o100600, st_file_attributes=0x400)
+            with mock.patch.object(Path, 'lstat', return_value=info), self.assertRaises(u.UpdateError):
+                u._safe_path(path)
+
+
+class NetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.manifest = signed()
+        self.mode = 'normal'
+        self.started = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.external = 0
+        self.runner = web.AppRunner(self.application())
+        await self.runner.setup()
+        self.site = web.TCPSite(self.runner, '127.0.0.1', 0)
+        await self.site.start()
+        port = self.site._server.sockets[0].getsockname()[1]
+        self.source = f'http://127.0.0.1:{port}/'
+        self.client = u.UpdateClient(self.source, '2.09', self.root / 'updates', PUBLIC)
+
+    def application(self):
+        app = web.Application()
+        app.router.add_get('/latest.json', self.handle_manifest)
+        app.router.add_get('/2.10/ugreen-NAS-SSH-Client-v2.10.exe', self.handle_package)
+        app.router.add_get('/redirect-target', self.handle_external)
+        return app
+
+    async def handle_external(self, request):
+        self.external += 1
+        return web.Response(body=DATA)
+
+    async def handle_manifest(self, request):
+        if self.mode == 'manifest_redirect':
+            return web.Response(status=302, headers={'Location': '/redirect-target'})
+        if self.mode == 'manifest_large':
+            return web.Response(body=b'x' * (u.MAX_MANIFEST_BYTES + 1))
+        if self.mode == 'manifest_large_stream':
+            response = web.StreamResponse()
+            await response.prepare(request)
+            try:
+                await response.write(b'x' * (u.MAX_MANIFEST_BYTES + 1))
+                await response.write_eof()
+            except ConnectionError:
+                pass
+            return response
+        if self.mode == 'compressed':
+            return web.Response(body=b'x', headers={'Content-Encoding': 'gzip'})
+        if self.mode == 'slow_check':
+            self.started.set()
+            await self.finish.wait()
+        return web.Response(body=u._json_bytes(self.manifest))
+
+    async def handle_package(self, request):
+        if self.mode == 'redirect':
+            return web.Response(status=307, headers={'Location': 'http://8.8.8.8/evil.exe'})
+        if self.mode == 'wrong_hash':
+            return web.Response(body=b'x' * len(DATA))
+        if self.mode == 'oversize':
+            return web.Response(body=DATA + b'x')
+        if self.mode == 'undersize':
+            return web.Response(body=DATA[:-1])
+        if self.mode == 'oversize_stream':
+            response = web.StreamResponse()
+            await response.prepare(request)
+            try:
+                await response.write(DATA + b'x')
+                await response.write_eof()
+            except ConnectionError:
+                pass
+            return response
+        if self.mode == 'slow':
+            response = web.StreamResponse()
+            await response.prepare(request)
+            await response.write(DATA[:1024])
+            self.started.set()
+            await self.finish.wait()
+            try:
+                await response.write(DATA[1024:])
+                await response.write_eof()
+            except ConnectionError:
+                pass
+            return response
+        return web.Response(body=DATA)
+
+    async def asyncTearDown(self):
+        self.finish.set()
+        await self.runner.cleanup()
+        self.temporary.cleanup()
+
+    async def test_check_download(self):
+        with mock.patch.object(u, '_read_pe_info', return_value=pe_info()), \
+                mock.patch.dict(os.environ, {'HTTP_PROXY': 'http://127.0.0.1:1',
+                                             'ALL_PROXY': 'http://127.0.0.1:1'}):
+            self.assertEqual((await self.client.check())['version'], '2.10')
+            self.assertTrue(self.client.status()['available'])
+            result = await self.client.download()
+        self.assertEqual(Path(result).read_bytes(), DATA)
+        self.assertEqual(self.client.status()['state'], 'downloaded')
+        self.assertEqual(self.client.status()['progress'], 1.0)
+        self.assertFalse(self.client.status()['busy'])
+        self.assertFalse(list(self.root.rglob('*.part')))
+
+    async def test_no_downgrade_or_same_version(self):
+        for current in ('2.10', '2.11'):
+            client = u.UpdateClient(self.source, current, self.root / 'updates', PUBLIC)
+            await client.check()
+            self.assertFalse(client.status()['available'])
+            with self.assertRaises(u.UpdateError):
+                await client.download()
+        self.manifest = signed(version='2.9')
+        await self.client.check()
+        self.assertFalse(self.client.status()['available'])
+        with self.assertRaises(u.UpdateError):
+            await self.client.download()
+
+    async def test_invalid_manifest_resets_availability(self):
+        await self.client.check()
+        self.manifest['sig'] = ''
+        with self.assertRaises(u.UpdateError):
+            await self.client.check()
+        self.assertFalse(self.client.status()['available'])
+        self.assertIsNone(self.client.manifest)
+
+    async def test_reject_manifest_responses(self):
+        for mode in ('manifest_redirect', 'manifest_large', 'manifest_large_stream', 'compressed'):
+            self.mode = mode
+            with self.subTest(mode=mode), self.assertRaises(u.UpdateError):
+                await self.client.check()
+        self.assertEqual(self.external, 0)
+
+    async def test_download_errors_remove_partial(self):
+        await self.client.check()
+        for mode in ('redirect', 'wrong_hash', 'oversize', 'undersize', 'oversize_stream'):
+            self.mode = mode
+            with self.subTest(mode=mode), self.assertRaises(u.UpdateError):
+                await self.client.download()
+            self.assertFalse(list(self.root.rglob('*.part')))
+            self.assertIsNone(self.client.downloaded_path)
+        self.assertEqual(self.external, 0)
+
+    async def test_cancel_and_operation_mutex(self):
+        await self.client.check()
+        self.mode = 'slow'
+        task = asyncio.create_task(self.client.download())
+        await asyncio.wait_for(self.started.wait(), 2)
+        self.assertTrue(self.client.status()['busy'])
+        with self.assertRaises(u.UpdateError):
+            await self.client.check()
+        # cancel 可从 UI 线程调用。
+        await asyncio.to_thread(self.client.cancel)
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.finish.set()
+        self.assertEqual(self.client.status()['state'], 'cancelled')
+        self.assertFalse(self.client.status()['busy'])
+        self.assertFalse(list(self.root.rglob('*.part')))
+        self.mode = 'normal'
+        await self.client.check()
+        self.assertTrue(self.client.status()['available'])
+
+    async def test_external_task_cancellation(self):
+        self.mode = 'slow_check'
+        task = asyncio.create_task(self.client.check())
+        await asyncio.wait_for(self.started.wait(), 2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.finish.set()
+        self.assertFalse(self.client.status()['busy'])
+
+    async def test_timeout(self):
+        self.mode = 'slow_check'
+        with mock.patch.object(u, 'CHECK_TIMEOUT', 0.05), self.assertRaises(TimeoutError):
+            await self.client.check()
+        self.finish.set()
+        self.assertEqual(self.client.status()['state'], 'error')
+
+
+class FakeChild:
+    def __init__(self, stop_error=False):
+        self.stopped = False
+        self.released = False
+        self.stop_error = stop_error
+
+    def alive(self):
+        return not self.stopped
+
+    def stop(self):
+        if self.stop_error:
+            raise u.UpdateError('模拟进程树无法停止')
+        self.stopped = True
+
+    def release(self):
+        self.released = True
+
+
+class HandoffTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.work = self.root / 'updates' / ('handoff-' + 'a' * 32)
+        self.work.mkdir(parents=True)
+        self.target = self.root / 'ugreen-NAS-SSH-Client-v2.09.exe'
+        self.target.write_bytes(b'old executable')
+        self.helper = self.work / 'ugreen-NAS-SSH-Updater.exe'
+        self.helper.write_bytes(DATA)
+        self.job_path = self.work / 'job.json'
+        self.job = dict(schema=1, product=u.PRODUCT, manifest=signed(), target=str(self.target),
+                        helper=str(self.helper), old_hash=u._hash_file(self.target),
+                        old_version='2.09.2026.106-1737', processes=[{'pid': 123456, 'created': 456}],
+                        ready=str(self.work / 'ready.json'), commit=str(self.work / 'commit.json'),
+                        health=str(self.work / 'health.json'), token='b' * 64, restart_args=[],
+                        source=u.DEFAULT_SOURCE, created=time.time())
+        self.real_verify = u.verify_manifest
+        self.patches = [mock.patch.object(u, 'verify_manifest',
+                                        side_effect=lambda value, public_key=u.PUBLIC_KEY:
+                                        self.real_verify(value, PUBLIC)),
+                        mock.patch.object(u, '_read_pe_info', side_effect=self.info)]
+        for patch in self.patches:
+            patch.start()
+        u._write_json(self.job_path, self.job)
+
+    def info(self, path):
+        return pe_info('2.09.2026.106-1737' if Path(path).read_bytes() == b'old executable'
+                       else '2.10.2026.106-1737')
+
+    def tearDown(self):
+        for patch in reversed(self.patches):
+            patch.stop()
+        self.temporary.cleanup()
+
+    def test_validate_boundary_and_token(self):
+        self.assertEqual(u._validate_job(self.job_path, runtime=False)['target'], str(self.target))
+        for change in (dict(target=str(self.root / 'not-client.exe')),
+                       dict(health=str(self.root / 'personal.json')),
+                       dict(token='x'), dict(restart_args=['--evil']),
+                       dict(created=time.time() - 601), dict(processes=[]),
+                       dict(old_hash='x'), dict(old_version='2.11')):
+            value = dict(self.job, **change)
+            u._write_json(self.job_path, value)
+            with self.subTest(change=change), self.assertRaises(u.UpdateError):
+                u._validate_job(self.job_path, runtime=False)
+        u._write_json(self.job_path, self.job)
+        with self.assertRaises(u.UpdateError):
+            u._validate_job(self.job_path)
+
+    def test_ready_and_commit(self):
+        self.assertFalse(u.wait_ready(self.job_path, timeout=0.01))
+        with self.assertRaises(u.UpdateError):
+            u.commit_handoff(self.job_path)
+        u._write_json(self.job['ready'], {'token': self.job['token']})
+        self.assertTrue(u.wait_ready(self.job_path, timeout=0.1))
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)), \
+                mock.patch.object(u.os, 'getpid', return_value=123456):
+            u.commit_handoff(self.job_path)
+        self.assertTrue(u._marker(self.job['commit'], self.job['token']))
+        u._write_json(self.job['ready'], {'token': 'c' * 64})
+        with self.assertRaises(u.UpdateError):
+            u.wait_ready(self.job_path, timeout=0.1)
+
+    def test_success_backup_retained(self):
+        child = FakeChild()
+        windows = mock.Mock()
+        windows.launch.return_value = child
+        with mock.patch.object(u, '_wait_health') as health:
+            u._replace_and_restart(self.job, windows)
+            health.assert_called_once_with(child, self.job)
+        self.assertEqual(self.target.read_bytes(), DATA)
+        backups = list(self.root.glob('*.bak'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), b'old executable')
+        windows.launch.assert_called_once_with(self.target,
+            ['--after-update', self.job['health'], self.job['token']])
+        self.assertTrue(child.released)
+        self.assertFalse(child.stopped)
+        self.assertFalse(list(self.root.glob('*.new')))
+        self.assertFalse(list(self.root.glob('*.lock')))
+
+    def test_failed_health_stops_only_owned_child_and_rolls_back(self):
+        child = FakeChild()
+        windows = mock.Mock()
+        windows.launch.return_value = child
+        with mock.patch.object(u, '_wait_health', side_effect=u.UpdateError('模拟健康失败')):
+            with self.assertRaises(u.UpdateError):
+                u._replace_and_restart(self.job, windows)
+        self.assertTrue(child.stopped)
+        self.assertTrue(child.released)
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+        self.assertEqual(len(list(self.root.glob('*.bak'))), 1)
+        self.assertFalse(list(self.root.glob('*.new')))
+
+    def test_launch_failure_rolls_back(self):
+        windows = mock.Mock()
+        windows.launch.side_effect = u.UpdateError('模拟启动失败')
+        with self.assertRaises(u.UpdateError):
+            u._replace_and_restart(self.job, windows)
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+        self.assertEqual(len(list(self.root.glob('*.bak'))), 1)
+
+    def test_stop_failure_prevents_unsafe_rollback(self):
+        child = FakeChild(stop_error=True)
+        windows = mock.Mock()
+        windows.launch.return_value = child
+        with mock.patch.object(u, '_wait_health', side_effect=u.UpdateError('模拟健康失败')):
+            with self.assertRaisesRegex(u.UpdateError, '无法停止'):
+                u._replace_and_restart(self.job, windows)
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertEqual(list(self.root.glob('*.bak'))[0].read_bytes(), b'old executable')
+
+    def test_unsafe_launch_never_overwrites_running_new_file(self):
+        windows = mock.Mock()
+        windows.launch.side_effect = u._UnsafeLaunch('模拟新进程无法确认退出')
+        with self.assertRaises(u._UnsafeLaunch):
+            u._replace_and_restart(self.job, windows)
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertEqual(list(self.root.glob('*.bak'))[0].read_bytes(), b'old executable')
+
+    def test_write_health_requires_target_and_verified_version(self):
+        self.target.write_bytes(DATA)
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)):
+            u.write_health(self.job['health'], self.job['token'], '2.10.2026.106-1737')
+            self.assertTrue(u._marker(self.job['health'], self.job['token'], '2.10'))
+            with self.assertRaises(u.UpdateError):
+                u.write_health(self.job['health'], self.job['token'], '2.09')
+            with self.assertRaises(u.UpdateError):
+                u.write_health(self.job['health'], 'c' * 64, '2.10')
+        with self.assertRaises(u.UpdateError):
+            u.write_health(self.job['health'], self.job['token'], '2.10')
+
+    def test_capture_old_rejects_pid_reuse(self):
+        windows = object.__new__(u._Windows)
+        windows.parents = mock.Mock(return_value={os.getpid(): 123456, 123456: 0})
+        windows.open = mock.Mock(return_value=11)
+        windows.identity = mock.Mock(return_value=999)
+        windows.image = mock.Mock(return_value=self.target)
+        windows.close = mock.Mock()
+        with self.assertRaisesRegex(u.UpdateError, '身份已变化'):
+            windows.capture_old(self.job['processes'], self.target)
+        windows.close.assert_called_once_with(11)
+
+    def test_capture_old_rejects_missing_same_image_parent(self):
+        windows = object.__new__(u._Windows)
+        windows.parents = mock.Mock(return_value={os.getpid(): 123456, 123456: 222})
+        windows.open = mock.Mock(side_effect=lambda pid: pid)
+        windows.identity = mock.Mock(return_value=456)
+        windows.image = mock.Mock(return_value=self.target)
+        windows.close = mock.Mock()
+        with self.assertRaisesRegex(u.UpdateError, '遗漏'):
+            windows.capture_old(self.job['processes'], self.target)
+        self.assertEqual(windows.close.call_args_list, [mock.call(222), mock.call(123456)])
+
+    def test_atomic_replace_permission_retry_is_bounded(self):
+        with mock.patch.object(u.os, 'replace', side_effect=PermissionError('被占用')) as replace, \
+                mock.patch.object(u.time, 'monotonic', side_effect=[0, 1, 4]), \
+                mock.patch.object(u.time, 'sleep'):
+            with self.assertRaises(PermissionError):
+                u._atomic_replace(self.helper, self.target)
+        self.assertEqual(replace.call_count, 2)
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+
+    def test_switch_failure_restores_old(self):
+        original = u.os.replace
+        def fail_new(source, target):
+            if str(source).endswith('.new') and Path(source).read_bytes() == DATA:
+                raise OSError('模拟原子就位失败')
+            return original(source, target)
+        with mock.patch.object(u.os, 'replace', side_effect=fail_new), self.assertRaises(OSError):
+            u._replace_and_restart(self.job, mock.Mock())
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+        self.assertEqual(len(list(self.root.glob('*.bak'))), 1)
+
+    def test_old_hash_changed_no_replacement(self):
+        self.target.write_bytes(b'user changed file')
+        windows = mock.Mock()
+        with self.assertRaises(u.UpdateError):
+            u._replace_and_restart(self.job, windows)
+        self.assertEqual(self.target.read_bytes(), b'user changed file')
+        windows.launch.assert_not_called()
+        self.assertFalse(list(self.root.glob('*.bak')))
+
+    def test_helper_requires_commit_and_closes_handles(self):
+        windows = mock.Mock()
+        windows.capture_old.return_value = [11, 22]
+        with mock.patch.object(u, '_validate_job', return_value=self.job), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u, 'COMMIT_TIMEOUT', 0.01), \
+                mock.patch.object(u, '_replace_and_restart') as replace:
+            self.assertEqual(u.run_helper(self.job_path), 1)
+            replace.assert_not_called()
+        self.assertTrue(u._marker(self.job['ready'], self.job['token']))
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+        windows.wait_old.assert_not_called()
+        self.assertEqual(windows.close.call_args_list, [mock.call(11), mock.call(22)])
+
+    def test_capture_before_ready_and_wait_before_replace(self):
+        events = []
+        windows = mock.Mock()
+        windows.capture_old.side_effect = lambda *args: events.append('capture') or [11]
+        windows.wait_old.side_effect = lambda *args: events.append('wait')
+        def commit(job):
+            self.assertTrue(u._marker(job['ready'], job['token']))
+            events.append('commit')
+        with mock.patch.object(u, '_validate_job', return_value=self.job), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u, '_wait_commit', side_effect=commit), \
+                mock.patch.object(u, '_replace_and_restart', side_effect=lambda *args: events.append('replace')):
+            self.assertEqual(u.run_helper(self.job_path), 0)
+        self.assertEqual(events, ['capture', 'commit', 'wait', 'replace'])
+
+    def test_helper_rejects_preexisting_commit(self):
+        u._write_json(self.job['commit'], {'token': self.job['token']})
+        windows = mock.Mock()
+        windows.capture_old.return_value = [11]
+        with mock.patch.object(u, '_validate_job', return_value=self.job), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u, '_replace_and_restart') as replace:
+            self.assertEqual(u.run_helper(self.job_path), 1)
+            replace.assert_not_called()
+        self.assertFalse(Path(self.job['ready']).exists())
+        windows.close.assert_called_once_with(11)
+
+    def test_old_exit_timeout_never_replaces_or_kills(self):
+        windows = mock.Mock()
+        windows.capture_old.return_value = [11]
+        windows.wait_old.side_effect = u.UpdateError('旧程序仍在运行')
+        with mock.patch.object(u, '_validate_job', return_value=self.job), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u, '_wait_commit'), \
+                mock.patch.object(u, '_replace_and_restart') as replace:
+            self.assertEqual(u.run_helper(self.job_path), 1)
+            replace.assert_not_called()
+        windows.launch.assert_not_called()
+        windows.close.assert_called_once_with(11)
+
+    def test_health_marker_and_liveness(self):
+        child = FakeChild()
+        u._write_json(self.job['health'], {'token': self.job['token'], 'version': '2.10'})
+        with mock.patch.object(u, 'HEALTH_STABLE_SECONDS', 0):
+            u._wait_health(child, self.job)
+        child.stopped = True
+        with self.assertRaises(u.UpdateError):
+            u._wait_health(child, self.job)
+        child.stopped = False
+        u._write_json(self.job['health'], {'token': self.job['token'], 'version': '2.09'})
+        with self.assertRaises(u.UpdateError):
+            u._wait_health(child, self.job)
+
+    def test_cross_helper_mutex_does_not_delete_existing_lock(self):
+        lock = self.target.with_name(self.target.name + '.update.lock')
+        lock.write_bytes(b'another operation')
+        with self.assertRaises(FileExistsError):
+            u._replace_and_restart(self.job, mock.Mock())
+        self.assertEqual(lock.read_bytes(), b'another operation')
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+
+    def test_prepare_handoff_only_current_frozen_exe(self):
+        windows = mock.Mock()
+        windows.capture_current.return_value = self.job['processes']
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u.subprocess, 'Popen') as launch:
+            job_path, ready = u.prepare_handoff(self.target, self.helper,
+                                               self.job['manifest'], self.root / 'data')
+        job = u._read_json(job_path)
+        self.assertEqual(job['target'], str(self.target))
+        self.assertEqual(job['ready'], ready)
+        self.assertEqual(Path(job['helper']).read_bytes(), DATA)
+        self.assertEqual(launch.call_args.args[0],
+                         [job['helper'], '--update-helper', job_path])
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+        with self.assertRaises(u.UpdateError):
+            u.prepare_handoff(self.target, self.helper, self.job['manifest'], self.root / 'data')
+
+    def test_windows_prototypes_and_current_process_identity_read_only(self):
+        if os.name != 'nt':
+            self.skipTest('Windows 句柄测试')
+        windows = u._Windows()
+        self.assertIs(windows.k.OpenProcess.restype, u.wintypes.HANDLE)
+        handle = windows.open(os.getpid())
+        try:
+            self.assertGreater(windows.identity(handle), 0)
+            # 指定 python.exe 是环境启动器，内核映像可能解析到 vendor/python。
+            image = windows.image(handle)
+            self.assertEqual(image.suffix.lower(), '.exe')
+            self.assertTrue(image.is_file())
+            self.assertFalse(windows.exited(handle))
+            self.assertIn(os.getpid(), windows.parents())
+        finally:
+            windows.close(handle)
+
+
+if __name__ == '__main__':
+    unittest.main()

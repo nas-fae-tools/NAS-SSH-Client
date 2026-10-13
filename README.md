@@ -1,7 +1,7 @@
 # 绿联 NAS SSH 客户端 · 完整开发工程包
 
 > 用途：在新电脑上用 **WorkBuddy**（或任意 AI 开发工具）直接打开此目录即可继续开发，记忆自动加载。
-> 版本基线：**v1.93（1.93.2026.105-1118）** ｜ 最近更新：2026-10-05 ｜ 仓库：GitHub 私有库
+> 发布版本：**v2.10 / v2.11（仅局域网在线更新）** ｜ 最近更新：2026-10-13 ｜ 仓库：GitHub 私有库
 
 ---
 
@@ -76,3 +76,43 @@ git commit -m "vNNN: 一句话说明"
 - **窗口移动/缩放/拖动**：只信自研 SetWindowPos 路径（pywebview JS 拖动不可靠）。
 - **冒烟前先查 3000~3004 端口残留实例**（残留旧实例会让新 exe 激活旧窗口退出）。
 - 杀进程用 PowerShell `Stop-Process`（部分机器 wmic/tasklist 受限）。
+
+## v2.10：仅局域网在线更新
+
+保留单文件便携版，不新增安装包，不配置、访问或发布 VPS。默认更新源为 `http://192.168.101.41:8788/ssh-client/`；`settings.json` 可用 `lan_update_source` 覆盖为局域网 IPv4 目录，`auto_update_check` 控制启动及每24小时检查。保留其它配置字段。旧 v2.09 没有更新能力，首次必须手动部署 v2.10；此后在「设置」检查、下载、确认「更新并重启」。后台仅提醒，检查失败不影响 SSH。
+
+局域网 HTTP 清单必须通过 SSH 客户端独立公钥验签。`source/updater.py` 只含公钥，私钥由发布者在仓库外保管；不得临时换钥、关闭验签或把密码、私钥、NAS 测试凭据入库。清单固定字段 `product/version/package/size/sha256/notes/sig`，签名原文是 UTF-8 无 BOM 紧凑 JSON 数组 `[product,version,package,size,sha256,notes]`，ECDSA P-256/SHA-256，P1363 r‖s 共64字节后 Base64。产品为 `ugreen-nas-ssh-client`，包路径如 `2.10/ugreen-NAS-SSH-Client-v2.10.exe`。版本按数字段比较，`2.10` 高于 `2.09`；不做小数或字符串比较。
+
+下载禁用环境代理及重定向，限制大小与超时，流式写 `.part`，复核长度、SHA-256、PE FileVersion 与产品描述。更新前禁止新增 NAS 请求，等待在途请求完成；快照合并、清理及状态未知、已知 BTRFS 平衡未结束时拒绝交接。手动终端命令无法追踪，用户必须确认已安全完成。更新不会取消或重跑 NAS 命令。
+
+独立助手先捕获当前冻结客户端及同文件父进程句柄，再交接就绪；主程序关闭 SSH、等待连接退出并确认配置落盘，提交后正常关窗。助手等待全部旧进程退出才备份与原子替换，重启并验证真实窗口 loaded、版本、完整文件及持续存活。失败只结束助手自己启动的新进程树，确认退出后恢复旧 EXE，保留备份与日志，旧版须手动重新打开。无法确认进程树退出则拒绝覆盖回滚。日志在数据目录 `updates/handoff-*/update.log`，旧 EXE 备份位于原 EXE 旁。
+
+### 构建与发布
+
+仍采用手术重建，继承经 SHA-256 验证的正式 v2.09 基底、依赖和 bootloader，新增模块写入 PYZ；不重新打包。v2.10 起通过 Windows VERSIONINFO 资源更新真实日期与数值版本，允许日期长度变化，保护其它资源和归档；不再要求版本字符串等长。Python 3.13、PyInstaller 6.11.1 从隔离环境提供。
+
+```bash
+python -B extracted/rebuild_v210.py --base '<正式v2.09基底>' --output-dir '<独立产物目录>' --signing-key '<库外PEM私钥>'
+python -B -m unittest discover -s tests
+python -B tests/verify_frozen_update.py --signing-key '<库外PEM私钥>' --launch-mode plain --env-mode native
+```
+
+未提供私钥只生成 `latest.unsigned.json`，不能发布。真实窗口验收需在交互桌面独立运行，并使用独立 mutex、标题与 APPDATA；不得停止用户正在操作的客户端。测试 fixture、临时签名清单和故障包禁止发布。正式构建应先完成 dev 审查及实测，用户授权后才合 main。
+
+现有 NAS Nginx 仅放行诊断助手，部署 SSH 更新时必须先备份配置，增加精确 `/ssh-client/latest.json` 与版本包规则，测试配置后重载容器；保留非root、只读、GET/HEAD、拒目录与写入，不影响 `/nasdiag/`。发布根为 `\\192.168.101.41\docker\nasdiag-updates-lan\data\ssh-client`，首次须创建该独立目录。只读 URL 与 SMB 路径不能混用。
+
+```bash
+python -B extracted/publish_lan_v210.py --package '<最终EXE>' --manifest '<签名latest.json>' --directory '<已有LAN产品发布根>'
+```
+
+发布脚本先验证签名/PE/哈希，临时包回读后原子就位，再原子切换清单；同版不同哈希拒绝覆盖、不降级 latest，保留历史与旧清单。上线后以真实 LAN 源完成 GET/HEAD、整包下载验签和更新识别；文件复制、dev 提交或本地产物不代表 LAN 已上线。
+
+### v2.10 → v2.11 升级验证版本
+
+维护者授权同时发布 v2.10 和 v2.11：功能、Python/前端源码、依赖及完整 CArchive 字节相同；v2.11 仅提升 PE 版本资源、EXE 文件名与签名更新清单，两个 EXE 的 SHA-256 必然不同。`extracted/rebuild_v211.py` 从已验签的 v2.10 包构建，不重新编译业务代码，并强制验证完整归档字节不变。
+
+```bash
+python -B extracted/rebuild_v211.py --base '<已验证v2.10 EXE>' --manifest '<v2.10签名清单>' --output-dir '<已创建独立目录>' --signing-key '<库外PEM私钥>'
+```
+
+本机先部署 v2.10，LAN 保存两个版本包、`latest.json` 指向 v2.11，供用户手动点击升级。GitHub 私有 Release 各包含对应 EXE 与签名 `latest.json`；不配置 VPS，不自动替用户点击升级。v2.11 的清单说明明确其与 v2.10 功能相同，仅用于验证在线升级。

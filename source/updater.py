@@ -1,0 +1,960 @@
+"""仅局域网的签名更新；入口接入、退出落盘及 health 写入由主程序负责。
+
+助手入口必须放在 main 的第三方导入之前。本模块导入时只使用标准库。
+清单签名原文为 UTF-8 紧凑 JSON 数组：
+[product, version, package, size, sha256, notes]，ECDSA P-256/SHA-256 P1363。
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import ctypes
+from ctypes import wintypes
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+
+DEFAULT_SOURCE = 'http://192.168.101.41:8788/ssh-client/'
+# SSH 客户端独立产品公钥；私钥仅存发布端，不进入仓库或程序。
+PUBLIC_KEY = ('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBY14t7ZyxHDJ7pedgVlVJuM/'
+              '+DlMdHBCQ4MurwWaTOHbg2TOs3dpArSVEOzhX+P2fAJWo7pRAArBig4Nx+GYtg==')
+PRODUCT = 'ugreen-nas-ssh-client'
+PE_PRODUCT = 'NAS SSH Client'
+MAX_MANIFEST_BYTES = 64 * 1024
+MAX_PACKAGE_BYTES = 512 * 1024 * 1024
+MAX_JOB_BYTES = 128 * 1024
+CHECK_TIMEOUT = 5
+DOWNLOAD_TIMEOUT = 300
+READY_TIMEOUT = 30
+COMMIT_TIMEOUT = 90
+EXIT_TIMEOUT = 90
+HEALTH_TIMEOUT = 60
+HEALTH_STABLE_SECONDS = 3
+CHUNK_SIZE = 64 * 1024
+_VERSION = re.compile(r'(0|[1-9][0-9]{0,4})\.([0-9]{1,5})\Z')
+_TARGET = re.compile(r'ugreen-NAS-SSH-Client(?:-v[0-9]+\.[0-9]+)?\.exe\Z', re.I)
+_FIELDS = ('product', 'version', 'package', 'size', 'sha256', 'notes')
+
+
+class UpdateError(ValueError):
+    """更新输入、协议或验证失败。"""
+
+
+class UpdateCancelled(UpdateError):
+    """用户取消更新。"""
+
+
+class _UnsafeLaunch(UpdateError):
+    """新进程无法确认退出；必须保留新目标及旧备份，不允许覆盖。"""
+
+
+def parse_version(value: str) -> tuple[int, int]:
+    if not isinstance(value, str) or not _VERSION.fullmatch(value):
+        raise UpdateError('版本必须是数字 major.minor，例如 2.09 或 2.10')
+    result = tuple(int(p) for p in value.split('.'))
+    if any(p > 65535 for p in result):
+        raise UpdateError('版本段超出 PE 范围')
+    return result
+
+
+def _json_bytes(value) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'),
+                      allow_nan=False).encode('utf-8')
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise UpdateError('JSON 不允许重复字段')
+        result[key] = value
+    return result
+
+
+def _decode_json(data: bytes):
+    try:
+        return json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object,
+                          parse_constant=lambda _: (_ for _ in ()).throw(
+                              UpdateError('JSON 不允许非有限数值')))
+    except (UnicodeError, ValueError, RecursionError) as exc:
+        raise UpdateError('JSON 格式无效') from exc
+
+
+def verify_manifest(manifest: dict, public_key=PUBLIC_KEY) -> dict:
+    if not isinstance(manifest, dict) or set(manifest) != set((*_FIELDS, 'sig')):
+        raise UpdateError('清单必须包含固定字段及签名 sig')
+    try:
+        if len(_json_bytes(manifest)) > MAX_MANIFEST_BYTES:
+            raise UpdateError('清单过大')
+    except (TypeError, UnicodeError) as exc:
+        raise UpdateError('清单类型无效') from exc
+    if manifest['product'] != PRODUCT:
+        raise UpdateError('清单产品不匹配')
+    version = manifest['version']
+    parse_version(version)
+    expected = f'{version}/ugreen-NAS-SSH-Client-v{version}.exe'
+    if manifest['package'] != expected:
+        raise UpdateError('包路径必须与版本和产品精确匹配')
+    if type(manifest['size']) is not int or not 0 < manifest['size'] <= MAX_PACKAGE_BYTES:
+        raise UpdateError('包大小无效或超出限制')
+    if not isinstance(manifest['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', manifest['sha256']):
+        raise UpdateError('SHA256 必须是 64 位小写十六进制')
+    if not isinstance(manifest['notes'], str) or len(manifest['notes'].encode('utf-8')) > 8192:
+        raise UpdateError('更新说明无效或过长')
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec, utils
+        sig = base64.b64decode(manifest['sig'], validate=True)
+        if len(sig) != 64:
+            raise UpdateError('签名必须是 64 字节 P1363')
+        key = serialization.load_der_public_key(base64.b64decode(public_key, validate=True))
+        if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+            raise UpdateError('公钥必须是 ECDSA P-256 SPKI')
+        der = utils.encode_dss_signature(int.from_bytes(sig[:32], 'big'),
+                                        int.from_bytes(sig[32:], 'big'))
+        key.verify(der, _json_bytes([manifest[k] for k in _FIELDS]), ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ValueError, TypeError) as exc:
+        raise UpdateError('清单签名无效') from exc
+    return {k: manifest[k] for k in (*_FIELDS, 'sig')}
+
+
+def validate_source(source: str) -> str:
+    if not isinstance(source, str) or len(source) > 2048 or any(ord(c) <= 32 for c in source):
+        raise UpdateError('更新源格式无效')
+    try:
+        url = urlsplit(source)
+        address = ipaddress.IPv4Address(url.hostname or '')
+        port = url.port
+    except ValueError as exc:
+        raise UpdateError('更新源必须使用局域网 IPv4 字面地址') from exc
+    lan = any(address in ipaddress.IPv4Network(net) for net in
+              ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8'))
+    if (url.scheme not in ('http', 'https') or not lan or url.username is not None
+            or url.password is not None or '?' in source or '#' in source
+            or '\\' in source or '%' in source or (port is not None and not 1 <= port <= 65535)):
+        raise UpdateError('仅允许无凭据、无查询参数的 RFC1918/loopback 更新源')
+    if not re.fullmatch(r'/(?:[A-Za-z0-9_-]+/)*', url.path):
+        raise UpdateError('更新源路径必须是无穿越的目录并以 / 结尾')
+    return source
+
+
+def _safe_path(value, *, exists=False, directory=False) -> Path:
+    path = Path(os.path.abspath(os.fspath(value)))
+    for component in (*reversed(path.parents), path):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise UpdateError('拒绝符号链接、junction 或 reparse 路径')
+    if exists and not path.exists():
+        raise UpdateError('路径不存在')
+    if path.exists() and (path.is_dir() if not directory else not path.is_dir()):
+        raise UpdateError('路径类型错误')
+    return path
+
+
+def _hash_file(path) -> str:
+    path = _safe_path(path, exists=True)
+    if not 0 < path.stat().st_size <= MAX_PACKAGE_BYTES:
+        raise UpdateError('文件大小超出限制')
+    digest = hashlib.sha256()
+    total = 0
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(CHUNK_SIZE), b''):
+            total += len(chunk)
+            if total > MAX_PACKAGE_BYTES:
+                raise UpdateError('读取中文件大小超出限制')
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _read_pe_info(path) -> dict:
+    path = _safe_path(path, exists=True)
+    if not 0 < path.stat().st_size <= MAX_PACKAGE_BYTES:
+        raise UpdateError('PE 文件过大或为空')
+    with path.open('rb') as stream:
+        header = stream.read(64)
+        if len(header) != 64 or header[:2] != b'MZ':
+            raise UpdateError('文件不是 PE')
+        offset = int.from_bytes(header[60:64], 'little')
+        if offset < 64 or offset + 24 > path.stat().st_size:
+            raise UpdateError('PE 头偏移无效')
+        stream.seek(offset)
+        if stream.read(4) != b'PE\0\0':
+            raise UpdateError('PE 头无效')
+    if os.name != 'nt':
+        raise UpdateError('PE 版本资源检查仅支持 Windows')
+    lib = ctypes.WinDLL('version', use_last_error=True)
+    lib.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    lib.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    lib.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID]
+    lib.GetFileVersionInfoW.restype = wintypes.BOOL
+    lib.VerQueryValueW.argtypes = [wintypes.LPCVOID, wintypes.LPCWSTR,
+                                 ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+    lib.VerQueryValueW.restype = wintypes.BOOL
+    ignored = wintypes.DWORD()
+    length = lib.GetFileVersionInfoSizeW(str(path), ctypes.byref(ignored))
+    if not 0 < length <= 1024 * 1024:
+        raise UpdateError('PE 版本资源缺失或过大')
+    buffer = ctypes.create_string_buffer(length)
+    if not lib.GetFileVersionInfoW(str(path), 0, length, buffer):
+        raise UpdateError('无法读取 PE 版本资源')
+
+    def query(key):
+        ptr, count = ctypes.c_void_p(), wintypes.UINT()
+        if not lib.VerQueryValueW(buffer, key, ctypes.byref(ptr), ctypes.byref(count)):
+            raise UpdateError('PE 版本字段缺失')
+        return ptr, count.value
+
+    ptr, count = query('\\VarFileInfo\\Translation')
+    if not count or count % 4 or count > 256:
+        raise UpdateError('PE 翻译表无效')
+    translations = ctypes.string_at(ptr, count)
+    results = []
+    for n in range(0, count, 4):
+        lang = int.from_bytes(translations[n:n + 2], 'little')
+        codepage = int.from_bytes(translations[n + 2:n + 4], 'little')
+        info = {}
+        for key in ('FileVersion', 'ProductName', 'FileDescription'):
+            ptr, chars = query(f'\\StringFileInfo\\{lang:04x}{codepage:04x}\\{key}')
+            if not 1 <= chars <= 512:
+                raise UpdateError('PE 字符串资源长度无效')
+            info[key] = ctypes.wstring_at(ptr, chars).rstrip('\0')
+        results.append(info)
+    if any(info != results[0] for info in results):
+        raise UpdateError('PE 多语言版本资源不一致')
+    return results[0]
+
+
+def read_pe_version(path) -> str:
+    return _read_pe_info(path)['FileVersion']
+
+
+def _pe_short(version: str) -> tuple[int, int]:
+    if not isinstance(version, str) or not re.fullmatch(
+            r'[0-9]{1,5}\.[0-9]{1,5}(?:\.[0-9]{1,8}){0,2}(?:-[0-9]{1,8})?', version):
+        raise UpdateError('PE FileVersion 格式无效')
+    return parse_version('.'.join(version.split('.')[:2]))
+
+
+def _product_info(path) -> dict:
+    info = _read_pe_info(path)
+    if info['ProductName'] != PE_PRODUCT or info['FileDescription'] != PE_PRODUCT:
+        raise UpdateError('PE 产品名称或描述不匹配')
+    _pe_short(info['FileVersion'])
+    return info
+
+
+def verify_package(path, manifest, public_key=PUBLIC_KEY):
+    manifest = verify_manifest(manifest, public_key)
+    path = _safe_path(path, exists=True)
+    if path.stat().st_size != manifest['size']:
+        raise UpdateError('包长度与清单不符')
+    if _hash_file(path) != manifest['sha256']:
+        raise UpdateError('包 SHA256 与清单不符')
+    if _pe_short(_product_info(path)['FileVersion']) != parse_version(manifest['version']):
+        raise UpdateError('PE FileVersion 与清单版本不符')
+
+
+class UpdateClient:
+    def __init__(self, source=DEFAULT_SOURCE, current='2.09', directory=None, public_key=PUBLIC_KEY):
+        self.source = validate_source(source)
+        self.current = parse_version(current)
+        if directory is None:
+            raise UpdateError('必须提供更新专用目录')
+        self.directory = _safe_path(directory, directory=True)
+        self.public_key = public_key
+        self.manifest = None
+        self.downloaded_path = None
+        self._gate = threading.Lock()
+        self._cancel = threading.Event()
+        self._loop = None
+        self._task = None
+        self._status = dict(busy=False, state='idle', message='尚未检查更新',
+                            progress=0.0, available=False, version='', notes='')
+
+    def status(self) -> dict:
+        return dict(self._status)
+
+    def cancel(self):
+        self._cancel.set()
+        if self._loop and self._task:
+            task = self._task
+            try:
+                self._loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:
+                pass
+
+    def _begin(self, state, message):
+        if not self._gate.acquire(blocking=False):
+            raise UpdateError('已有更新操作正在进行')
+        self._cancel.clear()
+        self._loop = asyncio.get_running_loop()
+        self._task = asyncio.current_task()
+        self._status.update(busy=True, state=state, message=message, progress=0.0)
+
+    def _end(self):
+        self._task = None
+        self._loop = None
+        self._status['busy'] = False
+        self._gate.release()
+
+    def _cancelled(self):
+        if self._cancel.is_set():
+            raise UpdateCancelled('更新已取消')
+
+    async def _stream(self, url, limit, timeout, consumer):
+        import aiohttp
+        connector = aiohttp.TCPConnector(limit=1)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout),
+                                         trust_env=False, auto_decompress=False,
+                                         connector=connector) as session:
+            async with session.get(url, allow_redirects=False, proxy=None,
+                                   headers={'Accept-Encoding': 'identity'}) as response:
+                if response.status != 200:
+                    raise UpdateError(f'更新服务器返回 HTTP {response.status}，不接受重定向')
+                if response.headers.get('Content-Encoding', 'identity').lower() != 'identity':
+                    raise UpdateError('不接受压缩响应')
+                length = response.content_length
+                if length is not None and (length < 0 or length > limit):
+                    raise UpdateError('响应长度超出限制')
+                total = 0
+                async for chunk in response.content.iter_chunked(CHUNK_SIZE):
+                    self._cancelled()
+                    total += len(chunk)
+                    if total > limit:
+                        raise UpdateError('响应超过允许大小')
+                    consumer(chunk, total)
+                self._cancelled()
+                if length is not None and total != length:
+                    raise UpdateError('响应不完整')
+                return total
+
+    async def check(self):
+        self._begin('checking', '正在检查局域网更新')
+        self.manifest = None
+        self.downloaded_path = None
+        self._status.update(available=False, version='', notes='')
+        try:
+            data = bytearray()
+            await self._stream(self.source + 'latest.json', MAX_MANIFEST_BYTES,
+                               CHECK_TIMEOUT, lambda chunk, _: data.extend(chunk))
+            manifest = verify_manifest(_decode_json(bytes(data)), self.public_key)
+            self.manifest = manifest
+            available = parse_version(manifest['version']) > self.current
+            self._status.update(state='available' if available else 'current',
+                                message='发现新版本' if available else '无需更新',
+                                available=available, version=manifest['version'], notes=manifest['notes'])
+            return dict(manifest)
+        except (asyncio.CancelledError, UpdateCancelled):
+            self._status.update(state='cancelled', message='检查已取消')
+            raise
+        except Exception as exc:
+            self._status.update(state='error', message=f'检查失败：{exc}')
+            raise
+        finally:
+            self._end()
+
+    async def download(self):
+        self._begin('downloading', '正在下载更新')
+        partial = None
+        self.downloaded_path = None
+        try:
+            if self.manifest is None:
+                raise UpdateError('请先检查更新')
+            manifest = verify_manifest(self.manifest, self.public_key)
+            if parse_version(manifest['version']) <= self.current:
+                raise UpdateError('禁止同版更新或降级')
+            _safe_path(self.directory, directory=True)
+            self.directory.mkdir(parents=True, exist_ok=True)
+            name = f'ugreen-NAS-SSH-Client-v{manifest["version"]}-{secrets.token_hex(16)}.exe'
+            final = self.directory / name
+            partial = self.directory / (name + '.part')
+            digest = hashlib.sha256()
+            with partial.open('xb') as output:
+                def consume(chunk, total):
+                    output.write(chunk)
+                    digest.update(chunk)
+                    self._status['progress'] = total / manifest['size']
+                total = await self._stream(self.source + manifest['package'], manifest['size'],
+                                           DOWNLOAD_TIMEOUT, consume)
+                output.flush()
+                os.fsync(output.fileno())
+            if total != manifest['size'] or digest.hexdigest() != manifest['sha256']:
+                raise UpdateError('下载包长度或 SHA256 不符')
+            self._cancelled()
+            # 同步验证不会遗留后台线程；取消不会与线程删除文件产生竞争。
+            verify_package(partial, manifest, self.public_key)
+            self._cancelled()
+            os.replace(partial, final)
+            partial = None
+            self.downloaded_path = str(final)
+            self._status.update(state='downloaded', message='下载及验证成功', progress=1.0)
+            return self.downloaded_path
+        except (asyncio.CancelledError, UpdateCancelled):
+            self._status.update(state='cancelled', message='下载已取消')
+            raise
+        except Exception as exc:
+            self._status.update(state='error', message=f'下载失败：{exc}')
+            raise
+        finally:
+            if partial is not None:
+                partial.unlink(missing_ok=True)
+            self._end()
+
+
+def _write_json(path, value):
+    path = _safe_path(path)
+    data = _json_bytes(value)
+    if len(data) > MAX_JOB_BYTES:
+        raise UpdateError('交接文件过大')
+    temporary = path.with_name(path.name + '.' + secrets.token_hex(8) + '.tmp')
+    try:
+        with temporary.open('xb') as output:
+            output.write(data)
+            output.flush()
+            os.fsync(output.fileno())
+        _safe_path(path)
+        _atomic_replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _read_json(path, limit=MAX_JOB_BYTES):
+    path = _safe_path(path, exists=True)
+    with path.open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise UpdateError('交接文件超过限制')
+    return _decode_json(data)
+
+
+class _Windows:
+    """句柄均为指针宽度；旧进程只等待，新进程单独置入 Job Object。"""
+    def __init__(self):
+        if os.name != 'nt':
+            raise UpdateError('更新助手仅支持 Windows')
+        self.k = ctypes.WinDLL('kernel32', use_last_error=True)
+        prototypes = {
+            'OpenProcess': ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+            'CloseHandle': ([wintypes.HANDLE], wintypes.BOOL),
+            'WaitForSingleObject': ([wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
+            'GetProcessTimes': ([wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4, wintypes.BOOL),
+            'QueryFullProcessImageNameW': ([wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                           ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
+            'CreateToolhelp32Snapshot': ([wintypes.DWORD, wintypes.DWORD], wintypes.HANDLE),
+            'CreateJobObjectW': ([wintypes.LPVOID, wintypes.LPCWSTR], wintypes.HANDLE),
+            'AssignProcessToJobObject': ([wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+            'TerminateJobObject': ([wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+            'SetInformationJobObject': ([wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD], wintypes.BOOL),
+            'QueryInformationJobObject': ([wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID,
+                                          wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL),
+        }
+        for name, (args, result) in prototypes.items():
+            function = getattr(self.k, name)
+            function.argtypes, function.restype = args, result
+
+    def close(self, handle):
+        if handle:
+            self.k.CloseHandle(handle)
+
+    def open(self, pid):
+        handle = self.k.OpenProcess(0x100000 | 0x1000, False, pid)
+        if not handle:
+            raise UpdateError(f'无法捕获进程句柄：{pid}')
+        return handle
+
+    def identity(self, handle):
+        creation, exit_time, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not self.k.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(exit_time),
+                                      ctypes.byref(kernel), ctypes.byref(user)):
+            raise UpdateError('无法读取进程创建时间')
+        return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+
+    def image(self, handle):
+        buffer, length = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
+        if not self.k.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)):
+            raise UpdateError('无法核对进程映像路径')
+        return Path(os.path.abspath(buffer.value))
+
+    def exited(self, handle):
+        result = self.k.WaitForSingleObject(handle, 0)
+        if result not in (0, 258):
+            raise UpdateError('等待进程句柄失败')
+        return result == 0
+
+    def parents(self):
+        class Entry(ctypes.Structure):
+            _fields_ = [('dwSize', wintypes.DWORD), ('cntUsage', wintypes.DWORD),
+                        ('th32ProcessID', wintypes.DWORD), ('th32DefaultHeapID', ctypes.c_size_t),
+                        ('th32ModuleID', wintypes.DWORD), ('cntThreads', wintypes.DWORD),
+                        ('th32ParentProcessID', wintypes.DWORD), ('pcPriClassBase', wintypes.LONG),
+                        ('dwFlags', wintypes.DWORD), ('szExeFile', wintypes.WCHAR * 260)]
+        for name in ('Process32FirstW', 'Process32NextW'):
+            function = getattr(self.k, name)
+            function.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+            function.restype = wintypes.BOOL
+        snapshot = self.k.CreateToolhelp32Snapshot(2, 0)
+        if snapshot == ctypes.c_void_p(-1).value or not snapshot:
+            raise UpdateError('无法读取父进程快照')
+        result = {}
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(entry)
+            success = self.k.Process32FirstW(snapshot, ctypes.byref(entry))
+            if not success:
+                raise UpdateError('进程快照为空')
+            while success:
+                result[entry.th32ProcessID] = entry.th32ParentProcessID
+                success = self.k.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            self.close(snapshot)
+        return result
+
+    def capture_current(self, target):
+        parents = self.parents()
+        records, pid, seen = [], os.getpid(), set()
+        while pid and pid not in seen:
+            seen.add(pid)
+            handle = self.open(pid)
+            try:
+                if self.image(handle) != target:
+                    if not records:
+                        raise UpdateError('交接只能针对当前运行的客户端 EXE')
+                    break
+                records.append({'pid': pid, 'created': self.identity(handle)})
+            finally:
+                self.close(handle)
+            pid = parents.get(pid, 0)
+        return records
+
+    def capture_old(self, records, target):
+        handles = []
+        try:
+            parents = self.parents()
+            # 单 EXE 助手本身也可能有 bootloader 父进程；越过同助手映像。
+            pid = os.getpid()
+            helper_image = Path(os.path.abspath(sys.executable))
+            seen = set()
+            while pid and pid not in seen:
+                seen.add(pid)
+                parent = parents.get(pid, 0)
+                if parent == records[0]['pid']:
+                    break
+                handle = self.open(parent)
+                try:
+                    if self.image(handle) != helper_image:
+                        raise UpdateError('助手不是由旧客户端启动')
+                finally:
+                    self.close(handle)
+                pid = parent
+            else:
+                raise UpdateError('助手父进程链无效')
+            for index, record in enumerate(records):
+                handle = self.open(record['pid'])
+                handles.append(handle)
+                if self.identity(handle) != record['created'] or self.image(handle) != target:
+                    raise UpdateError('旧进程身份已变化，拒绝更新')
+                parent = parents.get(record['pid'], 0)
+                if index + 1 < len(records):
+                    if parent != records[index + 1]['pid']:
+                        raise UpdateError('旧客户端父进程链不匹配')
+                elif parent:
+                    parent_handle = self.open(parent)
+                    try:
+                        if self.image(parent_handle) == target:
+                            raise UpdateError('遗漏同文件旧父进程')
+                    finally:
+                        self.close(parent_handle)
+            return handles
+        except BaseException:
+            for handle in handles:
+                self.close(handle)
+            raise
+
+    def wait_old(self, handles, timeout):
+        deadline = time.monotonic() + timeout
+        while not all(self.exited(h) for h in handles):
+            if time.monotonic() >= deadline:
+                raise UpdateError('旧进程未及时退出；不会强杀旧程序')
+            time.sleep(0.1)
+
+    def launch(self, target, args):
+        return _OwnedProcess(self, target, args)
+
+
+class _OwnedProcess:
+    def __init__(self, windows, target, args):
+        self.windows = windows
+        self.job = windows.k.CreateJobObjectW(None, None)
+        self.process = None
+        assigned = False
+        if not self.job:
+            raise UpdateError('无法创建独立新进程 Job')
+        try:
+            self.process = subprocess.Popen([str(target), *args], cwd=str(target.parent),
+                                            close_fds=True, creationflags=0x4 | 0x200)
+            if not windows.k.AssignProcessToJobObject(self.job, int(self.process._handle)):
+                raise UpdateError('无法隔离新应用进程树')
+            assigned = True
+            ntdll = ctypes.WinDLL('ntdll', use_last_error=True)
+            ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+            ntdll.NtResumeProcess.restype = wintypes.LONG
+            if ntdll.NtResumeProcess(int(self.process._handle)) != 0:
+                raise UpdateError('无法启动新应用')
+        except BaseException:
+            try:
+                if self.process:
+                    if assigned:
+                        self.stop()
+                    else:
+                        # 分配 Job 失败时线程仍挂起，不可能已创建子进程。
+                        self.process.kill()
+                        self.process.wait(timeout=10)
+            except BaseException as exc:
+                raise _UnsafeLaunch('新进程无法确认退出，保留新文件及旧备份') from exc
+            finally:
+                windows.close(self.job)
+                self.job = None
+            raise
+
+    def alive(self):
+        return self.process.poll() is None
+
+    def stop(self):
+        if not self.windows.k.TerminateJobObject(self.job, 1):
+            raise UpdateError('无法停止本助手启动的新进程树，禁止回滚覆盖')
+        deadline = time.monotonic() + 15
+        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION，固定 DWORD 与 LARGE_INTEGER。
+        class Accounting(ctypes.Structure):
+            _fields_ = [('times', ctypes.c_int64 * 4), ('faults', wintypes.DWORD),
+                        ('total', wintypes.DWORD), ('active', wintypes.DWORD), ('terminated', wintypes.DWORD)]
+        while True:
+            info = Accounting()
+            if not self.windows.k.QueryInformationJobObject(self.job, 1, ctypes.byref(info),
+                                                             ctypes.sizeof(info), None):
+                raise UpdateError('无法确认新进程树已退出，禁止回滚覆盖')
+            if info.active == 0:
+                break
+            if time.monotonic() >= deadline:
+                raise UpdateError('新进程树仍未退出，禁止回滚覆盖')
+            time.sleep(0.1)
+        self.process.wait(timeout=5)
+
+    def release(self):
+        # 不设置 KILL_ON_JOB_CLOSE，成功后关闭 Job 句柄不会停止应用。
+        self.windows.close(self.job)
+        self.job = None
+
+
+def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOURCE):
+    """返回 (job_path, ready_path)。仅运行中的冻结客户端可以发起交接。"""
+    manifest = verify_manifest(manifest)
+    source = validate_source(server_url)
+    target = _safe_path(target, exists=True)
+    if not _TARGET.fullmatch(target.name):
+        raise UpdateError('目标必须是 ugreen-NAS-SSH-Client 前缀 EXE')
+    if not getattr(sys, 'frozen', False) or _safe_path(sys.executable, exists=True) != target:
+        raise UpdateError('交接只能由目标单 EXE 自身发起')
+    old_version = _product_info(target)['FileVersion']
+    if parse_version(manifest['version']) <= _pe_short(old_version):
+        raise UpdateError('禁止同版更新或降级')
+    package = _safe_path(package, exists=True)
+    if package == target:
+        raise UpdateError('更新包不得是旧目标文件')
+    verify_package(package, manifest)
+    windows = _Windows()
+    records = windows.capture_current(target)
+    root = _safe_path(Path(data_dir) / 'updates', directory=True)
+    root.mkdir(parents=True, exist_ok=True)
+    work = root / ('handoff-' + secrets.token_hex(16))
+    work.mkdir()
+    helper = work / 'ugreen-NAS-SSH-Updater.exe'
+    shutil.copyfile(package, helper)
+    verify_package(helper, manifest)
+    token = secrets.token_hex(32)
+    job_path, ready_path = work / 'job.json', work / 'ready.json'
+    job = dict(schema=1, product=PRODUCT, manifest=manifest, target=str(target),
+               helper=str(helper), old_hash=_hash_file(target), old_version=old_version,
+               processes=records, ready=str(ready_path), commit=str(work / 'commit.json'),
+               health=str(work / 'health.json'), token=token, restart_args=[], source=source,
+               created=time.time())
+    _write_json(job_path, job)
+    try:
+        subprocess.Popen([str(helper), '--update-helper', str(job_path)], cwd=str(work),
+                         close_fds=True, creationflags=0x8 | 0x200)
+    except Exception as exc:
+        raise UpdateError(f'无法启动独立更新助手：{exc}') from exc
+    return str(job_path), str(ready_path)
+
+
+def _validate_job(job_path, *, runtime=True):
+    job_path = _safe_path(job_path, exists=True)
+    job = _read_json(job_path)
+    fields = {'schema', 'product', 'manifest', 'target', 'helper', 'old_hash', 'old_version',
+              'processes', 'ready', 'commit', 'health', 'token', 'restart_args', 'source', 'created'}
+    if not isinstance(job, dict) or set(job) != fields or job['schema'] != 1 or job['product'] != PRODUCT:
+        raise UpdateError('交接任务格式无效')
+    if not isinstance(job['token'], str) or not re.fullmatch('[0-9a-f]{64}', job['token']):
+        raise UpdateError('交接 token 无效')
+    if type(job['created']) not in (int, float) or not 0 <= time.time() - job['created'] <= 600:
+        raise UpdateError('交接任务已过期')
+    if not isinstance(job['old_hash'], str) or not re.fullmatch('[0-9a-f]{64}', job['old_hash']):
+        raise UpdateError('旧文件哈希无效')
+    target = _safe_path(job['target'], exists=True)
+    if str(target) != job['target'] or not _TARGET.fullmatch(target.name):
+        raise UpdateError('交接目标不是规范客户端 EXE 路径')
+    work = job_path.parent
+    if (job_path.name != 'job.json' or not re.fullmatch('handoff-[0-9a-f]{32}', work.name)
+            or work.parent.name != 'updates' or target.is_relative_to(work)):
+        raise UpdateError('交接目录边界无效')
+    for key, name in (('helper', 'ugreen-NAS-SSH-Updater.exe'), ('ready', 'ready.json'),
+                      ('commit', 'commit.json'), ('health', 'health.json')):
+        expected = work / name
+        if job[key] != str(expected):
+            raise UpdateError('交接文件必须位于唯一更新目录')
+        _safe_path(expected, exists=(key == 'helper'))
+    if runtime and (not getattr(sys, 'frozen', False)
+                    or _safe_path(sys.executable, exists=True) != Path(job['helper'])):
+        raise UpdateError('助手运行路径与交接任务不符')
+    if job['restart_args'] != []:
+        raise UpdateError('不接受任意重启参数')
+    validate_source(job['source'])
+    manifest = verify_manifest(job['manifest'])
+    if parse_version(manifest['version']) <= _pe_short(job['old_version']):
+        raise UpdateError('交接禁止降级或同版替换')
+    records = job['processes']
+    if not isinstance(records, list) or not 1 <= len(records) <= 8:
+        raise UpdateError('旧进程列表无效')
+    seen = set()
+    for record in records:
+        if (not isinstance(record, dict) or set(record) != {'pid', 'created'}
+                or type(record['pid']) is not int or not 0 < record['pid'] <= 0xffffffff
+                or record['pid'] in seen or (runtime and record['pid'] == os.getpid())
+                or type(record['created']) is not int or record['created'] <= 0):
+            raise UpdateError('旧进程身份记录无效')
+        seen.add(record['pid'])
+    return job
+
+
+def _marker(path, token, version=None):
+    try:
+        value = _read_json(path, 1024)
+    except FileNotFoundError:
+        return False
+    except UpdateError:
+        if not Path(path).exists():
+            return False
+        raise
+    expected = {'token': token}
+    if version is not None:
+        expected['version'] = version
+    if value != expected:
+        raise UpdateError('交接 marker 内容或 token 无效')
+    return True
+
+
+def wait_ready(job_path, timeout=READY_TIMEOUT):
+    """阻塞等待；主程序应通过 asyncio.to_thread 调用，不阻塞 UI。"""
+    job = _validate_job(job_path, runtime=False)
+    deadline = time.monotonic() + min(max(float(timeout), 0), READY_TIMEOUT)
+    while time.monotonic() < deadline:
+        if _marker(job['ready'], job['token']):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def commit_handoff(job_path):
+    """仅在关闭会话及配置落盘后调用，随后主程序自行正常退出。"""
+    job = _validate_job(job_path, runtime=False)
+    if (not getattr(sys, 'frozen', False)
+            or _safe_path(sys.executable, exists=True) != Path(job['target'])
+            or os.getpid() != job['processes'][0]['pid']):
+        raise UpdateError('只有发起交接的旧客户端可以提交')
+    if not _marker(job['ready'], job['token']):
+        raise UpdateError('助手尚未就绪')
+    _write_json(job['commit'], {'token': job['token']})
+
+
+def write_health(health_path, token, version):
+    """供 --after-update 的 webview.loaded 回调调用，不访问 NAS。"""
+    path = _safe_path(health_path)
+    if (path.name != 'health.json' or not re.fullmatch('handoff-[0-9a-f]{32}', path.parent.name)
+            or path.parent.parent.name != 'updates' or not re.fullmatch('[0-9a-f]{64}', token)):
+        raise UpdateError('健康文件路径或 token 无效')
+    job = _validate_job(path.parent / 'job.json', runtime=False)
+    if token != job['token'] or _safe_path(sys.executable, exists=True) != Path(job['target']):
+        raise UpdateError('健康确认只能由目标新客户端写入')
+    if not getattr(sys, 'frozen', False) or _pe_short(version) != parse_version(job['manifest']['version']):
+        raise UpdateError('健康版本与更新版本不符')
+    verify_package(job['target'], job['manifest'])
+    _write_json(path, {'token': token, 'version': job['manifest']['version']})
+
+
+def _log(work, message):
+    try:
+        path = _safe_path(work / 'update.log')
+        # 每个任务日志最多 1 MiB，超出不继续写入。
+        if path.exists() and path.stat().st_size > 1024 * 1024:
+            return
+        with path.open('a', encoding='utf-8') as stream:
+            stream.write(time.strftime('%Y-%m-%d %H:%M:%S ') + message + '\n')
+    except (OSError, UpdateError):
+        pass
+
+
+def _wait_commit(job):
+    deadline = time.monotonic() + COMMIT_TIMEOUT
+    while time.monotonic() < deadline:
+        if _marker(job['commit'], job['token']):
+            return
+        time.sleep(0.1)
+    raise UpdateError('未收到主程序提交许可，保持旧文件不变')
+
+
+def _wait_health(child, job):
+    deadline = time.monotonic() + HEALTH_TIMEOUT
+    stable = None
+    while time.monotonic() < deadline:
+        if not child.alive():
+            raise UpdateError('新客户端进程已退出')
+        if _marker(job['health'], job['token'], job['manifest']['version']):
+            if stable is None:
+                stable = time.monotonic()
+            if time.monotonic() - stable >= HEALTH_STABLE_SECONDS and child.alive():
+                return
+        time.sleep(0.1)
+    raise UpdateError('新客户端未完成健康确认')
+
+
+def _atomic_replace(source, target):
+    # Windows 杀毒扫描可能短暂占用新 EXE；只重试拒绝访问，不删除目标。
+    deadline = time.monotonic() + 3
+    while True:
+        _safe_path(source, exists=True)
+        _safe_path(target)
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
+def _replace_and_restart(job, windows):
+    target = _safe_path(job['target'], exists=True)
+    helper = _safe_path(job['helper'], exists=True)
+    work = helper.parent
+    suffix = secrets.token_hex(16)
+    backup = target.with_name(target.name + '.' + suffix + '.bak')
+    temporary = target.with_name(target.name + '.' + suffix + '.new')
+    lock = _safe_path(target.with_name(target.name + '.update.lock'))
+    child = None
+    switched = False
+    backed_up = False
+    # 跨助手互斥：仅删除自己成功创建的锁；失败不会清除他人的锁。
+    with lock.open('xb') as guard:
+        guard.write(job['token'].encode('ascii'))
+    try:
+        _safe_path(target, exists=True)
+        _safe_path(helper, exists=True)
+        verify_package(helper, job['manifest'])
+        if _hash_file(target) != job['old_hash'] or _product_info(target)['FileVersion'] != job['old_version']:
+            raise UpdateError('旧目标已改变，拒绝替换')
+        with helper.open('rb') as source, temporary.open('xb') as output:
+            shutil.copyfileobj(source, output, CHUNK_SIZE)
+            output.flush()
+            os.fsync(output.fileno())
+        verify_package(temporary, job['manifest'])
+        # 最后一次检查目标及路径，备份永不主动删除。
+        _safe_path(target, exists=True)
+        _safe_path(backup)
+        _safe_path(temporary, exists=True)
+        if _hash_file(target) != job['old_hash']:
+            raise UpdateError('旧目标在就位前改变')
+        _atomic_replace(target, backup)
+        backed_up = True
+        _atomic_replace(temporary, target)
+        switched = True
+        _log(work, f'已原子替换；旧版备份保留：{backup.name}')
+        child = windows.launch(target, ['--after-update', job['health'], job['token']])
+        _wait_health(child, job)
+        child.release()
+        child = None
+        _log(work, '新客户端健康确认成功，更新完成')
+    except BaseException as failure:
+        if isinstance(failure, _UnsafeLaunch):
+            raise
+        if child is not None:
+            # 停止失败或无法确认句柄退出时，绝不覆盖仍在运行的 EXE。
+            try:
+                child.stop()
+            finally:
+                child.release()
+        if backed_up:
+            if _hash_file(backup) != job['old_hash']:
+                raise UpdateError('备份哈希异常，拒绝回滚')
+            if switched and _hash_file(target) != job['manifest']['sha256']:
+                raise UpdateError('新目标被修改，拒绝覆盖回滚')
+            # 复制备份再原子恢复，备份仍保留。只恢复，不自动启动旧程序。
+            _safe_path(target)
+            _safe_path(temporary)
+            temporary.unlink(missing_ok=True)
+            with backup.open('rb') as source, temporary.open('xb') as output:
+                shutil.copyfileobj(source, output, CHUNK_SIZE)
+                output.flush()
+                os.fsync(output.fileno())
+            if _hash_file(temporary) != job['old_hash']:
+                raise UpdateError('回滚副本校验失败')
+            _atomic_replace(temporary, target)
+            _log(work, '更新失败；已恢复旧客户端，备份保留，请手动重启')
+        raise
+    finally:
+        temporary.unlink(missing_ok=True)
+        lock.unlink(missing_ok=True)
+
+
+def run_helper(job_path):
+    """同步助手入口，返回进程退出码；仅操作任务中唯一的客户端文件。"""
+    handles, windows, work = [], None, None
+    try:
+        job = _validate_job(job_path)
+        work = Path(job['helper']).parent
+        windows = _Windows()
+        verify_package(job['helper'], job['manifest'])
+        if _hash_file(job['target']) != job['old_hash']:
+            raise UpdateError('旧目标哈希已改变')
+        handles = windows.capture_old(job['processes'], Path(job['target']))
+        if any(Path(job[key]).exists() for key in ('ready', 'commit', 'health')):
+            raise UpdateError('交接 marker 已存在，拒绝任务重放')
+        # ready 之前捕获全部句柄，避免 PID 复用与父进程提前消失。
+        _write_json(job['ready'], {'token': job['token']})
+        _log(work, '旧进程句柄已捕获，等待主程序提交')
+        _wait_commit(job)
+        windows.wait_old(handles, EXIT_TIMEOUT)
+        _log(work, '旧客户端及同文件父进程均已退出')
+        _replace_and_restart(job, windows)
+        return 0
+    except Exception as exc:
+        if work is not None:
+            _log(work, f'更新中止：{exc}')
+        return 1
+    finally:
+        if windows:
+            for handle in handles:
+                windows.close(handle)
