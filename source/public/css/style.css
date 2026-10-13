@@ -454,6 +454,29 @@ body {
 .btn-danger { color: var(--danger); border-color: #fecdd3; }
 .btn-danger:hover { background: #fff1f2; }
 
+/* 更新下载是主要动作：专用高对比蓝底白字，不改变其它按钮或主题。 */
+#update-download {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+  font-weight: 600;
+}
+#update-download:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+}
+#update-download:active:not(:disabled) { background: #1e40af; border-color: #1e40af; }
+#update-download:focus-visible { outline: 3px solid #93c5fd; outline-offset: 3px; }
+#update-download:disabled { background: #64748b; border-color: #64748b; color: #ffffff; cursor: not-allowed; }
+@media (forced-colors: active) {
+  #update-download { background: Highlight; border-color: Highlight; color: HighlightText; }
+  #update-download:hover:not(:disabled), #update-download:active:not(:disabled) {
+    background: Highlight; border-color: Highlight; color: HighlightText;
+  }
+  #update-download:focus-visible { outline-color: Highlight; }
+  #update-download:disabled { background: ButtonFace; border-color: GrayText; color: GrayText; }
+}
+
 /* 布局 */
 .layout { flex: 1; display: flex; min-height: 0; }
 .sidebar {

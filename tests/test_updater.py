@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -412,23 +413,279 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(u.UpdateError):
             u.wait_ready(self.job_path, timeout=0.1)
 
-    def test_success_backup_retained(self):
+    def test_success_backup_removed_after_health(self):
         child = FakeChild()
         windows = mock.Mock()
         windows.launch.return_value = child
-        with mock.patch.object(u, '_wait_health') as health:
+        backup = self.target.with_name(self.target.name + '.' + 'c' * 32 + '.bak')
+        retained = {
+            self.target.with_name(self.target.name + '.' + 'd' * 32 + '.bak'): b'historical',
+            self.root / 'historical.exe.bak': b'historical orphan',
+            self.root / 'other.exe.bak': b'other orphan',
+        }
+        for path, data in retained.items():
+            path.write_bytes(data)
+        real_health = u._wait_health
+        real_cleanup = u._cleanup_success_backup
+        def health_check(actual_child, job):
+            self.assertIs(actual_child, child)
+            self.assertTrue(backup.exists())
+            self.assertEqual(backup.read_bytes(), b'old executable')
+            self.assertEqual(self.target.read_bytes(), DATA)
+            self.assertFalse(child.released)
+            cleanup.assert_not_called()
+            u._write_json(job['health'], {'token': job['token'], 'version': '2.10'})
+            real_health(actual_child, job)
+            self.assertTrue(backup.exists())
+        def cleanup_after_release(*args):
+            self.assertTrue(child.released)
+            return real_cleanup(*args)
+        with mock.patch.object(u.secrets, 'token_hex', return_value='c' * 32), \
+                mock.patch.object(u, 'HEALTH_STABLE_SECONDS', 0), \
+                mock.patch.object(u, '_cleanup_success_backup', side_effect=cleanup_after_release) as cleanup, \
+                mock.patch.object(u, '_wait_health', side_effect=health_check) as health:
             u._replace_and_restart(self.job, windows)
             health.assert_called_once_with(child, self.job)
+            cleanup.assert_called_once_with(backup, self.target, self.job, child)
         self.assertEqual(self.target.read_bytes(), DATA)
-        backups = list(self.root.glob('*.bak'))
-        self.assertEqual(len(backups), 1)
-        self.assertEqual(backups[0].read_bytes(), b'old executable')
+        self.assertFalse(backup.exists())
+        for path, data in retained.items():
+            self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(set(self.root.glob('*.bak')), set(retained))
+        self.assertIn('已清理本次更新旧版备份', (self.work / 'update.log').read_text(encoding='utf-8'))
         windows.launch.assert_called_once_with(self.target,
             ['--after-update', self.job['health'], self.job['token']])
         self.assertTrue(child.released)
         self.assertFalse(child.stopped)
         self.assertFalse(list(self.root.glob('*.new')))
         self.assertFalse(list(self.root.glob('*.lock')))
+
+    def test_cleanup_permission_error_retains_backup_without_stop_or_rollback(self):
+        child = FakeChild()
+        windows = mock.Mock()
+        windows.launch.return_value = child
+        backup = self.target.with_name(self.target.name + '.' + 'c' * 32 + '.bak')
+        real_unlink = Path.unlink
+        def deny_backup_unlink(path, *args, **kwargs):
+            if path == backup:
+                self.assertTrue(child.released)
+                raise PermissionError('模拟备份被占用')
+            return real_unlink(path, *args, **kwargs)
+        with mock.patch.object(u.secrets, 'token_hex', return_value='c' * 32), \
+                mock.patch.object(u, '_wait_health'), \
+                mock.patch.object(Path, 'unlink', autospec=True, side_effect=deny_backup_unlink) as unlink, \
+                mock.patch.object(u, '_atomic_replace', wraps=u._atomic_replace) as replace, \
+                mock.patch.object(child, 'stop', wraps=child.stop) as stop, \
+                mock.patch.object(child, 'release', wraps=child.release) as release:
+            u._replace_and_restart(self.job, windows)
+            stop.assert_not_called()
+            release.assert_called_once_with()
+            self.assertEqual(replace.call_args_list, [
+                mock.call(self.target, backup),
+                mock.call(self.target.with_name(self.target.name + '.' + 'c' * 32 + '.new'), self.target),
+            ])
+            self.assertEqual(sum(call.args[0] == backup for call in unlink.call_args_list), 1)
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertEqual(backup.read_bytes(), b'old executable')
+        self.assertTrue(child.alive())
+        windows.launch.assert_called_once()
+        log = (self.work / 'update.log').read_text(encoding='utf-8')
+        self.assertIn('新客户端健康确认成功', log)
+        self.assertIn('旧版备份暂未清理', log)
+        self.assertIn('模拟备份被占用', log)
+        self.assertNotIn('已恢复旧客户端', log)
+        self.assertFalse(list(self.root.glob('*.new')))
+        self.assertFalse(list(self.root.glob('*.lock')))
+
+    def test_backup_tampered_during_health_is_retained_without_rollback(self):
+        child = FakeChild()
+        windows = mock.Mock()
+        windows.launch.return_value = child
+        backup = self.target.with_name(self.target.name + '.' + 'c' * 32 + '.bak')
+        def tamper_backup(actual_child, job):
+            self.assertIs(actual_child, child)
+            self.assertEqual(backup.read_bytes(), b'old executable')
+            backup.write_bytes(b'tampered backup')
+        with mock.patch.object(u.secrets, 'token_hex', return_value='c' * 32), \
+                mock.patch.object(u, '_wait_health', side_effect=tamper_backup), \
+                mock.patch.object(child, 'stop', wraps=child.stop) as stop, \
+                mock.patch.object(u, '_atomic_replace', wraps=u._atomic_replace) as replace:
+            u._replace_and_restart(self.job, windows)
+            stop.assert_not_called()
+            self.assertEqual(replace.call_count, 2)
+        self.assertEqual(self.target.read_bytes(), DATA)
+        self.assertEqual(backup.read_bytes(), b'tampered backup')
+        self.assertTrue(child.released)
+        self.assertTrue(child.alive())
+        log = (self.work / 'update.log').read_text(encoding='utf-8')
+        self.assertIn('旧版备份暂未清理', log)
+        self.assertIn('旧版备份身份已改变', log)
+        self.assertNotIn('已恢复旧客户端', log)
+
+    def test_child_exits_after_health_returns_rolls_back_before_cleanup(self):
+        child = FakeChild()
+        windows = mock.Mock()
+        windows.launch.return_value = child
+        def exit_after_health(actual_child, job):
+            self.assertIs(actual_child, child)
+            actual_child.stopped = True
+        with mock.patch.object(u, '_wait_health', side_effect=exit_after_health), \
+                mock.patch.object(u, '_cleanup_success_backup') as cleanup, \
+                mock.patch.object(child, 'stop', wraps=child.stop) as stop, \
+                mock.patch.object(child, 'release', wraps=child.release) as release:
+            with self.assertRaisesRegex(u.UpdateError, '健康确认后已退出'):
+                u._replace_and_restart(self.job, windows)
+            cleanup.assert_not_called()
+            stop.assert_called_once_with()
+            release.assert_called_once_with()
+        self.assertTrue(child.stopped)
+        self.assertTrue(child.released)
+        self.assertEqual(self.target.read_bytes(), b'old executable')
+        backups = list(self.root.glob('*.bak'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), b'old executable')
+        self.assertIn('已恢复旧客户端', (self.work / 'update.log').read_text(encoding='utf-8'))
+        self.assertFalse(list(self.root.glob('*.new')))
+        self.assertFalse(list(self.root.glob('*.lock')))
+
+    def prepare_cleanup_backup(self):
+        backup = self.target.with_name(self.target.name + '.' + 'c' * 32 + '.bak')
+        backup.write_bytes(self.target.read_bytes())
+        self.target.write_bytes(DATA)
+        return backup
+
+    def test_cleanup_rejects_backup_name_mismatch(self):
+        self.target.write_bytes(DATA)
+        for name in ('other.exe.' + 'c' * 32 + '.bak', self.target.name + '.bak',
+                     self.target.name + '.' + 'c' * 31 + '.bak',
+                     self.target.name + '.' + 'c' * 33 + '.bak',
+                     self.target.name + '.' + 'g' * 32 + '.bak',
+                     self.target.name + '.' + 'C' * 32 + '.bak',
+                     self.target.name + '.' + 'c' * 32 + '.bak.extra'):
+            backup = self.root / name
+            backup.write_bytes(b'old executable')
+            with self.subTest(name=name), mock.patch.object(Path, 'unlink') as unlink:
+                with self.assertRaisesRegex(u.UpdateError, '路径不属于'):
+                    u._cleanup_success_backup(backup, self.target, self.job, FakeChild())
+                unlink.assert_not_called()
+            self.assertEqual(backup.read_bytes(), b'old executable')
+
+    def test_cleanup_rejects_backup_outside_target_parent(self):
+        self.target.write_bytes(DATA)
+        sibling = self.root / 'sibling'
+        sibling.mkdir()
+        for parent in (sibling, self.work):
+            backup = parent / (self.target.name + '.' + 'c' * 32 + '.bak')
+            backup.write_bytes(b'old executable')
+            with self.subTest(parent=parent.name), mock.patch.object(Path, 'unlink') as unlink:
+                with self.assertRaisesRegex(u.UpdateError, '路径不属于'):
+                    u._cleanup_success_backup(backup, self.target, self.job, FakeChild())
+                unlink.assert_not_called()
+            self.assertEqual(backup.read_bytes(), b'old executable')
+
+    def test_cleanup_rejects_reparse_backup_target_or_parent(self):
+        backup = self.prepare_cleanup_backup()
+        real_lstat = Path.lstat
+        for reparse in (backup, self.target, self.root):
+            def reparse_stat(path, *args, **kwargs):
+                if path == reparse:
+                    return SimpleNamespace(st_mode=0o100600, st_file_attributes=0x400)
+                return real_lstat(path, *args, **kwargs)
+            with self.subTest(path=reparse.name), \
+                    mock.patch.object(Path, 'lstat', autospec=True, side_effect=reparse_stat), \
+                    mock.patch.object(Path, 'unlink') as unlink:
+                with self.assertRaisesRegex(u.UpdateError, 'reparse'):
+                    u._cleanup_success_backup(backup, self.target, self.job, FakeChild())
+                unlink.assert_not_called()
+            self.assertEqual(backup.read_bytes(), b'old executable')
+
+    def test_cleanup_rejects_backup_hardlink_without_creating_links(self):
+        backup = self.prepare_cleanup_backup()
+        real_stat = Path.stat
+        def hardlink_stat(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if path == backup:
+                fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+                return SimpleNamespace(**dict(fields, st_nlink=2))
+            return info
+        with mock.patch.object(Path, 'stat', autospec=True, side_effect=hardlink_stat), \
+                mock.patch.object(Path, 'unlink') as unlink:
+            with self.assertRaisesRegex(u.UpdateError, '硬链接'):
+                u._cleanup_success_backup(backup, self.target, self.job, FakeChild())
+            unlink.assert_not_called()
+        self.assertEqual(backup.read_bytes(), b'old executable')
+        self.assertEqual(self.target.read_bytes(), DATA)
+
+    def test_cleanup_rejects_invalid_target_package(self):
+        backup = self.prepare_cleanup_backup()
+        invalid_sig = dict(self.job['manifest'], notes='篡改签名内容')
+        for case, data, manifest, info in (
+                ('hash', b'MZ' + b'x' * (len(DATA) - 2), self.job['manifest'], pe_info()),
+                ('signature', DATA, invalid_sig, pe_info()),
+                ('version', DATA, self.job['manifest'], pe_info('2.09.2026.106-1737')),
+                ('product', DATA, self.job['manifest'], dict(pe_info(), ProductName='Other'))):
+            self.target.write_bytes(data)
+            job = dict(self.job, manifest=manifest)
+            with self.subTest(case=case), \
+                    mock.patch.object(u, '_read_pe_info', return_value=info), \
+                    mock.patch.object(Path, 'unlink') as unlink:
+                with self.assertRaises(u.UpdateError):
+                    u._cleanup_success_backup(backup, self.target, job, FakeChild())
+                unlink.assert_not_called()
+            self.assertEqual(backup.read_bytes(), b'old executable')
+            self.assertEqual(self.target.read_bytes(), data)
+
+    def test_cleanup_rejects_old_hash_or_pe_version_mismatch(self):
+        backup = self.prepare_cleanup_backup()
+        for change in (dict(old_hash='0' * 64), dict(old_version='2.08.2026.106-1737')):
+            with self.subTest(change=change), mock.patch.object(Path, 'unlink') as unlink:
+                with self.assertRaisesRegex(u.UpdateError, '旧版备份身份已改变'):
+                    u._cleanup_success_backup(backup, self.target, dict(self.job, **change), FakeChild())
+                unlink.assert_not_called()
+            self.assertEqual(backup.read_bytes(), b'old executable')
+
+    def test_cleanup_rejects_backup_identity_change_during_validation(self):
+        backup = self.prepare_cleanup_backup()
+        real_stat = Path.stat
+        real_product_info = u._product_info
+        for field in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_nlink'):
+            validated = False
+            def changed_stat(path, *args, **kwargs):
+                info = real_stat(path, *args, **kwargs)
+                if path == backup and validated:
+                    fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+                    fields[field] += 1
+                    return SimpleNamespace(**fields)
+                return info
+            def validate_then_change(path):
+                nonlocal validated
+                info = real_product_info(path)
+                if Path(path) == backup:
+                    validated = True
+                return info
+            with self.subTest(field=field), \
+                    mock.patch.object(Path, 'stat', autospec=True, side_effect=changed_stat), \
+                    mock.patch.object(u, '_product_info', side_effect=validate_then_change), \
+                    mock.patch.object(Path, 'unlink') as unlink:
+                with self.assertRaisesRegex(u.UpdateError, '检查期间发生变化'):
+                    u._cleanup_success_backup(backup, self.target, self.job, FakeChild())
+                unlink.assert_not_called()
+            self.assertTrue(validated)
+            self.assertEqual(backup.read_bytes(), b'old executable')
+
+    def test_cleanup_already_dead_child_retains_backup(self):
+        backup = self.prepare_cleanup_backup()
+        child = FakeChild()
+        child.stopped = True
+        child.release()
+        with mock.patch.object(Path, 'unlink') as unlink, \
+                mock.patch.object(child, 'stop', wraps=child.stop) as stop:
+            with self.assertRaisesRegex(u.UpdateError, '新客户端已退出'):
+                u._cleanup_success_backup(backup, self.target, self.job, child)
+            unlink.assert_not_called()
+            stop.assert_not_called()
+        self.assertEqual(backup.read_bytes(), b'old executable')
+        self.assertEqual(self.target.read_bytes(), DATA)
 
     def test_failed_health_stops_only_owned_child_and_rolls_back(self):
         child = FakeChild()

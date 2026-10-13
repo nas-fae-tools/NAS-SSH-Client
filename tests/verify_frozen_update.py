@@ -323,10 +323,19 @@ class TreeTracker(Tracker):
                     if self.w.exited(r['handle']):
                         continue
                     handle = self.w.k.OpenProcess(0x100000 | 0x1000 | 1, False, r['pid'])
+                    if not handle and self.w.exited(r['handle']):
+                        continue
                     require(handle, '无法获得自有进程终止句柄')
                     try:
-                        require(self.w.identity(handle) == r['created'] and self.w.image(handle) == r['image'],
-                                '自有进程身份变化，拒绝终止')
+                        require(self.w.identity(handle) == r['created'], '自有进程身份变化，拒绝终止')
+                        try:
+                            image = self.w.image(handle)
+                        except (OSError, ValueError):
+                            # 仅同一身份句柄已退出时容许映像查询与退出竞争。
+                            if self.w.exited(handle):
+                                continue
+                            raise
+                        require(image == r['image'], '自有进程身份变化，拒绝终止')
                         require(self.w.k.TerminateProcess(handle, 1) or self.w.exited(handle), '无法停止自有进程')
                     finally:
                         self.w.close(handle)
@@ -539,7 +548,7 @@ def case_run(base, run, key, updater, rollback=False, launch_mode='plain', probe
         log_path = job_path.parent / 'update.log'
         def done_log():
             text = log_path.read_text(encoding='utf-8') if log_path.exists() else ''
-            expected_text = '更新失败；已恢复旧客户端' if rollback else '新客户端健康确认成功，更新完成'
+            expected_text = '更新失败；已恢复旧客户端' if rollback else '已清理本次更新旧版备份'
             if '更新中止：' in text and expected_text not in text:
                 raise RuntimeError(text)
             return text if expected_text in text else None
@@ -548,9 +557,15 @@ def case_run(base, run, key, updater, rollback=False, launch_mode='plain', probe
         require(all(item in logs for item in required_logs), '助手关键日志缺失')
         require([logs.index(x) for x in required_logs] == sorted(logs.index(x) for x in required_logs), '助手日志顺序不符')
         result['helper_log'] = logs
-        backups = list(isolated.glob('*.bak'))
-        require(len(backups) == 1 and sha(backups[0]) == old_hash, '旧fixture备份哈希不符')
-        result['backup_hash'] = sha(backups[0])
+        backups = list(isolated.glob('ugreen-NAS-SSH-Client.exe.*.bak'))
+        if rollback:
+            require(len(backups) == 1 and sha(backups[0]) == old_hash, '回滚时旧fixture备份哈希不符')
+            result['backup_hash'] = sha(backups[0])
+        else:
+            require(not backups, '新版健康成功后仍残留本次旧EXE备份')
+            require('新客户端健康确认成功，更新完成' in logs, '清理早于健康确认')
+            require(logs.index('新客户端健康确认成功，更新完成') < logs.index('已清理本次更新旧版备份'), '备份提前清理')
+            result['backup_removed_after_health'] = True
         result['target_hash'] = sha(target)
         if rollback:
             require(sha(target) == old_hash, '健康失败后未回滚旧哈希')
@@ -577,7 +592,7 @@ def case_run(base, run, key, updater, rollback=False, launch_mode='plain', probe
         result['config_preservation'] = dict(unknown=True, theme=True, saved_connections_empty=True,
                                            auto_check_disabled=True, loopback_source=True, scrollback=True)
         result['server_requests'] = server.requests_seen
-        require(set(server.requests_seen) <= set(server.payloads), '测试源收到未知请求')
+        require({url.split('?', 1)[0] for url in server.requests_seen} <= set(server.payloads), '测试源收到未知请求')
         result['status'] = 'passed'
     except BaseException:
         result['status'] = 'failed'
@@ -727,6 +742,8 @@ def summarize_diagnostics():
 def main():
     parser = argparse.ArgumentParser(description='仅隔离冻结EXE更新验证')
     parser.add_argument('--signing-key')
+    parser.add_argument('--base', help='可选隔离开发EXE路径；不替换正式产物')
+    parser.add_argument('--report', help='可选已有父目录中的独立验收报告路径')
     parser.add_argument('--launch-mode', choices=('plain', 'job'), default='plain')
     parser.add_argument('--probe', action='store_true', help='仅测试真实旧窗口 loaded，不判定更新成功')
     parser.add_argument('--env-mode', choices=('isolated', 'native', 'native-temp', 'native-localappdata'), default='isolated')
@@ -740,7 +757,7 @@ def main():
         return supplement_mocks()
     require(args.signing_key, '冻结fixture验证必须提供--signing-key')
     key = Path(args.signing_key).resolve()
-    base = ROOT.parent / 'outputs/v2.10/ugreen-NAS-SSH-Client-v2.10.exe'
+    base = Path(args.base).absolute() if args.base else ROOT.parent / 'outputs/v2.10/ugreen-NAS-SSH-Client-v2.10.exe'
     require(base.is_file(), '最终v2.10 EXE不存在，停止且不轮询')
     require(os.name == 'nt' and sys.version_info[:2] == (3, 13) and sys.version_info >= (3, 13, 12), '必须使用managed Python 3.13.12+')
     require(PyInstaller.__version__ == '6.11.1', '必须使用旧build611 PyInstaller')
@@ -785,7 +802,8 @@ def main():
         if not report['source_unchanged'] or not report['formal_exe_unchanged']:
             report['status'] = 'failed'
         write_json(run / 'update-validation.json', report)
-        final = ROOT.parent / 'outputs/v2.10/update-validation.json'
+        final = Path(args.report).absolute() if args.report else ROOT.parent / 'outputs/v2.10/update-validation.json'
+        require(final.parent.is_dir(), '验收报告父目录必须存在')
         if final.exists():
             (run / 'previous-update-validation.json').write_bytes(final.read_bytes())
         report['all_owned_processes_stopped'] = bool(report['cases']) and all(
