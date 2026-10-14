@@ -80,6 +80,8 @@ async def _share_validation_read(request):
     client = _update_runtime.client
     return web.json_response({'ok': True, 'data': {
         'loaded': _share_validation_loaded.is_set(), 'dom': dom,
+        'active_sessions': manager.active_count(),
+        'window_count': len(webview.windows),
         'manifest': client.manifest,
         'downloaded_path': str(client.downloaded_path) if client.downloaded_path else None}},
         headers={'Cache-Control': 'no-store'})
@@ -268,7 +270,8 @@ def validate(args):
         env = os.environ.copy()
         env.update(APPDATA=str(run / 'appdata'), LOCALAPPDATA=str(run / 'localappdata'),
                    TEMP=str(run / 'temp'), TMP=str(run / 'temp'),
-                   PYWEBVIEW_STORAGE_PATH=str(run / 'localappdata/webview'))
+                   PYWEBVIEW_STORAGE_PATH=str(run / 'localappdata/webview'),
+                   WEBVIEW2_USER_DATA_FOLDER=str(run / 'localappdata/webview'))
         windows = updater._Windows()
         console = (run / 'launch.log').open('w', encoding='utf-8')
         process = subprocess.Popen([str(target)], cwd=str(target.parent), env=env,
@@ -363,17 +366,28 @@ def validate(args):
             if tracker is not None:
                 try:
                     if api is not None and tracker.target_records(target):
-                        api.request('/api/window/close', {})
+                        observation = api.request('/api/update/validation-read')
+                        cleanup['active_sessions_before_close'] = observation['active_sessions']
+                        cleanup['window_count_before_close'] = observation['window_count']
+                        frozen.require(observation['active_sessions'] == 0 and
+                                       api.request('/api/sessions') == [], '关闭前存在SSH会话，拒绝关闭')
                         cleanup['normal_close_requested'] = True
-                    frozen.wait_for('自有fixture正常退出', lambda: not tracker.members(), tracker, 3)
+                        api.request('/api/window/close', {})
+                        cleanup['normal_close_acknowledged'] = True
+                    frozen.wait_for('自有fixture正常退出', lambda: not tracker.members(), tracker, 8)
+                    cleanup['normal_close_completed'] = True
                 except Exception:
-                    cleanup['terminated_owned_tree'] = True
+                    cleanup['normal_close_error'] = traceback.format_exc()
                 finally:
-                    # 即使普通关闭/API/观察失败，也只终止保留身份句柄的自有父子树。
-                    tracker.stop()
-                cleanup['remaining_owned_pids'] = tracker.members()
-                report['tracked_processes'] = tracker.evidence()
-                report['tracker_errors'] = tracker.errors
+                    # 只对尚存的精确身份句柄兜底，不按映像名称或PID重新认领。
+                    try:
+                        if tracker.members():
+                            cleanup['terminated_owned_tree'] = True
+                            tracker.stop()
+                    finally:
+                        cleanup['remaining_owned_pids'] = tracker.members()
+                        report['tracked_processes'] = tracker.evidence()
+                        report['tracker_errors'] = tracker.errors
                 frozen.require(not cleanup['remaining_owned_pids'] and not tracker.errors,
                                '自有进程清理或跟踪失败')
             elif process is not None:
