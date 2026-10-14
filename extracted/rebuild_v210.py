@@ -117,7 +117,7 @@ def _dependencies(archive, pyz, replacements):
             binary_names.add(normalized)
     present |= binary_names
     stdlib = Path(sysconfig.get_path('stdlib')).resolve()
-    queue = list(_imports(replacements['updater']) | _imports(replacements.get('update_runtime', replacements['updater'])))
+    queue = list(set().union(*(_imports(code) for code in replacements.values())))
     # serialization.ssh 的 bcrypt 是有 ImportError 守卫的可选加密 SSH 私钥功能，
     # 与本协议 DER SPKI / ECDSA 验签无关；不把它误报为签名必需依赖。
     optional = set()
@@ -151,6 +151,10 @@ def _dependencies(archive, pyz, replacements):
                 queue.extend(_imports(pyz.extract(name)))
             continue
         parent = name.rpartition('.')[0]
+        if parent and parent in replacements:
+            if name.rpartition('.')[2] in _facts(replacements[parent])[0]:
+                continue
+            raise RebuildError(f'新增模块未提供导入属性：{name}')
         if parent and parent in present:
             try:
                 parent_code = pyz.extract(parent) if parent in pyz.toc else None
@@ -431,6 +435,9 @@ def _verify_new(main_code, updater_code, pyz, ar):
     _require('update_runtime' in pyz.toc, '新增更新运行层未写入 PYZ')
     runtime_code = compile((SOURCE_DIR / 'update_runtime.py').read_text(encoding='utf-8'), 'update_runtime.py', 'exec')
     _require(pyz.extract('update_runtime') == runtime_code, '归档更新运行层与源码不一致')
+    share_code = compile((SOURCE_DIR / 'share_source.py').read_text(encoding='utf-8'), 'share_source.py', 'exec')
+    _require('share_source' in pyz.toc and pyz.extract('share_source') == share_code,
+             '匿名分享传输层未完整写入 PYZ 或与源码不一致')
     _require({'prepare_handoff', 'commit_handoff', 'wait_ready'} <= _facts(runtime_code)[0],
              '更新运行层缺少安全交接步骤')
     _require('updater' in pyz.toc, '新增 updater 未写入 PYZ entries')
@@ -489,7 +496,7 @@ def rebuild(base, output_dir, signing_key=None, notes=DEFAULT_NOTES):
     _require(pyz_raw[:8] == b'PYZ\0' + importlib.util.MAGIC_NUMBER, 'PYZ 字节码 magic 与宿主不一致')
     _require(ar.toc['PYZ-00.pyz'][3:] == (0, 'z') and ar.toc['main'][3:] == (1, 's'), '基底压缩标记异常')
     sources = {name: (SOURCE_DIR / (name + '.py')).read_text(encoding='utf-8-sig')
-               for name in ('main', 'ssh_core', 'updater', 'update_runtime')}
+               for name in ('main', 'ssh_core', 'updater', 'update_runtime', 'share_source')}
     codes = {name: compile(text, name + '.py', 'exec') for name, text in sources.items()}
     old_info = updater._product_info(base)
     bootloader, new_version = _version_patch(whole[:ar._start_offset], old_info['FileVersion'])
@@ -504,10 +511,10 @@ def rebuild(base, output_dir, signing_key=None, notes=DEFAULT_NOTES):
         pyz = ZlibArchiveReader(str(pyz_path))
         _require('ssh_core' in pyz.toc, '基底 PYZ 缺 ssh_core')
         additions = _dependencies(ar, pyz, codes)
-        for module in ('updater', 'update_runtime'):
+        for module in ('updater', 'update_runtime', 'share_source'):
             if module not in pyz.toc:
                 additions[module] = (0, codes[module])
-        replacements = {module: codes[module] for module in ('ssh_core', 'updater', 'update_runtime')}
+        replacements = {module: codes[module] for module in ('ssh_core', 'updater', 'update_runtime', 'share_source')}
         new_pyz = _rebuild_pyz(pyz_raw, pyz, replacements, additions)
         replace = {'main': marshal.dumps(codes['main']), 'PYZ-00.pyz': new_pyz}
         for name, metadata in ar.toc.items():

@@ -12,6 +12,7 @@ import json
 import marshal
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import struct
@@ -207,14 +208,22 @@ class Tracker:
 class TreeTracker(Tracker):
     """只沿已捕获句柄的父子链认领进程，不按名称或全局路径杀进程。"""
     def __init__(self, windows, process, run):
-        self.w, self.process, self.run = windows, process, run
+        self.w, self.process, self.run = windows, process, Path(run).resolve()
         self.records = {}
         self.lock = threading.RLock()
         self.stopping = threading.Event()
         self.errors = []
-        handle = self.w.open(process.pid)
-        self.records[(process.pid, self.w.identity(handle))] = dict(
-            pid=process.pid, created=self.w.identity(handle), image=self.w.image(handle), handle=handle)
+        handle = self.w.k.OpenProcess(0x100000 | 0x1000 | 1, False, process.pid)
+        require(handle, '无法捕获自有根进程终止句柄')
+        try:
+            created, image = self.w.identity(handle), self.w.image(handle)
+            require(created == self.w.identity(process._handle), 'Popen根进程身份不符')
+            require(image.resolve().is_relative_to(self.run), '根进程映像越过本轮隔离目录')
+            self.records[(process.pid, created)] = dict(
+                pid=process.pid, created=created, image=image, handle=handle)
+            handle = None
+        finally:
+            self.w.close(handle)
         self.tick()
         self.thread = threading.Thread(target=self._watch, daemon=True)
         self.thread.start()
@@ -238,7 +247,7 @@ class TreeTracker(Tracker):
                     parent_records = [r for r in self.records.values() if r['pid'] == parents[pid]]
                     if not parent_records:
                         continue
-                    handle = self.w.k.OpenProcess(0x100000 | 0x1000, False, pid)
+                    handle = self.w.k.OpenProcess(0x100000 | 0x1000 | 1, False, pid)
                     if not handle:
                         continue
                     try:
@@ -266,9 +275,9 @@ class TreeTracker(Tracker):
                         self.w.k.IsProcessInJob.restype = wintypes.BOOL
                         in_job = wintypes.BOOL()
                         require(self.w.k.IsProcessInJob(handle, None, ctypes.byref(in_job)), '无法核对自有进程 Job 状态')
-                        self.records[key] = dict(pid=pid, created=created, parent_pid=parents[pid],
-                                                 image=self.w.image(handle), handle=handle, in_job=bool(in_job.value))
-                        if self.records[key]['image'].name.lower() == 'msedgewebview2.exe':
+                        record = dict(pid=pid, created=created, parent_pid=parents[pid],
+                                      image=self.w.image(handle), handle=handle, in_job=bool(in_job.value))
+                        if record['image'].name.lower() == 'msedgewebview2.exe':
                             ntdll = ctypes.WinDLL('ntdll')
                             ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, wintypes.ULONG,
                                                                       ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
@@ -282,11 +291,23 @@ class TreeTracker(Tracker):
                                     ptr = ctypes.c_void_p.from_buffer(buffer, 8).value
                                     start = ctypes.addressof(buffer)
                                     if ptr and start <= ptr and ptr + length <= start + len(buffer):
-                                        self.records[key]['command_line'] = ctypes.wstring_at(ptr, length // 2)
+                                        record['command_line'] = ctypes.wstring_at(ptr, length // 2)
+                        self.records[key] = record
                         handle = None
                         changed = True
                     finally:
                         self.w.close(handle)
+
+    def _verify_scope(self, record):
+        image = record['image'].resolve()
+        if image.is_relative_to(self.run):
+            return
+        require(image.name.lower() == 'msedgewebview2.exe', '外部映像不是自有WebView子进程')
+        match = re.search(r'(?:^|\s)(?:"--user-data-dir=([^"]+)"|--user-data-dir=(?:"([^"]+)"|(\S+)))',
+                          record.get('command_line', ''), re.IGNORECASE)
+        profile = next((part for part in match.groups() if part), None) if match else None
+        require(profile and Path(profile).resolve().is_relative_to(self.run),
+                'WebView profile越过本轮隔离目录，拒绝终止')
 
     def members(self):
         self.tick()
@@ -322,23 +343,20 @@ class TreeTracker(Tracker):
                 for r in sorted(self.records.values(), key=lambda r: r['created']):
                     if self.w.exited(r['handle']):
                         continue
-                    handle = self.w.k.OpenProcess(0x100000 | 0x1000 | 1, False, r['pid'])
-                    if not handle and self.w.exited(r['handle']):
-                        continue
-                    require(handle, '无法获得自有进程终止句柄')
+                    self._verify_scope(r)
+                    handle = r['handle']
+                    require(self.w.identity(handle) == r['created'], '自有进程创建时间变化，拒绝终止')
                     try:
-                        require(self.w.identity(handle) == r['created'], '自有进程身份变化，拒绝终止')
-                        try:
-                            image = self.w.image(handle)
-                        except (OSError, ValueError):
-                            # 仅同一身份句柄已退出时容许映像查询与退出竞争。
-                            if self.w.exited(handle):
-                                continue
-                            raise
-                        require(image == r['image'], '自有进程身份变化，拒绝终止')
-                        require(self.w.k.TerminateProcess(handle, 1) or self.w.exited(handle), '无法停止自有进程')
-                    finally:
-                        self.w.close(handle)
+                        image = self.w.image(handle)
+                    except Exception:
+                        if self.w.exited(handle):
+                            continue
+                        raise
+                    require(image == r['image'], '自有进程完整映像变化，拒绝终止')
+                    stopped = self.w.k.TerminateProcess(handle, 1)
+                    error = ctypes.get_last_error() if not stopped else 0
+                    require(stopped or self.w.exited(handle),
+                            f"无法停止自有进程 pid={r['pid']} created={r['created']} WinError={error}")
             self.stopping.wait(0.02)
         self.process.wait(timeout=1)
 
@@ -378,11 +396,12 @@ class API:
         records = self.tracker.target_records(self.target)
         require(port_owner(port) in {r['pid'] for r in records}, 'API端口不是自有fixture，禁止访问')
         origin = f'http://127.0.0.1:{port}'
-        headers = {'Origin': origin, 'Content-Type': 'application/json'}
+        headers = {'Host': f'127.0.0.1:{port}', 'Origin': origin,
+                   'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json'}
         if token:
             headers['X-Update-Token'] = token
         request = Request(origin + route, data=None if body is None else json.dumps(body).encode(), headers=headers)
-        with self.opener.open(request, timeout=0.6) as response:
+        with self.opener.open(request, timeout=5 if route == '/api/window/close' else 0.6) as response:
             payload = json.load(response)
         require(payload.get('ok') is True, '测试API返回失败')
         return payload.get('data', {})

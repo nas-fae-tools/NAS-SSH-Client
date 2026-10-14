@@ -63,7 +63,8 @@ class FakeManager:
 
 
 class FakeClient:
-    def __init__(self, source, current, directory):
+    def __init__(self, source, current, directory, *, share_source=None):
+        self.share_source = share_source
         self.source = source
         self.current = current
         self.directory = directory

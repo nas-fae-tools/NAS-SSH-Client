@@ -25,8 +25,8 @@ from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 from PyInstaller.utils.win32 import versioninfo
 import pefile
 
-NOW = datetime.datetime(2026, 10, 13, 12, 34)
-NEW = '2.11.2026.1013-1234'
+NOW = datetime.datetime(2026, 10, 14, 12, 34)
+NEW = '2.11.2026.1014-1234'
 
 
 def resource_map(path):
@@ -91,7 +91,7 @@ class PackageTests(unittest.TestCase):
         self.assertIn('update-notice-modal', self.original.extract(r'public\index.html').decode('utf-8'))
 
     def test_real_versions_numeric_and_strings(self):
-        self.assertRegex(self.version, r'^2\.11\.2026\.1013-\d{4}$')
+        self.assertRegex(self.version, r'^2\.11\.2026\.1014-\d{4}$')
         with pefile.PE(str(self.package)) as pe:
             self.assertTrue(pe.VS_FIXEDFILEINFO)
             for fixed in pe.VS_FIXEDFILEINFO:
@@ -168,7 +168,7 @@ class PackageTests(unittest.TestCase):
         with self.assertRaises(r.RebuildError):
             r.verify_base(self.base, self.signed_file(manifest))
         with self.assertRaises(r.RebuildError):
-            r._version_patch(self.boot, '2.09.2026.1013-1106', NOW)
+            r._version_patch(self.boot, '2.09.2026.1014-1106', NOW)
 
     def test_rejects_signed_same_version211(self):
         with self.assertRaises(r.RebuildError):
@@ -222,7 +222,7 @@ class PackageTests(unittest.TestCase):
 
     def test_rejects_other_date_existing_output_wrong_key(self):
         with self.assertRaises(r.RebuildError):
-            r._version_patch(self.boot, self.old, datetime.datetime(2026, 10, 14))
+            r._version_patch(self.boot, self.old, datetime.datetime(2026, 10, 15))
         (self.directory / r.PACKAGE_NAME).write_bytes(b'existing')
         with self.assertRaises(r.RebuildError):
             r.rebuild(self.base, self.base_manifest, self.directory, self.key, now=NOW)

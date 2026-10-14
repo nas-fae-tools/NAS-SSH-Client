@@ -20,11 +20,11 @@ from rebuild_v210 import (
 )
 
 # 维护者2026-10-13明确授权测试双版同步启动弹窗；旧基底完整保留在发布备份。
-BASE_SHA256 = 'ca11d9ca5874da3acb841eaba57727bb8daf6642616065f7d7fe11fc1477b40a'
+BASE_SHA256 = '918f95f966d488b78a47b2cb0f47dd195b99544176e57834a0933bef2f004e13'
 VERSION = '2.11'
 PACKAGE_NAME = 'ugreen-NAS-SSH-Client-v2.11.exe'
-NOTES = '2026-10-13授权测试双版同步：与当前v2.10功能完全相同，包含下载按钮高亮、启动主动弹窗及成功后清理本次bak（失败仍保留）；仅提升版本标识验证直接升级最新版。仅LAN，无VPS。'
-NUMERIC = (2, 11, 2026, 1013)
+NOTES = '2026-10-14授权双版测试：与同步v2.10功能完全相同，局域网优先，LAN失败回落SSH专用匿名分享并动态发现cn节点。无需NAS登录，保持强签名、同包hash回落和取消保护；包含启动弹窗、下载高亮、成功清bak及失败回滚，仅提升版本标识用于测试在线升级，无VPS。'
+NUMERIC = (2, 11, 2026, 1014)
 
 
 def _check_versions(resources, expected, short):
@@ -77,7 +77,7 @@ def _version_patch(bootloader, old_version, now=None):
     _require(re.fullmatch(r'2\.10\.2026\.\d{3,4}-\d{4}', old_version),
              '仅允许 v2.10 升级，拒绝旧版或同版')
     now = now or datetime.datetime.now()
-    _require(now.date() == datetime.date(2026, 10, 13), '当前日期超出授权数值版本日期')
+    _require(now.date() == datetime.date(2026, 10, 14), '当前日期超出授权数值版本日期')
     new_version = f'2.11.{now.year}.{now.month}{now.day:02d}-{now:%H%M}'
     resources, protected, end = _pe_snapshot(bootloader)
     _check_versions(resources, old_version, (2, 10))
