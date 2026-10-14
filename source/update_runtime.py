@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 import updater
+from share_source import DEFAULT_SHARE_SOURCE
 
 _LOG = logging.getLogger(__name__)
 _NAS_PREFIXES = tuple('/api/' + name for name in (
@@ -56,7 +57,8 @@ class UpdateRuntime:
         updater.parse_version(self.current)
         self.client = updater.UpdateClient(
             source=settings.get('lan_update_source', updater.DEFAULT_SOURCE),
-            current=self.current, directory=self.data_dir / 'updates' / 'downloads')
+            current=self.current, directory=self.data_dir / 'updates' / 'downloads',
+            share_source=DEFAULT_SHARE_SOURCE)
         self.auto_delay = auto_delay
         self.auto_interval = auto_interval
         self.drain_timeout = drain_timeout
@@ -119,7 +121,7 @@ class UpdateRuntime:
         value = self.client.status()
         value.update(self._display)
         value.update(busy=self._busy(), current=self.current,
-                     source=self.client.source, token=self.token,
+                     source=value.get('source') or self.client.source, token=self.token,
                      preparing=self.preparing, committed=self._committed,
                      auto_check_enabled=self.settings.get('auto_update_check', True) is not False,
                      blockers=self._blockers(),

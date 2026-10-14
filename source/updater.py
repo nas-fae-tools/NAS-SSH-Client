@@ -1,4 +1,4 @@
-"""仅局域网的签名更新；入口接入、退出落盘及 health 写入由主程序负责。
+"""局域网优先、固定匿名分享回落的签名更新；入口及 health 写入由主程序负责。
 
 助手入口必须放在 main 的第三方导入之前。本模块导入时只使用标准库。
 清单签名原文为 UTF-8 紧凑 JSON 数组：
@@ -35,6 +35,7 @@ MAX_MANIFEST_BYTES = 64 * 1024
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_JOB_BYTES = 128 * 1024
 CHECK_TIMEOUT = 5
+SHARE_CHECK_TIMEOUT = 20
 DOWNLOAD_TIMEOUT = 300
 READY_TIMEOUT = 30
 COMMIT_TIMEOUT = 90
@@ -270,8 +271,20 @@ def verify_package(path, manifest, public_key=PUBLIC_KEY):
 
 
 class UpdateClient:
-    def __init__(self, source=DEFAULT_SOURCE, current='2.09', directory=None, public_key=PUBLIC_KEY):
+    def __init__(self, source=DEFAULT_SOURCE, current='2.09', directory=None,
+                 public_key=PUBLIC_KEY, *, share_source=None):
         self.source = validate_source(source)
+        self.share_source = None
+        self._share = None
+        if share_source is not None:
+            from share_source import ShareError, ShareSource
+            try:
+                self._share = ShareSource(share_source)
+            except ShareError as exc:
+                raise UpdateError(f'匿名分享更新源无效：{exc}') from exc
+            self.share_source = self._share.source
+        self.selected_source = None
+        self.selected_label = ''
         self.current = parse_version(current)
         if directory is None:
             raise UpdateError('必须提供更新专用目录')
@@ -284,10 +297,51 @@ class UpdateClient:
         self._loop = None
         self._task = None
         self._status = dict(busy=False, state='idle', message='尚未检查更新',
-                            progress=0.0, available=False, version='', notes='')
+                            progress=0.0, available=False, version='', notes='',
+                            source='', source_label='', selected_source='', selected_label='',
+                            configured_lan=self.source, configured_share=self.share_source or '',
+                            warning='', error='', source_errors={})
 
     def status(self) -> dict:
-        return dict(self._status)
+        return dict(self._status, source_errors=dict(self._status['source_errors']))
+
+    def _actual_source(self, source):
+        label = '局域网更新（LAN）' if source == self.source else self._share.label
+        self._status.update(source=source, source_label=label)
+        return label
+
+    def _select_source(self, source):
+        self.selected_source = source
+        self.selected_label = self._actual_source(source)
+        self._status.update(selected_source=source, selected_label=self.selected_label)
+
+    def _fallback(self, exc):
+        self._cancelled()
+        warning = f'局域网更新失败：{exc}；正在回落到匿名分享（WAN）'
+        self._status.update(message=warning, warning=warning)
+        self._status['source_errors'][self.source] = str(exc)
+
+    async def _read_manifest(self, source):
+        self._cancelled()
+        self._actual_source(source)
+        if source == self.source:
+            data = bytearray()
+            await self._stream(self.source + 'latest.json', MAX_MANIFEST_BYTES,
+                               CHECK_TIMEOUT, lambda chunk, _: data.extend(chunk))
+            data = bytes(data)
+        else:
+            from share_source import ShareError
+            try:
+                data = await self._share.read_manifest(
+                    timeout=SHARE_CHECK_TIMEOUT, cancelled=self._cancel.is_set)
+            except ShareError as exc:
+                raise UpdateError(f'匿名分享清单读取失败：{exc}') from exc
+        self._cancelled()
+        if len(data) > MAX_MANIFEST_BYTES:
+            raise UpdateError('清单过大')
+        manifest = verify_manifest(_decode_json(data), self.public_key)
+        self._cancelled()
+        return manifest
 
     def cancel(self):
         self._cancel.set()
@@ -304,7 +358,8 @@ class UpdateClient:
         self._cancel.clear()
         self._loop = asyncio.get_running_loop()
         self._task = asyncio.current_task()
-        self._status.update(busy=True, state=state, message=message, progress=0.0)
+        self._status.update(busy=True, state=state, message=message, progress=0.0,
+                            source='', source_label='', warning='', error='', source_errors={})
 
     def _end(self):
         self._task = None
@@ -315,6 +370,8 @@ class UpdateClient:
     def _cancelled(self):
         if self._cancel.is_set():
             raise UpdateCancelled('更新已取消')
+        if self._task is not None and self._task.cancelling():
+            raise asyncio.CancelledError()
 
     async def _stream(self, url, limit, timeout, consumer):
         import aiohttp
@@ -347,75 +404,138 @@ class UpdateClient:
         self._begin('checking', '正在检查局域网更新')
         self.manifest = None
         self.downloaded_path = None
-        self._status.update(available=False, version='', notes='')
+        self.selected_source = None
+        self.selected_label = ''
+        self._status.update(available=False, version='', notes='',
+                            selected_source='', selected_label='')
         try:
-            data = bytearray()
-            await self._stream(self.source + 'latest.json', MAX_MANIFEST_BYTES,
-                               CHECK_TIMEOUT, lambda chunk, _: data.extend(chunk))
-            manifest = verify_manifest(_decode_json(bytes(data)), self.public_key)
+            source = self.source
+            try:
+                manifest = await self._read_manifest(source)
+            except (asyncio.CancelledError, UpdateCancelled):
+                raise
+            except Exception as exc:
+                self._cancelled()
+                if self._share is None:
+                    raise
+                self._fallback(exc)
+                source = self.share_source
+                manifest = await self._read_manifest(source)
+            self._cancelled()
             self.manifest = manifest
+            self._select_source(source)
             available = parse_version(manifest['version']) > self.current
             self._status.update(state='available' if available else 'current',
                                 message='发现新版本' if available else '无需更新',
-                                available=available, version=manifest['version'], notes=manifest['notes'])
+                                available=available, version=manifest['version'], notes=manifest['notes'],
+                                error='', source_errors={})
             return dict(manifest)
         except (asyncio.CancelledError, UpdateCancelled):
             self._status.update(state='cancelled', message='检查已取消')
             raise
         except Exception as exc:
-            self._status.update(state='error', message=f'检查失败：{exc}')
+            self._status['source_errors'][self._status['source']] = str(exc)
+            self._status.update(state='error', message=f'检查失败：{exc}', error=str(exc))
             raise
         finally:
             self._end()
 
+    async def _download_attempt(self, source, manifest):
+        self._cancelled()
+        self._actual_source(source)
+        self._status['progress'] = 0.0
+        _safe_path(self.directory, directory=True)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        name = f'ugreen-NAS-SSH-Client-v{manifest["version"]}-{secrets.token_hex(16)}.exe'
+        final = _safe_path(self.directory / name)
+        partial = _safe_path(self.directory / (name + '.part'))
+        digest = hashlib.sha256()
+        received = 0
+        created = False
+        try:
+            with partial.open('xb') as output:
+                created = True
+
+                def consume(chunk, total):
+                    nonlocal received
+                    self._cancelled()
+                    received += len(chunk)
+                    if received > manifest['size'] or total != received:
+                        raise UpdateError('下载响应长度超出限制或累计长度不符')
+                    output.write(chunk)
+                    digest.update(chunk)
+                    self._status['progress'] = received / manifest['size']
+
+                if source == self.source:
+                    # 哈希缓存键由客户端生成，不接受清单提供任意 URL 或凭据。
+                    package_url = self.source + manifest['package'] + '?sha256=' + manifest['sha256']
+                    total = await self._stream(package_url, manifest['size'],
+                                               DOWNLOAD_TIMEOUT, consume)
+                else:
+                    from share_source import ShareError
+                    try:
+                        total = await self._share.stream_package(
+                            manifest['package'], manifest['size'], consume,
+                            timeout=DOWNLOAD_TIMEOUT, cancelled=self._cancel.is_set)
+                    except ShareError as exc:
+                        raise UpdateError(f'匿名分享下载失败：{exc}') from exc
+                self._cancelled()
+                output.flush()
+                os.fsync(output.fileno())
+            if (total != manifest['size'] or received != manifest['size']
+                    or digest.hexdigest() != manifest['sha256']):
+                raise UpdateError('下载包长度或 SHA256 不符')
+            # 完整同步验证后才允许改名，取消不会遗留验证线程或未验证 EXE。
+            verify_package(partial, manifest, self.public_key)
+            self._cancelled()
+            _safe_path(partial, exists=True)
+            _safe_path(final)
+            os.replace(partial, final)
+            return str(final)
+        finally:
+            if created:
+                partial.unlink(missing_ok=True)
+
     async def download(self):
         self._begin('downloading', '正在下载更新')
-        partial = None
         self.downloaded_path = None
         try:
+            self._cancelled()
             if self.manifest is None:
                 raise UpdateError('请先检查更新')
             manifest = verify_manifest(self.manifest, self.public_key)
             if parse_version(manifest['version']) <= self.current:
                 raise UpdateError('禁止同版更新或降级')
-            _safe_path(self.directory, directory=True)
-            self.directory.mkdir(parents=True, exist_ok=True)
-            name = f'ugreen-NAS-SSH-Client-v{manifest["version"]}-{secrets.token_hex(16)}.exe'
-            final = self.directory / name
-            partial = self.directory / (name + '.part')
-            digest = hashlib.sha256()
-            with partial.open('xb') as output:
-                def consume(chunk, total):
-                    output.write(chunk)
-                    digest.update(chunk)
-                    self._status['progress'] = total / manifest['size']
-                # 清单哈希构成下载缓存键，防止授权测试同版本换包时命中旧缓存。
-                # 查询参数由客户端生成，不接受清单提供的任意 URL 或凭据。
-                package_url = self.source + manifest['package'] + '?sha256=' + manifest['sha256']
-                total = await self._stream(package_url, manifest['size'],
-                                           DOWNLOAD_TIMEOUT, consume)
-                output.flush()
-                os.fsync(output.fileno())
-            if total != manifest['size'] or digest.hexdigest() != manifest['sha256']:
-                raise UpdateError('下载包长度或 SHA256 不符')
-            self._cancelled()
-            # 同步验证不会遗留后台线程；取消不会与线程删除文件产生竞争。
-            verify_package(partial, manifest, self.public_key)
-            self._cancelled()
-            os.replace(partial, final)
-            partial = None
-            self.downloaded_path = str(final)
-            self._status.update(state='downloaded', message='下载及验证成功', progress=1.0)
-            return self.downloaded_path
+            source = self.selected_source or self.source
+            try:
+                result = await self._download_attempt(source, manifest)
+            except (asyncio.CancelledError, UpdateCancelled):
+                raise
+            except Exception as exc:
+                self._cancelled()
+                if source != self.source or self._share is None:
+                    raise
+                self._fallback(exc)
+                self._status['progress'] = 0.0
+                remote = await self._read_manifest(self.share_source)
+                if any(remote[key] != manifest[key] for key in _FIELDS):
+                    raise UpdateError('匿名分享清单与已选清单不一致，拒绝替换本次更新包')
+                self._cancelled()
+                source = self.share_source
+                result = await self._download_attempt(source, manifest)
+            self.downloaded_path = result
+            self._select_source(source)
+            self._status.update(state='downloaded', message='下载及验证成功', progress=1.0,
+                                error='', source_errors={})
+            return result
         except (asyncio.CancelledError, UpdateCancelled):
             self._status.update(state='cancelled', message='下载已取消')
             raise
         except Exception as exc:
-            self._status.update(state='error', message=f'下载失败：{exc}')
+            self._status['source_errors'][self._status['source']] = str(exc)
+            self._status.update(state='error', message=f'下载失败：{exc}', error=str(exc))
             raise
         finally:
-            if partial is not None:
-                partial.unlink(missing_ok=True)
             self._end()
 
 
