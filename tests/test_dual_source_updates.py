@@ -209,7 +209,9 @@ class DualSourceTests(unittest.IsolatedAsyncioTestCase):
                 self.assert_success(path, share.DEFAULT_SHARE_SOURCE)
                 self.assertEqual([source for source, _ in self.attempts],
                                  [u.DEFAULT_SOURCE, share.DEFAULT_SHARE_SOURCE])
-                self.assertNotEqual(self.attempts[0][1], self.attempts[1][1])
+                # v2.13: 下载包改按清单 SHA-256 确定性命名，两次尝试共用同一
+                # part 路径；「新鲜起点」由尝试开始时的 unlink + 'xb' 独占创建保证。
+                self.assertEqual(self.attempts[0][1], self.attempts[1][1])
                 self.assertNotEqual(self.manifest['sig'], self.wan_manifest['sig'])
                 self.assertIn('回落', self.client.status()['warning'])
                 Path(path).unlink()

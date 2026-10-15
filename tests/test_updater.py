@@ -147,6 +147,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.started = asyncio.Event()
         self.finish = asyncio.Event()
         self.external = 0
+        self.package_hits = 0
         self.runner = web.AppRunner(self.application())
         await self.runner.setup()
         self.site = web.TCPSite(self.runner, '127.0.0.1', 0)
@@ -188,6 +189,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         return web.Response(body=u._json_bytes(self.manifest))
 
     async def handle_package(self, request):
+        self.package_hits += 1
         self.last_package_query = dict(request.query)
         if self.mode == 'redirect':
             return web.Response(status=307, headers={'Location': 'http://8.8.8.8/evil.exe'})
@@ -238,6 +240,53 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.status()['progress'], 1.0)
         self.assertFalse(self.client.status()['busy'])
         self.assertFalse(list(self.root.rglob('*.part')))
+
+    async def test_download_reuses_cached_package(self):
+        """v2.13: 重复点击下载不再整包重拉——同内容包只从服务器拉一次。"""
+        with mock.patch.object(u, '_read_pe_info', return_value=pe_info()):
+            await self.client.check()
+            first = await self.client.download()
+            second = await self.client.download()
+        self.assertEqual(Path(first), Path(second))
+        self.assertEqual(self.package_hits, 1)
+        exes = list(self.root.rglob('*.exe'))
+        self.assertEqual(len(exes), 1, '不得堆积随机名重复副本')
+        self.assertEqual(Path(first).read_bytes(), DATA)
+        self.assertEqual(self.client.status()['state'], 'downloaded')
+
+    async def test_download_cleans_duplicate_copies(self):
+        """v2.13: 历史随机名堆积的同内容副本在下载后自动清理。"""
+        downloads = self.root / 'updates'
+        downloads.mkdir(parents=True, exist_ok=True)
+        dup = downloads / 'ugreen-NAS-SSH-Client-v2.10-deadbeefdeadbeefdeadbeefdeadbeef.exe'
+        dup.write_bytes(DATA)
+        with mock.patch.object(u, '_read_pe_info', return_value=pe_info()):
+            await self.client.check()
+            await self.client.download()
+        self.assertFalse(dup.exists())
+
+    async def test_corrupt_cached_package_is_redownloaded(self):
+        """v2.13: 缓存包损坏（大小同但哈希不符）时必须重新下载覆盖。"""
+        downloads = self.root / 'updates'
+        downloads.mkdir(parents=True, exist_ok=True)
+        manifest = self.manifest
+        bad = downloads / (f'ugreen-NAS-SSH-Client-v{manifest["version"]}'
+                           f'-{manifest["sha256"][:32]}.exe')
+        bad.write_bytes(b'x' * manifest['size'])
+        with mock.patch.object(u, '_read_pe_info', return_value=pe_info()):
+            await self.client.check()
+            result = await self.client.download()
+        self.assertEqual(Path(result).read_bytes(), DATA)
+        self.assertEqual(self.package_hits, 1)
+
+    def test_target_name_pattern(self):
+        """v2.13: 目标名放宽——分发改名 NAS-SSH-Client*.exe 也可安全更新。"""
+        self.assertTrue(u._TARGET.fullmatch('ugreen-NAS-SSH-Client.exe'))
+        self.assertTrue(u._TARGET.fullmatch('UGREEN-nas-ssh-client-v2.10.EXE'))
+        self.assertTrue(u._TARGET.fullmatch('NAS-SSH-Client.exe'))
+        self.assertTrue(u._TARGET.fullmatch('NAS-SSH-Client-v2.12.exe'))
+        self.assertFalse(u._TARGET.fullmatch('client.exe'))
+        self.assertFalse(u._TARGET.fullmatch('NAS-SSH-Client-backup.exe'))
 
     async def test_cross_major_directly_downloads_latest(self):
         self.manifest = signed(version='4.20')
