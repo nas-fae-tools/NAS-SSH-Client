@@ -114,10 +114,14 @@ const DeviceInfo = (() => {
     html += '<div class="dev-row"><span class="k">设备型号</span><span class="v" data-key="model"></span></div>';
     html += '<div class="dev-row"><span class="k">设备名称</span><span class="v" data-key="name"></span></div>';
     html += '<div class="dev-row"><span class="k">内核</span><span class="v" data-key="uname"></span></div>';
+    // v2.12: 固件版本（/etc/os-release OS_VERSION，如 1.20.0.0142）
+    html += '<div class="dev-row"><span class="k">固件版本</span><span class="v" data-key="fwver"></span></div>';
     html += '</div>';
 
     html += '<div class="dev-card">';
     html += '<div class="dev-row"><span class="k">CPU</span><span class="v" data-key="cpu"></span></div>';
+    // v2.12: CPU 实时利用率（/proc/stat 双采样差值）
+    html += '<div class="dev-row"><span class="k">CPU 利用率</span><span class="v" data-key="cpu-usage"></span></div>';
     html += '</div>';
 
     // v1.43: UPS 状态卡片（绿联 /etc/nut/ups_server.json / upsc 采集，见后端 get_device_info）
@@ -180,7 +184,18 @@ const DeviceInfo = (() => {
     set('model', d.model || '-');
     set('name', d.name || '-');
     set('uname', d.uname || '-');
+    set('fwver', d.fw_version || '-');
     set('cpu', cpu);
+    // v2.12: CPU 利用率着色（阈值与负载条一致：≥75% 预警、≥90% 危险）
+    const cuEl = box.querySelector('[data-key="cpu-usage"]');
+    if (cuEl) {
+      if (d.cpu_usage === "" || d.cpu_usage == null) {
+        cuEl.textContent = "-";
+      } else {
+        cuEl.textContent = d.cpu_usage + " %";
+        cuEl.style.color = d.cpu_usage >= 90 ? "#ef4444" : (d.cpu_usage >= 75 ? "#e8a33d" : "#22c55e");
+      }
+    }
 
     // v1.43: UPS 字段填充
     if (d.ups_available !== false && d.ups_connected) {
