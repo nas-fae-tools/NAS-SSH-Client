@@ -4,12 +4,15 @@ from datetime import datetime
 import os
 
 # ---------- 自动生成 Windows 版本信息资源文件 ----------
-# 用打包时的日期+时间作为版本号，方便在 exe 属性 -> 详细信息 里区分不同构建。
-# 字符串版本: 1.0.2026.0823-0132
-# 数字版本:  (1, 0, 823, 132)   (每个字段 0-65535，取 月日 / 时分)
+# v2.12: 版本号改为「发布版本.构建时间」方案（如 2.12.20261015-1003）。
+# 旧方案 1.0.%Y.%m%d-%H%M 会让左上角徽标显示 v1.0、并破坏在线更新链的
+# current 推断（两处都取 FileVersion 前两段）；此前 2.x 版本号依赖发布链
+# rebuild 脚本后处理回写，全量重打包会丢失。发版时手动递增 CLIENT_VER。
+CLIENT_VER = "2.12"
 BUILD_TIME = datetime.now()
-VER_STR = BUILD_TIME.strftime("1.0.%Y.%m%d-%H%M")
-VER_TUPLE = (1, 0, int(BUILD_TIME.strftime("%m%d")), int(BUILD_TIME.strftime("%H%M")))
+VER_STR = "{0}.{1}".format(CLIENT_VER, BUILD_TIME.strftime("%Y%m%d-%H%M"))
+VER_TUPLE = (int(CLIENT_VER.split(".")[0]), int(CLIENT_VER.split(".")[1]),
+             int(BUILD_TIME.strftime("%m%d")), int(BUILD_TIME.strftime("%H%M")))
 
 VERSION_TXT = os.path.join(os.getcwd(), "version.txt")
 with open(VERSION_TXT, "w", encoding="utf-8") as f:

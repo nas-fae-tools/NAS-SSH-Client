@@ -306,7 +306,7 @@ class UpdateClient:
         return dict(self._status, source_errors=dict(self._status['source_errors']))
 
     def _actual_source(self, source):
-        label = '局域网更新（LAN）' if source == self.source else self._share.label
+        label = '在线更新（局域网源）' if source == self.source else self._share.label
         self._status.update(source=source, source_label=label)
         return label
 
@@ -317,7 +317,7 @@ class UpdateClient:
 
     def _fallback(self, exc):
         self._cancelled()
-        warning = f'局域网更新失败：{exc}；正在回落到匿名分享（WAN）'
+        warning = f'在线更新失败：{exc}；正在回落到备用源（匿名分享）'
         self._status.update(message=warning, warning=warning)
         self._status['source_errors'][self.source] = str(exc)
 
@@ -401,7 +401,7 @@ class UpdateClient:
                 return total
 
     async def check(self):
-        self._begin('checking', '正在检查局域网更新')
+        self._begin('checking', '正在检查在线更新')
         self.manifest = None
         self.downloaded_path = None
         self.selected_source = None
