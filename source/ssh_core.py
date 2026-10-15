@@ -897,6 +897,15 @@ class Session:
         'n=$(upsc -l localhost 2>/dev/null | head -n 1); '
         '[ -n "$n" ] && upsc "$n" 2>/dev/null | '
         "grep -E '^(device\\.(model|type|mfr|manufacturer)|ups\\.(model|vendor|type)|battery\\.(charge|runtime))[:=]'",
+        # v2.12: 固件版本——/etc/os-release 的 OS_VERSION（UGOS 固件号，如 1.20.0.0142）
+        "echo __NSSH38_26__",
+        "grep -E '^OS_VERSION=' /etc/os-release 2>/dev/null",
+        # v2.12: CPU 利用率——/proc/stat 两次采样（间隔 1s）取差值计算占用百分比
+        "echo __NSSH38_27__",
+        "grep -m1 '^cpu ' /proc/stat 2>/dev/null",
+        "sleep 1",
+        "echo __NSSH38_28__",
+        "grep -m1 '^cpu ' /proc/stat 2>/dev/null",
     ])
     _DEVINFO_MARK_RE = re.compile(r"^__NSSH38_(\d+)__\s*$", re.M)
 
@@ -954,11 +963,49 @@ class Session:
             "disk_mounts": [],
             "uglink": "",
             "uname": "",
+            "fw_version": "",
+            "cpu_usage": "",
         }
 
         # --- 内核版本（uname -sr 更简洁）---
         try:
             info["uname"] = (S(0) if not seq_mode else await _run("uname -sr 2>/dev/null")).strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+        # --- v2.12 固件版本（/etc/os-release 的 OS_VERSION，UGOS 固件号如 1.20.0.0142）---
+        try:
+            out = (S(26) if not seq_mode
+                   else await _run("grep -E '^OS_VERSION=' /etc/os-release 2>/dev/null")).strip()
+            m = _re.search(r"^OS_VERSION\s*=\s*(\S+)\s*$", out, _re.M)
+            if m:
+                info["fw_version"] = m.group(1).strip()
+        except Exception:  # noqa: BLE001
+            pass
+
+        # --- v2.12 CPU 利用率（/proc/stat 两次采样差值；idle+iowait 计入空闲）---
+        try:
+            if seq_mode:
+                s1 = (await _run("grep -m1 '^cpu ' /proc/stat")).strip()
+                await asyncio.sleep(1)
+                s2 = (await _run("grep -m1 '^cpu ' /proc/stat")).strip()
+            else:
+                s1 = S(27).strip()
+                s2 = S(28).strip()
+
+            def _cpu_times(line: str) -> list:
+                if not line.startswith("cpu"):
+                    return []
+                return [int(v) for v in line.split()[1:] if v.isdigit()]
+
+            t1, t2 = _cpu_times(s1), _cpu_times(s2)
+            if len(t1) >= 4 and len(t2) >= 4:
+                d_total = sum(t2) - sum(t1)
+                d_idle = (t2[3] + (t2[4] if len(t2) > 4 else 0)) - \
+                         (t1[3] + (t1[4] if len(t1) > 4 else 0))
+                if d_total > 0:
+                    usage = (d_total - d_idle) * 100.0 / d_total
+                    info["cpu_usage"] = round(max(0.0, min(100.0, usage)), 1)
         except Exception:  # noqa: BLE001
             pass
 
@@ -1050,6 +1097,10 @@ class Session:
                 if model_m:
                     info["ugreen_model"] = model_m.group(1).strip()
                     info["name"] = info["ugreen_model"]
+                    # v2.12: 官方简称同时作为「设备型号」展示值——ARM 机型无绿联专用
+                    # 型号文件，device-tree 只给板级长串（如 UGREEN RK3588C DH4300Plus
+                    # Board _NSSH38.1.0），可读性差且与官方型号不一致
+                    info["model"] = info["ugreen_model"]
                 if name_m and not info["name"]:
                     info["name"] = name_m.group(1).strip()
         except Exception:  # noqa: BLE001
@@ -1064,13 +1115,22 @@ class Session:
                 "DXP2800 GT", "DH2600", "DH2300", "DH4300 Plus", "DX4700+", "DX4700",
                 "DX4600 Pro", "DX4600+", "DX4600",
             )
+
+            # v2.12: 归一化匹配——板级/DMI 字符串常见变体：无空格（DH4300Plus）、
+            # 下划线（DXP4800_PLUS）、连字符（DXP4800-PLUS），去掉分隔符再比大小写
+            def _norm_model(s: str) -> str:
+                return _re.sub(r"[\s_\-]+", "", s or "").lower()
+
             model_full = info.get("model") or ""
+            model_norm = _norm_model(model_full)
             # 按长度降序，优先匹配最长最具体的型号（如 DX4700+ 先于 DX4700）
             for cand in sorted(UGREEN_MODELS, key=len, reverse=True):
-                if cand in model_full:
+                if _norm_model(cand) in model_norm:
                     info["ugreen_model"] = cand
                     # 设备名称也优先用绿联型号简称
                     info["name"] = cand
+                    # v2.12: 型号展示同步用官方简称，板级长串不再直接暴露
+                    info["model"] = cand
                     break
 
         # --- CPU ---
