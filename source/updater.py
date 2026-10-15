@@ -44,7 +44,9 @@ HEALTH_TIMEOUT = 60
 HEALTH_STABLE_SECONDS = 3
 CHUNK_SIZE = 64 * 1024
 _VERSION = re.compile(r'(0|[1-9][0-9]{0,4})\.([0-9]{1,5})\Z')
-_TARGET = re.compile(r'ugreen-NAS-SSH-Client(?:-v[0-9]+\.[0-9]+)?\.exe\Z', re.I)
+# v2.13: 放宽目标名——允许分发场景把客户端改名为 NAS-SSH-Client*.exe（ugreen- 前缀可选）；
+# 交接安全性由「sys.executable == target + 包验签 + job 目标一致」保证，不依赖文件名前缀。
+_TARGET = re.compile(r'(?:ugreen-)?NAS-SSH-Client(?:-v[0-9]+\.[0-9]+)?\.exe\Z', re.I)
 _FIELDS = ('product', 'version', 'package', 'size', 'sha256', 'notes')
 
 
@@ -180,6 +182,49 @@ def _hash_file(path) -> str:
                 raise UpdateError('读取中文件大小超出限制')
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _matches_manifest(path, manifest) -> bool:
+    """v2.13: 大小 + SHA-256 双校验；任何异常/不一致一律 False（绝不复用坏包）。"""
+    try:
+        if path.stat().st_size != manifest['size']:
+            return False
+        return _hash_file(path) == manifest['sha256']
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _reuse_cached_package(final, manifest, public_key) -> bool:
+    """v2.13: 已存在同内容下载包时直接复用——重复点击「下载更新」不再整包重拉。
+
+    与正常下载完成后完全同级的校验（size + SHA-256 + 签名级 verify_package），
+    任何一步失败都返回 False，由本次下载流程重新拉取并覆盖。
+    """
+    if not final.is_file():
+        return False
+    if not _matches_manifest(final, manifest):
+        return False
+    try:
+        verify_package(final, manifest, public_key)
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
+def _cleanup_duplicate_packages(final, manifest) -> None:
+    """v2.13: 清理 downloads 目录中与当前包字节完全相同的其它副本。
+
+    历史版本用随机后缀命名下载包，重复下载会在目录里堆积多个 20MB 副本；
+    这里只删除「大小 + SHA-256 与当前清单完全一致」的冗余文件，其它内容保守保留。
+    """
+    try:
+        for cand in final.parent.glob('ugreen-NAS-SSH-Client-*.exe'):
+            if cand == final or not cand.is_file():
+                continue
+            if _matches_manifest(cand, manifest):
+                cand.unlink()
+    except OSError:
+        pass
 
 
 def _read_pe_info(path) -> dict:
@@ -446,9 +491,16 @@ class UpdateClient:
         self._status['progress'] = 0.0
         _safe_path(self.directory, directory=True)
         self.directory.mkdir(parents=True, exist_ok=True)
-        name = f'ugreen-NAS-SSH-Client-v{manifest["version"]}-{secrets.token_hex(16)}.exe'
+        # v2.13: 下载包按清单 SHA-256 确定性命名——同一个包永远落在同一文件名上。
+        # 重复点击「下载更新」时直接复用已验证的本地包，不再整包重拉、不再堆积随机名副本。
+        name = f'ugreen-NAS-SSH-Client-v{manifest["version"]}-{manifest["sha256"][:32]}.exe'
         final = _safe_path(self.directory / name)
         partial = _safe_path(self.directory / (name + '.part'))
+        partial.unlink(missing_ok=True)
+        if _reuse_cached_package(final, manifest, self.public_key):
+            self._status['progress'] = 1.0
+            _cleanup_duplicate_packages(final, manifest)
+            return str(final)
         digest = hashlib.sha256()
         received = 0
         created = False
@@ -491,6 +543,8 @@ class UpdateClient:
             _safe_path(partial, exists=True)
             _safe_path(final)
             os.replace(partial, final)
+            # v2.13: 顺手清掉历史随机名残留的同内容副本（含旧版堆积）
+            _cleanup_duplicate_packages(final, manifest)
             return str(final)
         finally:
             if created:
@@ -789,7 +843,7 @@ def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOUR
     source = validate_source(server_url)
     target = _safe_path(target, exists=True)
     if not _TARGET.fullmatch(target.name):
-        raise UpdateError('目标必须是 ugreen-NAS-SSH-Client 前缀 EXE')
+        raise UpdateError('目标必须是 NAS-SSH-Client 命名的 EXE（文件名被改动则无法安全更新）')
     if not getattr(sys, 'frozen', False) or _safe_path(sys.executable, exists=True) != target:
         raise UpdateError('交接只能由目标单 EXE 自身发起')
     old_version = _product_info(target)['FileVersion']
