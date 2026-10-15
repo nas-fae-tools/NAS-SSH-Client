@@ -280,7 +280,7 @@ class UpdateRuntime:
     def _launch_client(self, action, *, automatic=False):
         self._cancel_requested = False
         self._display = dict(state='checking' if action == 'check' else 'downloading',
-                             message='正在检查局域网更新' if action == 'check' else '正在下载更新')
+                             message='正在检查在线更新' if action == 'check' else '正在下载更新')
         self._client_task = asyncio.create_task(self._run_client(action, automatic))
 
     async def _run_client(self, action, automatic):
@@ -290,12 +290,12 @@ class UpdateRuntime:
         except (asyncio.CancelledError, updater.UpdateCancelled):
             self._display = dict(state='cancelled', message='更新操作已取消')
         except Exception as exc:
-            self._display = dict(state='error', message=f'局域网更新失败：{exc}')
+            self._display = dict(state='error', message=f'在线更新失败：{exc}')
             if automatic:
                 try:
-                    boot_log(f'自动检查局域网更新失败：{exc}，不影响正常使用')
+                    boot_log(f'自动检查在线更新失败：{exc}，不影响正常使用')
                 except Exception:
-                    _LOG.warning('自动检查局域网更新失败：%s，不影响正常使用', exc)
+                    _LOG.warning('自动检查在线更新失败：%s，不影响正常使用', exc)
 
     async def _post_apply(self, request):
         body = await self._body(request)

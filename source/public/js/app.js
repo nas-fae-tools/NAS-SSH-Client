@@ -2222,12 +2222,13 @@
     } catch (e) { /* 版本号获取失败则不显示标签 */ }
   }
 
-  // v2.10：仅局域网签名更新；只新增设置入口，不改其它界面。
+  // v2.12：签名在线更新（局域网源优先、匿名分享回落）；设置面板文案同步改为在线更新。
+  // v2.12：更新状态不再持续轮询——启动时请求一次、打开设置面板时请求一次，
+  // 仅当更新操作进行中（检查中/下载中）或新版提示尚未展示时才跟随进度轮询。
   let updateSnapshot = null;
   let updateNoticeVersion = "";
   let updateRequestPending = false;
   let updateStatusPending = false;
-  const updateStartupPollingUntil = Date.now() + 60000;
   const updateNoticeModal = document.getElementById("update-notice-modal");
   let updateNoticePreviousFocus = null;
   function closeUpdateNotice() {
@@ -2343,12 +2344,14 @@
   });
   async function init() {
     await checkHealth();
+    // v2.12: 启动时仅检查一次；不再持续轮询（打开设置面板/手动检查/更新操作各自触发单次请求）
     refreshUpdateStatus();
+    // v2.12: 唯一的跟随轮询——仅当更新操作进行中（驱动进度条）或新版提示被其它
+    // 弹窗暂时挡住尚未展示时运行；空闲（无更新/已提示）时零请求
     setInterval(() => {
-      if (Date.now() < updateStartupPollingUntil || settingsModal.classList.contains("show") ||
-          !updateSnapshot || updateSnapshot.busy || (updateSnapshot.available && updateSnapshot.version !== updateNoticeVersion)) refreshUpdateStatus();
+      if (updateSnapshot && (updateSnapshot.busy ||
+          (updateSnapshot.available && updateSnapshot.version && updateSnapshot.version !== updateNoticeVersion))) refreshUpdateStatus();
     }, 1000);
-    setInterval(refreshUpdateStatus, 30000);
     initVersionBadge();
     // 先载入保存的排序，再恢复服务端已有会话（程序未退出时刷新页面可保留）
     loadOrder();

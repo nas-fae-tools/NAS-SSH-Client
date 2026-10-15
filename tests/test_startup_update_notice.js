@@ -29,7 +29,7 @@ const settingsCode = extract(source,
   '  const settingsModal = document.getElementById("settings-modal");',
   '  document.getElementById("btn-settings").addEventListener("click", openSettingsModal);');
 const updateCode = extract(source,
-  '  // v2.10：仅局域网签名更新；只新增设置入口，不改其它界面。',
+  '  // v2.12：签名在线更新（局域网源优先、匿名分享回落）；设置面板文案同步改为在线更新。',
   '  async function init() {');
 const initCode = extract(source, '  async function init() {', '  init();\n})();');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -209,7 +209,9 @@ function assertNotice(h, expected = true) {
 
 test('严格提取真实 marker、完整 init 和 HTML modal', () => {
   assert.match(initCode, /setInterval\(\(\) => \{/);
-  assert.match(initCode, /setInterval\(refreshUpdateStatus, 30000\)/);
+  assert.match(initCode, /updateSnapshot\.busy/);
+  assert.doesNotMatch(initCode, /setInterval\(refreshUpdateStatus, 30000\)/, '30 秒无条件兜底轮询必须移除');
+  assert.doesNotMatch(source, /updateStartupPollingUntil/, '启动 60 秒轮询窗口必须移除');
   assert.match(initCode, /setInterval\(checkHealth, 15000\)/);
   assert.throws(() => extract('a a z', 'a', 'z'), /不唯一/);
   assert.throws(() => extract('a', 'a', 'z'), /缺少结束/);
@@ -221,52 +223,60 @@ test('严格提取真实 marker、完整 init 和 HTML modal', () => {
   assert.ok(harness());
 });
 
-test('设置关闭时启动 idle → busy → available，60 秒内主动刷新并显示', async () => {
+test('启动仅请求一次，有新版直接提示；提示后空闲零请求', async () => {
   const h = harness();
-  h.queue(idle(), idle({ state: 'checking', busy: true }), available());
+  h.queue(available());
   await h.start();
   assert.equal(h.get('settings-modal').classList.contains('show'), false);
   assert.equal(h.statusCalls().length, 1);
-  assertNotice(h, false);
-  await h.advance(1000);
-  assert.equal(h.statusCalls().length, 2);
-  assertNotice(h, false);
-  await h.advance(1000);
-  assert.equal(h.statusCalls().length, 3);
   assertNotice(h);
   assert.equal(h.get('update-notice-notes').textContent, '测试更新说明');
   assert.equal(h.get('update-notice-go').focusCount, 1);
   assert.equal(h.storage.get(key()), 'shown');
-  await h.advance(57000);
-  assert.equal(h.statusCalls().length, 60, '59 秒仍主动轮询，30 秒两个定时器请求应合并');
-  assert.equal(h.get('update-notice-modal').showCount, 1);
+  await h.advance(60000);
+  assert.equal(h.statusCalls().length, 1, '提示展示后空闲零轮询');
   h.assertPassive();
 });
 
-test('60 秒后 idle 不再每秒刷新，30 秒兜底轮询仍在', async () => {
+test('启动后空闲零请求（60 秒窗口与 30 秒兜底轮询已移除）', async () => {
   const h = harness();
+  h.queue(idle());
   await h.start();
-  await h.advance(59000);
-  assert.equal(h.statusCalls().length, 60);
-  await h.advance(1000);
-  assert.equal(h.statusCalls().length, 61);
-  await h.advance(29000);
-  assert.equal(h.statusCalls().length, 61);
-  await h.advance(1000);
-  assert.equal(h.statusCalls().length, 62);
+  assert.equal(h.statusCalls().length, 1);
+  await h.advance(89000);
+  assert.equal(h.statusCalls().length, 1);
   assertNotice(h, false);
 });
 
-test('60 秒后 busy 仍主动轮询直到 available', async () => {
+test('打开设置面板触发一次请求，刷新到 available 后提示被设置面板抑制', async () => {
+  const h = harness();
+  h.queue(idle(), available());
+  await h.start();
+  assert.equal(h.statusCalls().length, 1);
+  assertNotice(h, false);
+  await h.advance(60000);
+  assert.equal(h.statusCalls().length, 1, '空闲时零轮询');
+  h.run('openSettingsModal()');
+  await settle();
+  assert.equal(h.statusCalls().length, 2, '打开设置应请求一次');
+  assert.equal(h.storage.get(key()), 'shown');
+  await h.advance(5000);
+  assert.equal(h.statusCalls().length, 2, '设置关闭后同版本不再轮询');
+});
+
+test('busy 期间每秒跟随进度，available 提示后即停', async () => {
   const h = harness();
   h.queue(idle({ busy: true, state: 'checking' }));
   await h.start();
-  await h.advance(60000);
-  const before = h.statusCalls().length;
+  assert.equal(h.statusCalls().length, 1);
+  await h.advance(5000);
+  assert.equal(h.statusCalls().length, 6);
   h.queue(available());
   await h.advance(1000);
-  assert.equal(h.statusCalls().length, before + 1);
+  assert.equal(h.statusCalls().length, 7);
   assertNotice(h);
+  await h.advance(3000);
+  assert.equal(h.statusCalls().length, 7, '提示后不再轮询');
 });
 
 test('点击稍后关闭并恢复焦点，同版本持续刷新不重复', async () => {
@@ -328,15 +338,15 @@ test('网络拒绝、JSON 错误及 ok=false 均静默，并可重试恢复', as
   for (let i = 0; i < 3; i++) {
     assertNotice(h, false);
     assert.equal(h.run('updateStatusPending'), false);
-    await h.advance(1000);
+    await h.refresh();
   }
   assertNotice(h, false);
-  await h.advance(1000);
+  await h.refresh();
   assertNotice(h);
   assert.deepEqual(h.toasts, []);
 });
 
-test('其它 modal 占用时延迟，不提前记已读；关闭后每秒轮询提示', async () => {
+test('其它 modal 占用时延迟展示，跟随轮询直到可提示', async () => {
   const h = harness();
   h.get('del-modal').classList.add('show');
   h.queue(available());
@@ -345,6 +355,7 @@ test('其它 modal 占用时延迟，不提前记已读；关闭后每秒轮询�
   assertNotice(h, false);
   assert.equal(h.storage.size, 0);
   assert.equal(h.run('updateNoticeVersion'), '');
+  assert.ok(h.statusCalls().length > 10, '提示被挡住期间保持跟随轮询');
   h.get('del-modal').classList.remove('show');
   await h.advance(1000);
   assertNotice(h);
@@ -436,7 +447,7 @@ test('fetch Promise 未完成时初始化、每秒及兜底轮询不重入', asy
   assert.equal(h.run('updateStatusPending'), false);
   assertNotice(h);
   await h.advance(1000);
-  assert.equal(h.statusCalls().length, 2);
+  assert.equal(h.statusCalls().length, 1, '提示后空闲零请求');
 });
 
 test('json Promise 未完成时也不重入，完成后释放锁', async () => {
@@ -452,10 +463,10 @@ test('json Promise 未完成时也不重入，完成后释放锁', async () => {
   assert.equal(h.run('updateStatusPending'), false);
   assertNotice(h);
   await h.advance(1000);
-  assert.equal(h.statusCalls().length, 2);
+  assert.equal(h.statusCalls().length, 1, '提示后空闲零请求');
 });
 
-test('挂起请求拒绝后释放锁，下一轮正常恢复', async () => {
+test('挂起请求拒绝后释放锁，手动重试恢复正常', async () => {
   const pending = deferred();
   const h = harness();
   h.queue(() => pending.promise);
@@ -466,7 +477,7 @@ test('挂起请求拒绝后释放锁，下一轮正常恢复', async () => {
   assert.equal(h.run('updateStatusPending'), false);
   assertNotice(h, false);
   h.queue(available());
-  await h.advance(1000);
+  await h.refresh();
   assert.equal(h.statusCalls().length, 2);
   assertNotice(h);
   assert.deepEqual(h.toasts, []);
@@ -486,16 +497,21 @@ test('更新操作进行中不弹，完成后再提示', async () => {
 
 test('busy 或无新版/空版本时不弹且不标已读', async () => {
   const h = harness();
-  h.queue(available({ busy: true }), available({ available: false }), available({ version: '' }), available());
+  h.queue(available({ busy: true }));
   await h.start();
-  for (let i = 0; i < 2; i++) {
-    assertNotice(h, false);
-    assert.equal(h.storage.size, 0);
-    await h.advance(1000);
-  }
+  await h.advance(1000);
   assertNotice(h, false);
   assert.equal(h.storage.size, 0);
-  await h.advance(1000);
+  h.queue(available({ available: false }));
+  await h.refresh();
+  assertNotice(h, false);
+  assert.equal(h.storage.size, 0);
+  h.queue(available({ version: '' }));
+  await h.refresh();
+  assertNotice(h, false);
+  assert.equal(h.storage.size, 0);
+  h.queue(available());
+  await h.refresh();
   assertNotice(h);
 });
 
