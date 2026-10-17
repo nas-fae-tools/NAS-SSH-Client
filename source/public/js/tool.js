@@ -309,6 +309,7 @@ const Tool = (() => {
           <label>逻辑卷 (LV)</label>
           <select id="snap-lv"><option value="">— 先选择卷组 —</option></select>
         </div>
+        <div class="tool-hint warn" id="snap-vg-hint" style="display:none">请先选择VG卷组。</div>
         <div class="tool-row">
           <label>快照大小</label>
           <input type="text" id="snap-size" value="9G" placeholder="如 9G（须小于 VG 空闲空间）" />
@@ -386,6 +387,9 @@ const Tool = (() => {
     }
 
     vgSel.addEventListener("change", () => {
+      // v2.14: 选了 VG 后撤掉「请先选择VG卷组」提示
+      const vgHint = document.getElementById("snap-vg-hint");
+      if (vgHint) vgHint.style.display = "none";
       const v = vgs.find((x) => x.name === vgSel.value);
       lvSel.innerHTML = '<option value="">— 选择逻辑卷 —</option>';
       if (v) {
@@ -406,13 +410,12 @@ const Tool = (() => {
 
     lvSel.addEventListener("change", updateCreateState);
 
-    // v2.14: 未选 VG 直接点 LV 下拉时给出明确提示
+    // v2.14: 未选 VG 直接点 LV 下拉 → LV 下方常驻黄色提示（不刷日志）；
+    // 选择 VG 或重新探测 LVM（面板重绘）后提示消失
     lvSel.addEventListener("mousedown", () => {
       if (!vgSel.value) {
-        if (window.Status && Status.toast) {
-          Status.toast("提示", "请先选择VG卷组", "warn", undefined, { compact: true });
-        }
-        logLine("请先选择VG卷组。", "warn");
+        const hint = document.getElementById("snap-vg-hint");
+        if (hint) hint.style.display = "block";
       }
     });
   }
