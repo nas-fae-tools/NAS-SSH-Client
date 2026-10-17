@@ -1419,22 +1419,30 @@ const Tool = (() => {
     if (p && p.active && typeof p.end === "number") {
       div.innerHTML = `
         <div class="bf-sec-title">渐进平衡（区间步进）</div>
-        <div class="bf-prog-txt ok">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
-        <div class="bf-prog-txt">每轮完成后自动 +${p.step}，跑到结束值 ${p.end} 为止；不以 relocate 0 判断停止。</div>
+        <div class="bf-prog-desc" style="color:#22c55e">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
+        <div class="bf-prog-desc">每轮完成后自动 +${p.step}，跑到结束值 ${p.end} 为止。</div>
         <div class="tool-actions"><button class="btn btn-sm btn-warn" id="btrfs-prog-stop">⏹ 停止自动步进</button></div>`;
     } else {
       div.innerHTML = `
         <div class="bf-sec-title">渐进平衡（区间步进）</div>
-        <div class="bf-ops-row">
-          <label>区间</label>
-          <input type="number" id="btrfs-prog-start" value="${p && typeof p.start === "number" ? p.start : 0}" min="0" max="100" />
-          <span>–</span>
-          <input type="number" id="btrfs-prog-end" value="${p && typeof p.end === "number" ? p.end : (st.btrfs.dusageVal || 50)}" min="0" max="100" />
-          <label>步长</label>
-          <input type="number" id="btrfs-prog-step" value="${p && typeof p.step === "number" ? p.step : 5}" min="1" max="100" />
-          <label class="bf-ck"><input type="checkbox" id="btrfs-prog-musage" ${p && p.musage ? "checked" : ""} />Metadata</label>
+        <div class="bf-prog-grid">
+          <div class="bf-prog-field">
+            <div class="bf-prog-label">① 平衡区间（dusage）</div>
+            <div class="bf-prog-ctl">
+              <input type="number" id="btrfs-prog-start" value="${p && typeof p.start === "number" ? p.start : 0}" min="0" max="100" />
+              <span>–</span>
+              <input type="number" id="btrfs-prog-end" value="${p && typeof p.end === "number" ? p.end : (st.btrfs.dusageVal || 50)}" min="0" max="100" />
+            </div>
+          </div>
+          <div class="bf-prog-field">
+            <div class="bf-prog-label">② 步长（每轮完成后递增）</div>
+            <div class="bf-prog-ctl">
+              <input type="number" id="btrfs-prog-step" value="${p && typeof p.step === "number" ? p.step : 5}" min="1" max="100" />
+              <label class="bf-ck"><input type="checkbox" id="btrfs-prog-musage" ${p && p.musage ? "checked" : ""} />Metadata</label>
+            </div>
+          </div>
         </div>
-        <div class="bf-prog-txt">从起始 dusage 逐轮平衡，每轮完成后 +步长（如 0-50 步长 5 → 0 5 10 … 50），跑到结束值为止。</div>
+        <div class="bf-prog-desc">从起始 dusage 逐轮平衡，每轮完成后 +步长（如区间 0-50、步长 5 → 依次跑 0 5 10 … 50），跑到结束值为止。</div>
         <div class="tool-actions"><button class="btn btn-sm btn-primary" id="btrfs-prog-go">🚀 开始渐进平衡</button></div>`;
     }
     ops.appendChild(div);
