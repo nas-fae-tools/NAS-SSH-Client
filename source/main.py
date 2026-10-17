@@ -1611,6 +1611,16 @@ async def api_btrfs_overview(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
+    """v2.14: 轻量 balance 总览（单次批量 SSH 往返），供前端 20 秒 watch 刷新进度百分比。"""
+    session = get_session(request.query.get("sid", ""))
+    try:
+        result = await session.get_btrfs_balance_overview()
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"balance 总览查询失败：{e}", code=502)
+    return json_ok(result)
+
+
 async def api_btrfs_balance_start(request: web.Request) -> web.Response:
     """后台启动 btrfs balance：dusage 必填（1-100），musage=1 时同步平衡元数据，full=1 全量。"""
     mount = request.query.get("mount", "")
@@ -2082,6 +2092,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/btrfs/scan", api_btrfs_scan)
     app.router.add_get("/api/btrfs/info", api_btrfs_info)
     app.router.add_get("/api/btrfs/overview", api_btrfs_overview)  # v1.81 每卷健康度 + balance 进度总览
+    app.router.add_get("/api/btrfs/balance/overview", api_btrfs_balance_overview)  # v2.14 轻量 balance 总览（20s watch）
     app.router.add_post("/api/btrfs/balance/start", api_btrfs_balance_start)
     app.router.add_get("/api/btrfs/balance/status", api_btrfs_balance_status)
     app.router.add_post("/api/btrfs/balance/cancel", api_btrfs_balance_cancel)

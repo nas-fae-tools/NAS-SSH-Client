@@ -2978,7 +2978,8 @@ class Session:
         if self.conn is None or not self.password:
             return {"ok": False, "msg": "需已连接且提供密码（sudo）才能启动 balance"}
         try:
-            dusage = max(1, min(100, int(dusage)))
+            # v2.14: 渐进链允许从 0 起步（区间 0-50 步长 5 → 0,5,10,…,50）
+            dusage = max(0, min(100, int(dusage)))
             # 已有任务在跑则拒绝（btrfs balance status 有任务时 rc==0 且输出进度；
             # v1.81 修复：无任务时部分 btrfs-progs 版本 rc==0 但输出 "No balance found"，
             # 不能据此判定已有任务）
@@ -3158,6 +3159,47 @@ class Session:
             return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"BTRFS 总览读取失败：{e}"}
+
+    async def get_btrfs_balance_overview(self) -> dict:
+        """v2.14: 轻量 balance 总览——所有卷的 btrfs balance status 合并为单次批量
+        SSH 往返，只取运行状态与百分比进度，不做 df / btrfs fi us 等重探测，
+        供前端 20 秒 watch 刷新底部「Balance 进度」卡（watch -n 20 等效）。"""
+        if self.conn is None or not self.password:
+            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能查询 balance 状态"}
+        try:
+            pairs = await self._btrfs_volume_pairs()
+            script = []
+            for i, (_, mp) in enumerate(pairs):
+                script.append(f"echo __NBAL_{i}__")
+                script.append(f"btrfs balance status {shlex.quote(mp)} 2>&1 || true")
+            rc, out = await self._sudo_capture_rc("\n".join(script))
+            if (rc is None or rc != 0) and not (out or "").strip():
+                return {"ok": False, "msg": "远程命令执行失败，SSH 连接可能已断开或已过期"}
+            parts = re.split(r"__NBAL_(\d+)__", out or "")
+            sections = {}
+            for i in range(1, len(parts) - 1, 2):
+                sections[int(parts[i])] = parts[i + 1]
+            vols = []
+            for i, (_, mp) in enumerate(pairs):
+                text = (sections.get(i) or "").strip()
+                n = re.search(r"/volume(\d+)$", mp)
+                entry = {"mount": mp, "num": n.group(1) if n else "?", "state": "none"}
+                if text and "No balance found" not in text:
+                    entry["state"] = ("running" if "is running" in text
+                                      else ("paused" if ("paused" in text or "canceled" in text)
+                                            else "active"))
+                    m = re.search(r"(\d+)\s+out of about\s+(\d+)\s+chunks balanced.*?(\d+)%\s*left",
+                                  text, re.S)
+                    if m:
+                        entry["progress"] = {"done": int(m.group(1)), "total": int(m.group(2)),
+                                             "pct": max(0, min(100, 100 - int(m.group(3))))}
+                    entry["text"] = text.splitlines()[0][:160]
+                vols.append(entry)
+            return {"ok": True, "volumes": vols}
+        except asyncio.TimeoutError:
+            return {"ok": False, "msg": "SSH 命令执行超时，远程连接可能已中断，请重新连接会话"}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "msg": f"balance 总览查询失败：{e}"}
 
     async def volume_occupants(self, mount: str) -> dict:
         """v1.95：扫描占用指定挂载点的进程，按 systemd 服务 / docker 容器 / 用户会话归并。

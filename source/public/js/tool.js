@@ -405,6 +405,16 @@ const Tool = (() => {
     });
 
     lvSel.addEventListener("change", updateCreateState);
+
+    // v2.14: 未选 VG 直接点 LV 下拉时给出明确提示
+    lvSel.addEventListener("mousedown", () => {
+      if (!vgSel.value) {
+        if (window.Status && Status.toast) {
+          Status.toast("提示", "请先选择VG卷组", "warn", undefined, { compact: true });
+        }
+        logLine("请先选择VG卷组。", "warn");
+      }
+    });
   }
 
   function renderSnapList(snaps) {
@@ -1043,11 +1053,13 @@ const Tool = (() => {
 
   function btrfsStartOverviewPoller(s) {
     btrfsStopOverviewPoller(s);
+    // v2.14: 20 秒轻量 watch（等效 watch -n 20）——只刷各卷 balance 进度百分比，
+    // 不再做 df / btrfs fi us 等重探测
     btrfsOverviewPollers[s] = setInterval(() => {
       // 仅在 btrfs 模块视图时刷新（避免后台无谓抓取）
-      if (sid() === s && ensureState(s).module === "btrfs") btrfsOverview(s, false);
+      if (sid() === s && ensureState(s).module === "btrfs") btrfsBalanceWatch(s);
       else btrfsStopOverviewPoller(s);
-    }, 5 * 60 * 1000);
+    }, 20 * 1000);
   }
 
   // v1.81：拉取每卷总览（健康度 + balance 进度），一次抓全
@@ -1107,7 +1119,30 @@ const Tool = (() => {
         + `<div class="bf-vol-head"><span class="bf-vol-name">存储空间 ${escapeHtml(v.num)}</span>${btrfsHealthBadge(v.health)}</div>`
         + `<div class="bf-vol-meta">${escapeHtml(dataTxt)}${unTxt ? " · " + escapeHtml(unTxt) : ""}</div>${msg}</div>`;
     }).join("");
-    // 底部统一进度框：每卷一行
+    renderBtrfsProgress(vols);
+    // 卡片点击 = 选中该卷 → 右侧操作面板联动（v1.82）
+    healthEl.querySelectorAll(".bf-vol-card").forEach((card) => {
+      if (card.dataset.bound) return;
+      card.dataset.bound = "1";
+      card.addEventListener("click", () => {
+        const st2 = ensureState(sid());
+        st2.btrfs.sel = card.dataset.mount;
+        healthEl.querySelectorAll(".bf-vol-card").forEach((c) => c.classList.remove("sel"));
+        card.classList.add("sel");
+        renderBtrfsOps();
+        persist();
+      });
+    });
+  }
+
+  // v2.14: 底部「Balance 进度」卡独立渲染（watch 只刷新这一块，不重绘健康卡）
+  function renderBtrfsProgress(vols) {
+    const progEl = document.getElementById("btrfs-progress");
+    if (!progEl) return;
+    if (!vols || !vols.length) {
+      progEl.innerHTML = '<div class="tool-empty-sm">暂无 balance 状态数据。</div>';
+      return;
+    }
     progEl.innerHTML = vols.map((v) => {
       const b = v.balance || {};
       let inner;
@@ -1127,19 +1162,30 @@ const Tool = (() => {
       }
       return `<div class="bf-prog-row"><div class="bf-prog-name">存储空间 ${escapeHtml(v.num)}</div>${inner}</div>`;
     }).join("");
-    // 卡片点击 = 选中该卷 → 右侧操作面板联动（v1.82）
-    healthEl.querySelectorAll(".bf-vol-card").forEach((card) => {
-      if (card.dataset.bound) return;
-      card.dataset.bound = "1";
-      card.addEventListener("click", () => {
-        const st2 = ensureState(sid());
-        st2.btrfs.sel = card.dataset.mount;
-        healthEl.querySelectorAll(".bf-vol-card").forEach((c) => c.classList.remove("sel"));
-        card.classList.add("sel");
-        renderBtrfsOps();
-        persist();
+  }
+
+  // v2.14: 20 秒轻量 watch——只拉各卷 balance 状态与百分比，合并进缓存后单刷进度卡
+  async function btrfsBalanceWatch(s) {
+    if (!s) return;
+    try {
+      const r = await fetch("/api/btrfs/balance/overview?sid=" + encodeURIComponent(s));
+      const j = await r.json();
+      if (!j.ok) return;
+      const st = ensureState(s);
+      const cache = st.btrfs.overviewCache;
+      if (!cache || !Array.isArray(cache.volumes)) return;
+      (j.data.volumes || []).forEach((b) => {
+        const v = cache.volumes.find((x) => x.mount === b.mount);
+        if (!v) return;
+        const old = v.balance || {};
+        // 任务刚结束时 status 已查不到任务（none），保留最近一次「已完成」结论不被冲掉
+        if (b.state === "none" && old.state === "done") return;
+        v.balance = { state: b.state };
+        if (b.progress) v.balance.progress = b.progress;
+        if (b.text) v.balance.text = b.text;
       });
-    });
+      if (s === sid() && st.module === "btrfs") renderBtrfsProgress(cache.volumes);
+    } catch (e) { /* watch 静默失败，下个周期重试 */ }
   }
 
   // v1.82：右侧操作面板——选中卷后才出现 dusage 填写与操作按钮（图标 + hover 详情）
@@ -1168,7 +1214,7 @@ const Tool = (() => {
       <div class="tool-actions bf-actions">
         <button class="btn btn-sm ibtn" id="btrfs-info-btn" title="btrfs fi usage 块使用详情">🔍</button>
         <button class="btn btn-sm btn-primary ibtn" id="btrfs-start" title="开始平衡（单次，当前 dusage）">⚖</button>
-        <button class="btn btn-sm btn-primary ibtn" id="btrfs-prog" title="渐进平衡 10→N：relocate 0 块自动 +10">🚀</button>
+        <button class="btn btn-sm btn-primary ibtn" id="btrfs-prog" title="渐进平衡（区间步进）：设置区间与步长，逐轮跑到结束值">🚀</button>
         <button class="btn btn-sm ibtn" id="btrfs-status-btn" title="刷新 balance 状态">🔄</button>
         <button class="btn btn-sm btn-warn ibtn" id="btrfs-cancel" title="取消进行中的平衡">⏹</button>
         <button class="btn btn-sm btn-warn ibtn" id="btrfs-full" title="全量平衡 --full-balance（最后手段，耗时数小时）">⚠</button>
@@ -1314,6 +1360,13 @@ const Tool = (() => {
       return;
     }
     const st = ensureState(sid());
+    // v2.14: 🚀 渐进平衡改为「区间步进」内嵌面板（UI 内展开，非弹窗）：
+    // 设置区间与步长，从起始 dusage 逐轮 +步长跑到结束值为止，不以 relocate 0 判断停止
+    if (mode === "progressive") {
+      btrfsRenderProgPanel();
+      persist();
+      return;
+    }
     let dusage = parseInt((document.getElementById("btrfs-dusage") || {}).value, 10);
     if (!(dusage >= 1 && dusage <= 100)) {
       btrfsShowResult({ ok: false, msg: "dusage 需在 1-100 之间" });
@@ -1322,12 +1375,7 @@ const Tool = (() => {
     }
     st.btrfs.dusageVal = dusage; // v1.82：记住填写值，面板重绘后回填
     const musage = !!(document.getElementById("btrfs-musage") || {}).checked;
-    if (mode === "progressive") {
-      st.btrfs.prog = { active: true, cur: 10, max: dusage, mount, musage };
-      dusage = 10; // SOP：渐进从 10 起步
-    } else {
-      st.btrfs.prog = null;
-    }
+    st.btrfs.prog = null;
     const full = mode === "full";
     btrfsShowResult({ ok: true, msg: full ? "正在启动全量平衡（--full-balance）…"
       : `正在启动 balance（-dusage=${dusage}${musage ? " + -musage=" + dusage : ""}）…` });
@@ -1347,6 +1395,96 @@ const Tool = (() => {
     } catch (e) {
       btrfsShowResult({ ok: false, msg: e.message });
       if (st.btrfs.prog) st.btrfs.prog.active = null;
+    }
+    persist();
+  }
+
+  // v2.14: 渐进平衡内嵌配置面板（UI 内展开/收起，非弹窗）
+  function btrfsRenderProgPanel() {
+    const ops = document.getElementById("btrfs-ops");
+    if (!ops) return;
+    const old = document.getElementById("btrfs-prog-panel");
+    if (old) { old.remove(); return; } // 再点一次 🚀 收起面板
+    const st = ensureState(sid());
+    const p = st.btrfs.prog;
+    const vols = (st.btrfs.overviewCache && st.btrfs.overviewCache.volumes) || [];
+    const v = vols.find((x) => x.mount === btrfsMount());
+    const volName = v ? `存储空间 ${escapeHtml(v.num)}` : escapeHtml(btrfsMount());
+    const div = document.createElement("div");
+    div.className = "bf-prog-panel";
+    div.id = "btrfs-prog-panel";
+    if (p && p.active && typeof p.end === "number") {
+      div.innerHTML = `
+        <div class="bf-sec-title">渐进平衡（区间步进）</div>
+        <div class="bf-prog-txt ok">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
+        <div class="bf-prog-txt">每轮完成后自动 +${p.step}，跑到结束值 ${p.end} 为止；不以 relocate 0 判断停止。</div>
+        <div class="tool-actions"><button class="btn btn-sm btn-warn" id="btrfs-prog-stop">⏹ 停止自动步进</button></div>`;
+    } else {
+      div.innerHTML = `
+        <div class="bf-sec-title">渐进平衡（区间步进）</div>
+        <div class="bf-ops-row">
+          <label>区间</label>
+          <input type="number" id="btrfs-prog-start" value="${p && typeof p.start === "number" ? p.start : 0}" min="0" max="100" />
+          <span>–</span>
+          <input type="number" id="btrfs-prog-end" value="${p && typeof p.end === "number" ? p.end : (st.btrfs.dusageVal || 50)}" min="0" max="100" />
+          <label>步长</label>
+          <input type="number" id="btrfs-prog-step" value="${p && typeof p.step === "number" ? p.step : 5}" min="1" max="100" />
+          <label class="bf-ck"><input type="checkbox" id="btrfs-prog-musage" ${p && p.musage ? "checked" : ""} />Metadata</label>
+        </div>
+        <div class="bf-prog-txt">从起始 dusage 逐轮平衡，每轮完成后 +步长（如 0-50 步长 5 → 0 5 10 … 50），跑到结束值为止。</div>
+        <div class="tool-actions"><button class="btn btn-sm btn-primary" id="btrfs-prog-go">🚀 开始渐进平衡</button></div>`;
+    }
+    ops.appendChild(div);
+    const go = document.getElementById("btrfs-prog-go");
+    if (go) go.addEventListener("click", () => {
+      const st2 = ensureState(sid());
+      const start = parseInt((document.getElementById("btrfs-prog-start") || {}).value, 10);
+      const end = parseInt((document.getElementById("btrfs-prog-end") || {}).value, 10);
+      const step = parseInt((document.getElementById("btrfs-prog-step") || {}).value, 10);
+      const musage = !!(document.getElementById("btrfs-prog-musage") || {}).checked;
+      const mount = btrfsMount();
+      if (!(start >= 0 && start <= 100) || !(end >= 0 && end <= 100)) {
+        btrfsShowResult({ ok: false, msg: "区间需在 0-100 之间" }); return;
+      }
+      if (!(step >= 1)) { btrfsShowResult({ ok: false, msg: "步长需 ≥ 1" }); return; }
+      if (start > end) { btrfsShowResult({ ok: false, msg: "起始不能大于结束" }); return; }
+      if (!mount) { btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" }); return; }
+      st2.btrfs.prog = { active: true, start, end, step, cur: start, mount, musage };
+      persist();
+      div.remove();
+      btrfsShowResult({ ok: true, msg: `渐进平衡启动：区间 ${start}-${end}，步长 ${step}，从 dusage=${start} 开始` });
+      btrfsLog(`【渐进平衡】启动：区间 ${start}-${end}，步长 ${step}，从 dusage=${start} 开始。`, "ok");
+      btrfsProgStartRun(sid(), mount, start, musage);
+    });
+    const stop = document.getElementById("btrfs-prog-stop");
+    if (stop) stop.addEventListener("click", () => {
+      const st3 = ensureState(sid());
+      if (st3.btrfs.prog) st3.btrfs.prog.active = null;
+      btrfsShowResult({ ok: true, msg: "渐进链将在本轮结束后停止自动步进（当前 balance 不中断，可用 ⏹ 取消）。" });
+      btrfsLog("【渐进平衡】已请求停止自动步进。", "warn");
+      persist();
+      btrfsRenderProgPanel(); // 重绘面板为配置态
+    });
+  }
+
+  // v2.14: 渐进链单轮启动（绕过 dusage 输入框校验，允许 0 起步）
+  async function btrfsProgStartRun(s, mount, dusage, musage) {
+    try {
+      const q = "/api/btrfs/balance/start?sid=" + encodeURIComponent(s)
+        + "&mount=" + encodeURIComponent(mount) + "&dusage=" + dusage + (musage ? "&musage=1" : "");
+      const r = await fetch(q, { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "启动失败");
+      btrfsLog(`【渐进平衡】balance 已启动：-dusage=${dusage}${musage ? " + -musage=" + dusage : ""}`, "ok");
+      // 渐进链 20 秒轮询：单轮 balance 可能几十秒内跑完（尤其低 dusage），快速衔接下一轮
+      btrfsStartPoller(s, mount, 20 * 1000);
+      btrfsOverview(s, false);
+      setTimeout(() => btrfsPollFor(s, mount, false), 3000);
+    } catch (e) {
+      const st = ensureState(s);
+      if (st.btrfs.prog) st.btrfs.prog.active = null;
+      btrfsShowResult({ ok: false, msg: `渐进平衡中断（dusage=${dusage} 启动失败）：` + e.message });
+      btrfsLog(`【渐进平衡】中断：` + e.message, "err");
     }
     persist();
   }
@@ -1409,35 +1547,26 @@ const Tool = (() => {
       if (d.state === "done") {
         btrfsStopPoller(s);
         const obj = btrfsStatusResult(d);
-        // 渐进链：relocate=0 且未到上限 → 自动 +10 下一轮
-        if (st.btrfs.prog && st.btrfs.prog.active) {
+        // v2.14: 渐进链——区间步进，跑到结束值为止；不以 relocate 0 判断停止
+        if (st.btrfs.prog && st.btrfs.prog.active && typeof st.btrfs.prog.end === "number") {
           const p = st.btrfs.prog;
           const relocated = d.relocated || 0;
-          if (relocated === 0 && p.cur + 10 <= p.max) {
-            const next = p.cur + 10;
-            ui(() => btrfsLog(`【渐进平衡】dusage=${p.cur} relocate 0 块，自动提升到 ${next}…`, "warn"));
-            const r2 = await fetch("/api/btrfs/balance/start?sid=" + encodeURIComponent(s)
-              + "&mount=" + encodeURIComponent(mount) + "&dusage=" + next
-              + (p.musage ? "&musage=1" : ""), { method: "POST" });
-            const j2 = await r2.json();
-            if (j2.ok) {
-              p.cur = next;
-              ui(() => btrfsShowResult({ ok: true,
-                msg: `渐进平衡进行中：当前 dusage=${next}（上限 ${p.max}），每 5 分钟自动刷新进度` }));
-              btrfsStartPoller(s, mount);
-              setTimeout(() => btrfsPollFor(s, mount, false), 3000);
-            } else {
-              p.active = null;
-              ui(() => btrfsShowResult({ ok: false,
-                msg: `渐进平衡中断（dusage=${next} 启动失败）：` + (j2.message || "") }));
-            }
+          if (p.cur < p.end) {
+            const prev = p.cur;
+            const next = Math.min(prev + p.step, p.end);
+            p.cur = next;
+            ui(() => btrfsShowResult({ ok: true,
+              msg: `渐进平衡进行中：dusage=${prev} 轮完成（relocate ${relocated} 块），步进到 ${next}`
+                + `（区间 ${p.start}-${p.end}，步长 ${p.step}）` }));
+            ui(() => btrfsLog(`【渐进平衡】dusage=${prev} 轮完成，步进到 ${next}。`, "info"));
+            persist();
+            btrfsProgStartRun(s, mount, next, p.musage);
           } else {
             p.active = null;
             ui(() => btrfsShowResult({ ok: true,
-              msg: `✅ 渐进平衡完成：dusage=${p.cur}，relocate ${relocated} 块`
-                + (relocated === 0 ? "（已达上限或无低利用块）" : ""),
-              steps: ["建议：点「🔍」复查 Data 分配是否回落，必要时提高 dusage 再跑。"] }));
-            ui(() => btrfsLog(`【渐进平衡】完成：dusage=${p.cur}，relocate ${relocated} 块。`, "ok"));
+              msg: `✅ 渐进平衡完成：区间 ${p.start}-${p.end} 已全部跑完（末轮 dusage=${p.cur}，relocate ${relocated} 块）`,
+              steps: ["建议：点「🔍」复查 Data 分配是否回落。"] }));
+            ui(() => btrfsLog(`【渐进平衡】完成：区间 ${p.start}-${p.end} 已全部跑完。`, "ok"));
           }
         } else {
           ui(() => btrfsShowResult(obj));
@@ -1472,9 +1601,10 @@ const Tool = (() => {
     btrfsPollFor(s, mount, manual);
   }
 
-  function btrfsStartPoller(s, mount) {
+  function btrfsStartPoller(s, mount, interval) {
     btrfsStopPoller(s);
-    btrfsPollers[s] = setInterval(() => btrfsPollFor(s, mount, false), 5 * 60 * 1000);
+    // v2.14: 渐进链传 20s（单轮低 dusage 可能很快跑完，快速衔接下一轮）；单次/全量默认 5 分钟
+    btrfsPollers[s] = setInterval(() => btrfsPollFor(s, mount, false), interval || 5 * 60 * 1000);
   }
 
   async function btrfsCancel() {
