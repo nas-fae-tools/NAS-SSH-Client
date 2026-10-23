@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import marshal
+import os
 from pathlib import Path
 import socket
 import sys
@@ -21,6 +22,21 @@ SPEC.loader.exec_module(r)
 NOW = datetime.datetime(2026, 10, 23, 16, 45)
 
 
+def read_base_fixture():
+    path = Path(os.environ.get('V215_TEST_BASE', str(
+        ROOT.parent / 'outputs/v215-final/ugreen-NAS-SSH-Client-v2.15.exe'))).resolve()
+    required = os.environ.get('SSH_CLIENT_REQUIRE_BASE') == '1'
+    if not path.is_file():
+        reason = f'缺正式 2.15 只读 EXE 素材：{path}'
+        if required:
+            raise AssertionError('CI 必须运行真实基底测试，不能 skip：' + reason)
+        raise unittest.SkipTest(reason)
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != r.BASE_SHA256:
+        raise AssertionError(f'正式 2.15 基底 SHA256 不匹配：{path}')
+    return path, raw
+
+
 class GuardTests(unittest.TestCase):
     def test_constants_match_authorized_report(self):
         self.assertEqual(r.BASE_SHA256, '558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74')
@@ -28,9 +44,39 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(r.PYZ_MODULES, ('updater', 'update_runtime'))
         self.assertEqual(r.PACKAGE_NAME, 'ugreen-NAS-SSH-Client-v2.15.1.exe')
 
+    def test_fixture_missing_is_optional_only_outside_required_ci(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / 'missing.exe'
+            for required, error in (('0', unittest.SkipTest), ('1', AssertionError)):
+                with self.subTest(required=required), mock.patch.dict(os.environ, {
+                    'V215_TEST_BASE': str(base), 'SSH_CLIENT_REQUIRE_BASE': required,
+                }), self.assertRaises(error):
+                    read_base_fixture()
+
+    def test_fixture_wrong_hash_never_skips(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / 'wrong.exe'
+            base.write_bytes(b'not-the-authorized-v215')
+            for required in ('0', '1'):
+                with self.subTest(required=required), mock.patch.dict(os.environ, {
+                    'V215_TEST_BASE': str(base), 'SSH_CLIENT_REQUIRE_BASE': required,
+                }), self.assertRaisesRegex(AssertionError, 'SHA256'):
+                    read_base_fixture()
+
+    def test_fixture_needs_only_exe_not_original_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / 'fixture.exe'
+            raw = b'fixture-exe-only'
+            base.write_bytes(raw)
+            with mock.patch.dict(os.environ, {
+                'V215_TEST_BASE': str(base), 'SSH_CLIENT_REQUIRE_BASE': '1',
+            }), mock.patch.object(r, 'BASE_SHA256', hashlib.sha256(raw).hexdigest()):
+                self.assertEqual(read_base_fixture(), (base.resolve(), raw))
+            self.assertEqual(list(Path(directory).iterdir()), [base])
+
     def test_output_must_not_exist(self):
         with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
+            work = Path(directory).resolve()
             base = work / 'base.exe'
             base.write_bytes('只读基底'.encode('utf-8'))
             for path in (work, base, work / 'missing' / 'output'):
@@ -80,13 +126,10 @@ class IsolatedBuildTests(unittest.TestCase):
         from cryptography.hazmat.primitives.asymmetric import ec
         from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
         cls.Reader, cls.Pyz = CArchiveReader, ZlibArchiveReader
-        cls.project_base = ROOT.parent / 'outputs/v215-final' / 'ugreen-NAS-SSH-Client-v2.15.exe'
-        if not cls.project_base.is_file():
-            raise unittest.SkipTest('缺本地正式 2.15 只读归档素材')
-        cls.original = cls.project_base.read_bytes()
+        cls.project_base, cls.original = read_base_fixture()
         cls.temp = tempfile.TemporaryDirectory(prefix='test-v2151-')
         cls.addClassCleanup(cls.temp.cleanup)
-        cls.work = Path(cls.temp.name)
+        cls.work = Path(cls.temp.name).resolve()
         cls.source = cls.work / 'source'
         (cls.source / 'public/js').mkdir(parents=True)
         for relative in ('main.py', 'updater.py', 'update_runtime.py', 'public/js/app.js'):

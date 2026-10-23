@@ -189,11 +189,11 @@ python -B extracted/probe_uglink_updates.py --output '<已有父目录下的结�
 
 ## 自动回归测试（源码、完整浏览器与真实前后端）
 
-`.github/workflows/ssh-client-regression.yml` 在 dev/main push、PR 及手动触发时使用 **Windows-latest + Python 3.13 + Node 22**。Python 依赖装入 runner 临时 venv，Playwright 及 Chromium 仅装到 runner 临时目录；不使用全局 npm，不需要生产私钥、NAS 凭据、known_hosts 或历史发布 EXE 来验证新逻辑，不导入 `source/main.py`/pywebview。依赖见 `tests/requirements-ci.txt`：aiohttp、asyncssh、cryptography、PyInstaller 6.11.1、pefile；GUI 打包运行所需 pywebview 不属于这套源码测试依赖。
+`.github/workflows/ssh-client-regression.yml` 在 dev/main push、PR 及手动触发时使用 **Windows-latest + Python 3.13 + Node 22**。Python 依赖装入 runner 临时 venv，Playwright 及 Chromium 仅装到 runner 临时目录；不使用全局 npm，不需要生产私钥、NAS 凭据或 known_hosts；源码启动测试不依赖历史发布 EXE，不导入 `source/main.py`/pywebview。CI 另使用 runner 内置 `gh release download v2.15`，以仅 `contents: read` 的 `GH_TOKEN=${{ github.token }}` 从当前仓库下载正式产品包 `ugreen-NAS-SSH-Client-v2.15.exe` 到 runner 临时目录，严格核验 SHA-256 `558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74`；这里只读下载产品包，不上传、不发布、不提供生产私钥。依赖见 `tests/requirements-ci.txt`：aiohttp、asyncssh、cryptography、PyInstaller 6.11.1、pefile；GUI 打包运行所需 pywebview 不属于这套源码测试依赖。
 
 测试层次与边界：
 
-- **Python 全套**：`unittest discover` 自动收集全部 `test_*.py`（包括新增 patch 版本测试及一体集成）；现有约 313 项为基线，随新增测试增长，不以固定数量掩盖漏跑。终端保留实际运行数和 skip 原因。
+- **Python 全套**：`unittest discover` 自动收集全部 `test_*.py`（包括新增 patch 版本测试及一体集成）；不以固定数量掩盖漏跑，终端保留实际运行数和 skip 原因。`test_rebuild_v2151` 通过 `V215_TEST_BASE` 接收真实 v2.15 EXE；CI 设置 `SSH_CLIENT_REQUIRE_BASE=1` 强制完整执行基底测试，缺失或 SHA-256 不符必须失败，不能假 skip。只需该 EXE，不需要原始 manifest/build report；测试自行生成临时 P-256 密钥、签名清单及报告，隔离副本公钥，不读取生产私钥、不执行 EXE、不改生产信任链。`test_startup_check_state` 还从生产 `main._run_server` AST 提取接线并隔离执行，验证服务 ready 后必达 `_update_runtime.start()`，并检查 Runtime 在路由注册前安装。
 - **Node 启动单测**：现有 `test_startup_update_notice.js` 的 39 项内置 `node:test` 回归，不依赖浏览器；读取并执行真实 app.js 提取片段，不代替完整页面验收。
 - **完整前端 mock 回归**：`startup_browser_regression.cjs` 执行真实 index.html、所有页面 JS/CSS、xterm。真实墙钟首读 pending/idle → 3 秒后 checking/busy → 1.5 秒后 done/available，断言仅弹一次、2.15.1 → 2.16 文案、关闭提示后至少 3.5 秒不再 GET；另覆盖 pending 3 秒后直接 done。当前前端对旧后端无 `startup_check` 的 idle → 3 秒 available 永久覆盖为「不猜测启动任务、不自动提示；打开设置才刷新」。该兼容场景**不冒充真实旧版 app**。
 - **一体集成**：`test_startup_frontend_integration.py` 管理随机端口、仅绑定 127.0.0.1 的 aiohttp fixture，并 subprocess 启动 Node 浏览器。真实 `UpdateRuntime.install/start/status`、真实 `UpdateClient.check`、HTTP 清单读取和验签一路到完整前端；不 fake Runtime status。首次浏览器状态 GET 后启动默认 3 秒延迟，本地清单响应再延迟 1.5 秒。仅注入当前版本 2.15.1、latest 2.16、空会话/空配置及临时内存测试公钥，关闭匿名分享回落；生产公钥、源码与正式配置均不改。
@@ -213,6 +213,8 @@ $env:PLAYWRIGHT_BROWSERS_PATH = "$env:TEMP/ssh-client-browsers"
 node "$env:PLAYWRIGHT_MODULE/cli.js" install chromium
 $env:REGRESSION_OUTPUT_DIR = "$env:TEMP/ssh-client-regression"
 $env:SSH_CLIENT_REQUIRE_BROWSER = '1'
+$env:V215_TEST_BASE = '<已有正式 v2.15 EXE 的完整路径>'
+$env:SSH_CLIENT_REQUIRE_BASE = '1'
 & $env:PYTHON -B -m unittest discover -s tests -p 'test_*.py' -v
 node --test tests/test_startup_update_notice.js
 node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_DIR/mock"
@@ -229,10 +231,10 @@ node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_D
    node tests/startup_browser_regression.cjs --legacy-exe '<已有正式2.14 EXE>' --output-dir '<新的证据目录>'
    ```
 
-3. 现有 `test_rebuild_v211.PackageTests` 需要显式 `V211_SIGNING_KEY` 及真实生产包，普通 CI 会 skip；不为消除 skip 提供生产私钥。现有符号链接权限测试按平台权限可 skip。`test_rebuild_v210` 的静态 PE 测试仍使用仓库已有 `base/` 素材，但新启动测试不依赖它。
+3. 现有 `test_rebuild_v211.PackageTests` 需要显式 `V211_SIGNING_KEY` 及真实生产包，普通 CI 会 skip；不为消除 skip 提供生产私钥。现有符号链接权限测试按平台权限可 skip。`test_rebuild_v210` 的静态 PE 测试仍使用仓库已有 `base/` 素材，但新启动测试不依赖它。`test_rebuild_v2151` 本地未设置强制标记且无素材时才可如实 skip，默认位置为 `../outputs/v215-final/ugreen-NAS-SSH-Client-v2.15.exe`，可用 `V215_TEST_BASE` 指定；已存在但哈希不符始终失败，CI 不允许缺素材 skip。
 4. `verify_frozen_update.py` / `verify_share_frozen_update.py` 属于独立冻结 EXE/真实桌面/发布源验收，不在无凭据 CI 内运行；本套通过不等同于真实 EXE、NAS/LAN/WAN 更新、下载、交接、回滚或发布验收通过。
 
-报告包含浏览器 API 响应时间线、页面异常、资源哈希、弹窗次数、停止轮询计数、跳过项及隔离违规；一体测试另存后端真实请求/状态和清理结果。成功与失败均保留 JSON、截图（浏览器已启动时）、stdout/stderr。Actions 使用 `upload-artifact` 的 `if: always()` 上传全部证据与 Python/Node 日志；各测试步骤独立收集结果，任何必跑项失败最终 job 失败，不能以其余步骤通过覆盖。
+报告包含浏览器 API 响应时间线、页面异常、资源哈希、弹窗次数、停止轮询计数、跳过项及隔离违规；一体测试另存后端真实请求/状态和清理结果。成功与失败均保留 JSON、截图（浏览器已启动时）、stdout/stderr。Actions 使用 `upload-artifact` 的 `if: always()` 上传全部证据与 Python/Node 日志；各测试步骤管道后立即捕获 `$LASTEXITCODE` 并写入 `GITHUB_OUTPUT` 的 `exit_code`，以原始退出码退出，不使用 `continue-on-error` 将失败显示为成功；后续测试仍收集结果。最后 summary 同时检查各步骤 outcome 和退出码严格为 `0`，缺失、跳过或任一非零均使 job 失败，不能以其余步骤通过覆盖。
 
 ## 用户版本规则补充（本次及后续）
 

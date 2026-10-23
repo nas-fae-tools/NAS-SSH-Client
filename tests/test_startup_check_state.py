@@ -1,4 +1,5 @@
 """真实 UpdateRuntime 的启动检查回归；仅使用内存客户端和延迟门，不导入 main。"""
+import ast
 import asyncio
 import json
 from pathlib import Path
@@ -10,6 +11,66 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'source'))
 import update_runtime as runtime
+
+
+class ProductionWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        source = Path(__file__).resolve().parents[1] / 'source/main.py'
+        cls.tree = ast.parse(source.read_text(encoding='utf-8-sig'))
+
+    def test_run_server_reaches_runtime_start_after_ready(self):
+        node = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == '_run_server')
+        serve = next(n for n in node.body if isinstance(n, ast.AsyncFunctionDef) and n.name == '_serve')
+        starts = [n for n in ast.walk(serve) if isinstance(n, ast.Call)
+                  and ast.unparse(n.func) == '_update_runtime.start']
+        self.assertEqual(len(starts), 1)
+        self.assertTrue(any(isinstance(n, ast.Call) and ast.unparse(n) == 'loop.run_until_complete(_serve())'
+                            for n in ast.walk(node)))
+        # 仅编译 AST 中的生产服务函数；不导入 main，不启动真实服务或 GUI。
+        for healthy in (True, False):
+            with self.subTest(self_check=healthy):
+                events = []
+                loop = asyncio.new_event_loop()
+                self.addCleanup(loop.close)
+                runner = types.SimpleNamespace(
+                    setup=mock.AsyncMock(side_effect=lambda: events.append('setup')),
+                    cleanup=mock.AsyncMock(side_effect=lambda: events.append('cleanup')))
+                site = types.SimpleNamespace(start=mock.AsyncMock(side_effect=lambda: events.append('listen')))
+                stop = types.SimpleNamespace(wait=mock.AsyncMock(side_effect=lambda: events.append('wait')))
+                update = types.SimpleNamespace(
+                    start=mock.Mock(side_effect=lambda: events.append('update.start')),
+                    close=mock.AsyncMock(side_effect=lambda: events.append('update.close')))
+                async def self_check(url):
+                    events.append('self_check')
+                    return healthy
+                namespace = {
+                    'asyncio': types.SimpleNamespace(Event=lambda: stop, new_event_loop=lambda: loop,
+                                                     set_event_loop=mock.Mock()),
+                    'web': types.SimpleNamespace(AppRunner=lambda app: runner, TCPSite=lambda *a, **kw: site),
+                    'build_app': mock.Mock(side_effect=lambda: events.append('build_app')),
+                    'PORTS': [14222], '_save_used_port': mock.Mock(), 'boot_log': mock.Mock(),
+                    '_self_check': self_check, '_update_runtime': update, 'print': mock.Mock(),
+                    '_set_server_ready': mock.Mock(side_effect=lambda url: events.append('ready')),
+                    '_set_server_error': mock.Mock(side_effect=AssertionError('生产服务接线异常')),
+                }
+                exec(compile(ast.Module(body=[node], type_ignores=[]), 'main.py', 'exec'), namespace)
+                namespace['_run_server']()
+                self.assertEqual(events, ['build_app', 'setup', 'listen', 'self_check', 'ready',
+                                          'update.start', 'wait', 'update.close', 'cleanup'])
+                update.start.assert_called_once_with()
+                self.assertNotIn('main', sys.modules)
+                self.assertNotIn('webview', sys.modules)
+
+    def test_build_app_installs_runtime_before_routes(self):
+        node = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == 'build_app')
+        calls = [n for statement in node.body for n in ast.walk(statement) if isinstance(n, ast.Call)]
+        names = [ast.unparse(n.func) for n in calls]
+        self.assertEqual(names.count('_update_runtime.install'), 1)
+        self.assertLess(names.index('UpdateRuntime'), names.index('_update_runtime.install'))
+        routes = [i for i, name in enumerate(names) if name.startswith('app.router.add_')]
+        self.assertTrue(routes)
+        self.assertLess(names.index('_update_runtime.install'), min(routes))
 
 
 class FixtureClient:
