@@ -1322,16 +1322,17 @@
     });
   }
 
-  // ---------- 主题皮肤（v1.75：深/浅扩展为多套经典主题） ----------
-  // 主题由 Python 端从 theme.json 注入到 <html data-theme>，
-  // 前端以此为唯一真值，不再依赖 WebView2 localStorage（不稳定）。
-  // 深色系主题共享 style.css 的 :is() 结构规则组，变量块各自覆盖。
-  const DARK_THEMES = ["dark", "catppuccin", "dracula", "nord", "tokyonight", "teal"];
-  // v1.76：浅色系皮肤（浅色基线在 :root，新主题只覆盖变量块，不进深色结构规则组）
-  const LIGHT_THEMES = ["light", "mint", "everforest", "solarized"];
+  // 主题由 Python 从 theme.json 注入；旧配置迁移后继续通过原接口持久化。
+  const DARK_THEMES = ["dark", "carbonfox", "kanagawa", "rosepine", "obsidian"];
+  const LIGHT_THEMES = ["light", "edge", "porcelain"];
+  const LEGACY_THEMES = {
+    catppuccin: "carbonfox", dracula: "carbonfox", nord: "carbonfox",
+    tokyonight: "carbonfox", teal: "carbonfox",
+    mint: "porcelain", everforest: "porcelain", solarized: "porcelain",
+  };
   function applyTheme(theme) {
-    // 容错：未知主题名回退深色（不可能出现，防御 Python 端注入异常值）
-    const t = DARK_THEMES.includes(theme) || LIGHT_THEMES.includes(theme) ? theme : "dark";
+    const migrated = Object.hasOwn(LEGACY_THEMES, theme) ? LEGACY_THEMES[theme] : theme;
+    const t = DARK_THEMES.includes(migrated) || LIGHT_THEMES.includes(migrated) ? migrated : "dark";
     document.documentElement.dataset.theme = t;
     const sel = document.getElementById("theme-select");
     if (sel && sel.value !== t) sel.value = t;
@@ -1345,7 +1346,7 @@
   }
   function initTheme() {
     // 以 HTML 上已注入的 data-theme 为准
-    applyTheme(document.documentElement.dataset.theme || "light");
+    applyTheme(document.documentElement.dataset.theme);
     const sel = document.getElementById("theme-select");
     if (sel && !sel.dataset.bound) {
       sel.dataset.bound = "1";

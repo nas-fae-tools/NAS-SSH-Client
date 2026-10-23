@@ -94,6 +94,45 @@ git commit -m "vNNN: 一句话说明"
 
 独立助手先捕获当前冻结客户端及同文件父进程句柄，再交接就绪；主程序关闭 SSH、等待连接退出并确认配置落盘，提交后正常关窗。助手等待全部旧进程退出才备份与原子替换，重启并验证真实窗口 loaded、版本、完整文件及持续存活。全部健康校验通过后，只清理本次更新生成且旧版哈希/版本一致的 `ugreen-NAS-SSH-Client.exe.<32位随机标识>.bak`（版本文件名形式同样按当前目标精确匹配），不按通配符扫描删除历史备份。清理被占用或身份异常时保留并记录中文日志，不能因此停止已成功运行的新客户端或回滚。失败只结束助手自己启动的新进程树，确认退出后恢复旧 EXE，保留备份与日志，旧版须手动重新打开。无法确认进程树退出则拒绝覆盖回滚。日志在数据目录 `updates/handoff-*/update.log`，旧 EXE 备份位于原 EXE 旁。
 
+### 发布签名与AI/换机接续
+
+**后续 AI 必须先读本 README，再运行 `release_key.py --check`，检查通过后才能准备签名发布。** 不靠对话记忆、不遍历个人目录、不猜测历史输出目录，也不导入 `source/main.py`。检查失败就停止发布；不得重新生成私钥、替换客户端公钥或关闭验签来重建信任链。
+
+原发布私钥已在本机**复制（不是移动）**到以下用户固定位置，原件不自动丢弃；原件与安全备份由维护者自行保管。当前副本 ACL 限当前用户和 SYSTEM，后续人工迁移也须保持最小读取权限。
+
+```text
+Path.home() / '.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem'
+Windows：%USERPROFILE%/.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem
+```
+
+此约定跨用户名适用，不写死某个用户的绝对路径；不同用户的 `Path.home()` 不同，**不会自动共享或找到其他账号的文件**。`extracted/release_key.py` 的 `resolve_signing_key(explicit=None)` 按以下顺序只选择一个位置，再只读验证：
+
+1. 显式路径（Python 函数的 `explicit` 或检查 CLI 的 `--signing-key`）。
+2. 环境变量 `UGREEN_SSH_SIGNING_KEY`（自定义原私钥文件路径）。
+3. 上述当前用户固定路径。
+
+已选择的路径不存在、不可读、格式错误、非 ECDSA P-256 或公钥不匹配时直接失败，**不回落到其它位置**。空的显式路径或空环境变量也视为配置错误。工具使用 `cryptography` 导出 DER SPKI 的 Base64，与通过 `importlib` 读取的 `source/updater.py:PUBLIC_KEY` 严格比较；CLI 不允许指定替代公钥。需先安装 `cryptography` 依赖。
+
+在仓库根目录执行只读检查（不会签名、生成密钥、修改文件或打印私钥）：
+
+```bash
+python -B extracted/release_key.py --check
+python -B extracted/release_key.py --check --signing-key '<原发布私钥路径>'
+```
+
+成功只打印 `resolved_path` 和 `public_key_sha256`（DER SPKI 公钥的 SHA-256 十六进制指纹），错误不输出私钥内容或底层解析详情。PowerShell 自定义位置示例：
+
+```powershell
+$env:UGREEN_SSH_SIGNING_KEY = '<原发布私钥路径>'
+python -B extracted/release_key.py --check
+```
+
+本工具是独立预检入口，**没有改动现有构建脚本的参数行为**；现有构建/签名命令仍需将检查成功的 `resolved_path` 显式传给 `--signing-key`，不要假定它们已自动读取此环境变量。
+
+**private/public 分离**：仓库只保留客户端公钥常量和定位/检查逻辑，没有发布私钥。`.gitignore` 防止 `*.pem`、`*.key`、`.release-secrets/`、`release-keys/` 被误加入 Git，不影响 `source/updater.py` 的公共常量；不得把私钥写进源码、README、日志、EXE、GitHub Release 或提交记录。
+
+**换机或换账号必须人工安全迁移原私钥文件**：经维护者授权，通过安全渠道复制到新用户固定路径（或设置自定义环境变量），设置最小权限，再运行只读检查。GitHub 仓库、开发包、路径约定或环境变量配置**不能自动找回私钥内容**。保留原件与受控备份，不因已复制就自动删除旧文件；若缺少原私钥，联系维护者恢复，停止签名发布，勿生成替代密钥。仓库说明可供下一位 AI 接续，但不能代替私钥的安全保管。
+
 ### 构建与发布
 
 仍采用手术重建，继承经 SHA-256 验证的正式 v2.09 基底、依赖和 bootloader，新增模块写入 PYZ；不重新打包。v2.10 起通过 Windows VERSIONINFO 资源更新真实日期与数值版本，允许日期长度变化，保护其它资源和归档；不再要求版本字符串等长。Python 3.13、PyInstaller 6.11.1 从隔离环境提供。

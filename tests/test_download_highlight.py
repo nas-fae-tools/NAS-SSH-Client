@@ -16,6 +16,33 @@ ACTIVE = BUTTON + ':active:not(:disabled)'
 FOCUS = BUTTON + ':focus-visible'
 DISABLED = BUTTON + ':disabled'
 SELECTORS = {BUTTON, HOVER, ACTIVE, FOCUS, DISABLED}
+NEW_THEME_SCOPE = (':is([data-theme="carbonfox"],[data-theme="kanagawa"],'
+                   '[data-theme="rosepine"],[data-theme="edge"],'
+                   '[data-theme="obsidian"],[data-theme="porcelain"]) ')
+# 已审查的新主题规则仅在 :not 中提及下载按钮，必须逐条锁定而非忽略主题覆盖。
+THEME_EXCLUSIONS = {
+    NEW_THEME_SCOPE + '.btn-primary:not(:where(.btn-danger, #update-download))':
+        {'color': 'var(--on-primary)'},
+    NEW_THEME_SCOPE + '.btn-primary:hover:not(:where(.btn-danger, #update-download))':
+        {'background': 'var(--primary-d)', 'border-color': 'var(--primary-d)'},
+    NEW_THEME_SCOPE + '.btn:hover:not(:where(.btn-primary, .btn-danger, .btn-warn, .sp-cancel, #update-download))':
+        {'background': 'var(--hover)', 'border-color': 'var(--primary)'},
+    NEW_THEME_SCOPE + ':focus-visible:not(#update-download)':
+        {'outline': '2px solid var(--primary)', 'outline-offset': '2px'},
+}
+FONT_OVERRIDES = {
+    'button, input, select, textarea': {'font-family': 'inherit'},
+    ('.btn, select, select.theme-select, .fld input, .fld textarea, '
+     '.tool-row input, .tool-row select, .sftp-path input, .sidebar-head, '
+     '.session-list .empty, .saved-list .empty, .session-item .name, '
+     '.saved-item .name, .tab, .pane-tab, .pane-head, .device-info, '
+     '.dev-row, .dev-mount, .device-empty, .device-loading, .settings-label'):
+        {'font-size': '14px'},
+}
+
+
+def is_download_rule(selector):
+    return BUTTON in selector and selector not in THEME_EXCLUSIONS
 
 
 def parse_rules(css):
@@ -77,10 +104,11 @@ class DownloadHighlightTests(unittest.TestCase):
         cls.normal = parse_rules(re.sub(pattern, '', cls.css, flags=re.I))
         cls.all_rules = parse_rules(cls.css)
 
-    def rule(self, selector, forced=False):
+    def rule(self, selector, forced=False, exact=False):
         rules = self.forced if forced else self.normal
         matches = [declarations for selectors, declarations in rules
-                   if selector in [part.strip() for part in selectors.split(',')]]
+                   if (selectors == selector if exact else
+                       selector in [part.strip() for part in selectors.split(',')])]
         self.assertEqual(len(matches), 1, f'必须有唯一完整选择器：{selector}')
         return matches[0]
 
@@ -137,7 +165,7 @@ class DownloadHighlightTests(unittest.TestCase):
         for rules in (self.normal, self.forced):
             found = set()
             for selectors, declarations in rules:
-                if BUTTON not in selectors:
+                if not is_download_rule(selectors):
                     continue
                 parts = {part.strip() for part in selectors.split(',')}
                 self.assertTrue(parts <= SELECTORS, f'不能扩散到其它按钮：{selectors}')
@@ -149,11 +177,28 @@ class DownloadHighlightTests(unittest.TestCase):
 
     def test_highlight_does_not_force_display_or_visibility(self):
         for selectors, declarations in self.normal + self.forced:
-            if BUTTON in selectors:
+            if is_download_rule(selectors):
                 for name in ('display', 'visibility', 'content-visibility', 'opacity'):
                     self.assertNotIn(name, declarations, f'{selectors} 不得覆盖隐藏机制')
-        self.assertNotIn('display', self.rule('.btn'))
-        self.assertNotIn('display', self.rule('.btn-sm'))
+        for selector in ('.btn', '.btn-sm', 'button', '.topbar .btn'):
+            matches = [(selectors, declarations)
+                       for selectors, declarations in self.normal + self.forced
+                       if selector in [part.strip() for part in selectors.split(',')]]
+            self.assertTrue(matches, f'必须检查通用按钮规则：{selector}')
+            merged = {}
+            for selectors, declarations in matches:
+                # 先逐条检查再合并，禁止后面的安全值掩盖前面的隐藏机制覆盖。
+                for name in ('display', 'visibility', 'content-visibility', 'opacity'):
+                    self.assertNotIn(name, declarations, f'{selectors} 不得覆盖隐藏机制')
+                merged.update(declarations)
+            if selector in ('.btn', '.btn-sm'):
+                # 仅合并这些同优先级的类选择器，按源码顺序应用字体覆盖。
+                expected = dict(self.rule(selector, exact=True))
+                if selector == '.btn':
+                    expected['font-size'] = '14px'
+                self.assertEqual(merged, expected)
+            for name in ('display', 'visibility', 'content-visibility', 'opacity'):
+                self.assertNotIn(name, merged, f'{selector} 合并后不得覆盖隐藏机制')
 
     def test_forced_colors_normal_uses_system_highlight(self):
         self.assertEqual(len(self.media), 1)
@@ -201,22 +246,41 @@ class DownloadHighlightTests(unittest.TestCase):
         self.assertAlmostEqual(luminance('#0a0a0a'), (10 / 255) / 12.92)
         self.assertAlmostEqual(luminance('#0b0b0b'), ((11 / 255 + 0.055) / 1.055) ** 2.4)
 
-    def test_existing_theme_variables_unchanged(self):
-        # 基线取自新增高亮前 git HEAD 的真实 CSS，运行时不依赖 git 或当前 HEAD。
+    def test_reviewed_theme_rules_explicitly_exclude_download_button(self):
+        for selector, expected in THEME_EXCLUSIONS.items():
+            with self.subTest(selector=selector):
+                matches = [declarations for selectors, declarations in self.normal
+                           if selectors == selector]
+                self.assertEqual(matches, [expected])
+        self.assertFalse(any(selector in THEME_EXCLUSIONS
+                             for selector, _ in self.forced))
+
+    def test_reviewed_eight_theme_variable_snapshot(self):
+        # 用户授权替换六款主题后的已审查快照：八个根规则及一个语义状态变量块。
+        # dark/light 与 git HEAD 的逐项比较由 test_ui_themes 单独锁定。
         themes = [(selector, {name: value for name, value in declarations.items()
                               if name.startswith('--')})
                   for selector, declarations in self.all_rules
                   if any(name.startswith('--') for name in declarations)]
-        self.assertEqual(len(themes), 10)
+        self.assertEqual(len(themes), 9)
         self.assertEqual(digest(themes),
-                         '57ce33b8c87f386d0ecea445b9c468fadbd10285d70a529a787fe3db2e6f9288')
+                         '76bff5809b6ed1847c53e9e3a81d3efb2fa66c7b996d168d229b75dcfdadb6ad')
 
-    def test_existing_other_button_rules_unchanged(self):
+    def test_reviewed_other_button_rule_snapshot(self):
+        # 在已审查的主题和顶栏布局基础上，精确锁定新增字体继承与 14px 覆盖。
+        # 下载按钮普通/交互/禁用/强制颜色的精确声明与对比度断言保持不变。
+        for selector, expected in FONT_OVERRIDES.items():
+            with self.subTest(selector=selector):
+                self.assertEqual(self.rule(selector, exact=True), expected)
+                self.assertFalse(any(selectors == selector
+                                     for selectors, _ in self.forced))
+        self.assertEqual(self.rule('.topbar .btn', exact=True), {
+            'white-space': 'nowrap', 'padding': '6px 9px', 'font-size': '14px'})
         buttons = [(selector, declarations) for selector, declarations in self.all_rules
                    if 'btn' in selector or 'button' in selector]
-        self.assertEqual(len(buttons), 31)
+        self.assertEqual(len(buttons), 40)
         self.assertEqual(digest(buttons),
-                         '939f7c15773195f3478206c0c693ecca68c27e79be325c46bf19773e08edf883')
+                         '062acedf7f78764e6f63856e68c460cd82a65bb197681362669f4fce855a4bf5')
 
 
 if __name__ == '__main__':

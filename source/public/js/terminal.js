@@ -142,6 +142,7 @@ const TermMgr = (() => {
       scrollback: TermMgr._scrollback,
       fontFamily: 'Consolas, "Courier New", monospace',
       theme: TermMgr.termTheme(),
+      minimumContrastRatio: termContrastRatio(),
     });
     const fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
@@ -362,77 +363,62 @@ const TermMgr = (() => {
     });
   }
 
-  // 终端配色跟随主题（v1.75：扩展多套皮肤，配色取自各主题官方调色板）
+  // 彩色皮肤的 ANSI 灰字/亮色也需可读；浅色与深色基线保留原有对比行为。
+  function termContrastRatio() {
+    const theme = document.documentElement.dataset.theme;
+    return ["carbonfox", "kanagawa", "rosepine", "edge", "obsidian", "porcelain"].includes(theme) ? 4.5 : 1;
+  }
+
+  // 背景、文字、光标和选区与界面同源；ANSI 为对应色系的可读性适配。
   const TERM_THEMES = {
     light: { background: "#0f1419", foreground: "#d6e1ef", cursor: "#1d4ed8", selectionBackground: "#b3d4ff" },
     dark:  { background: "#0a0d11", foreground: "#e6edf3", cursor: "#7dd3fc", selectionBackground: "#264f78" },
-    // Catppuccin Mocha 官方 ANSI
-    catppuccin: {
-      background: "#1e1e2e", foreground: "#cdd6f4", cursor: "#f5e0dc", selectionBackground: "#45475a",
-      black: "#45475a", red: "#f38ba8", green: "#a6e3a1", yellow: "#f9e2af",
-      blue: "#89b4fa", magenta: "#cba6f7", cyan: "#94e2d5", white: "#bac2de",
-      brightBlack: "#585b70", brightRed: "#f38ba8", brightGreen: "#a6e3a1", brightYellow: "#f9e2af",
-      brightBlue: "#89b4fa", brightMagenta: "#cba6f7", brightCyan: "#94e2d5", brightWhite: "#a6adc8",
+    carbonfox: {
+      background: "#101010", foreground: "#f2f4f8", cursor: "#78a9ff", cursorAccent: "#101010", selectionBackground: "#283d59",
+      black: "#454545", red: "#ff7eb6", green: "#42be65", yellow: "#f1c21b",
+      blue: "#78a9ff", magenta: "#be95ff", cyan: "#3ddbd9", white: "#d5d9e0",
+      brightBlack: "#bbc2cd", brightRed: "#ff9fca", brightGreen: "#6fdc8c", brightYellow: "#f9d75b",
+      brightBlue: "#91b9ff", brightMagenta: "#d4baff", brightCyan: "#82e9e7", brightWhite: "#f2f4f8",
     },
-    // Dracula 官方 ANSI
-    dracula: {
-      background: "#1e2029", foreground: "#f8f8f2", cursor: "#f8f8f2", selectionBackground: "#44475a",
-      black: "#21222c", red: "#ff5555", green: "#50fa7b", yellow: "#f1fa8c",
-      blue: "#bd93f9", magenta: "#ff79c6", cyan: "#8be9fd", white: "#f8f8f2",
-      brightBlack: "#6272a4", brightRed: "#ff6e6e", brightGreen: "#69ff94", brightYellow: "#ffffa5",
-      brightBlue: "#d6acff", brightMagenta: "#ff92df", brightCyan: "#a4ffff", brightWhite: "#ffffff",
+    kanagawa: {
+      background: "#16161d", foreground: "#dcd7ba", cursor: "#7e9cd8", cursorAccent: "#16161d", selectionBackground: "#2d3f51",
+      black: "#54546d", red: "#ff5d62", green: "#98bb6c", yellow: "#e6c384",
+      blue: "#7e9cd8", magenta: "#957fb8", cyan: "#7fb4ca", white: "#dcd7ba",
+      brightBlack: "#b9b5a5", brightRed: "#ffa0a0", brightGreen: "#b5d48c", brightYellow: "#f2d5a0",
+      brightBlue: "#9cabca", brightMagenta: "#c0a9df", brightCyan: "#a4d5df", brightWhite: "#f2ecce",
     },
-    // Nord 官方 ANSI（nordtheme/nord src/palette）
-    nord: {
-      background: "#2e3440", foreground: "#e5e9f0", cursor: "#d8dee9", selectionBackground: "#434c5e",
-      black: "#3b4252", red: "#bf616a", green: "#a3be8c", yellow: "#ebcb8b",
-      blue: "#81a1c1", magenta: "#b48ead", cyan: "#88c0d0", white: "#e5e9f0",
-      brightBlack: "#4c566a", brightRed: "#bf616a", brightGreen: "#a3be8c", brightYellow: "#ebcb8b",
-      brightBlue: "#81a1c1", brightMagenta: "#b48ead", brightCyan: "#8fbcbb", brightWhite: "#eceff4",
+    rosepine: {
+      background: "#1f1d30", foreground: "#e0def4", cursor: "#c4a7e7", cursorAccent: "#232136", selectionBackground: "#393552",
+      black: "#56526e", red: "#eb6f92", green: "#9ccfd8", yellow: "#f6c177",
+      blue: "#82b9cc", magenta: "#c4a7e7", cyan: "#a9dcd4", white: "#e0def4",
+      brightBlack: "#bdb7d2", brightRed: "#f49ab3", brightGreen: "#bde4eb", brightYellow: "#f9d5a0",
+      brightBlue: "#a6d4e3", brightMagenta: "#d4bdf0", brightCyan: "#c7ede6", brightWhite: "#f5f1ff",
     },
-    // Tokyo Night（folke/tokyonight.nvim）
-    tokyonight: {
-      background: "#1a1b26", foreground: "#c0caf5", cursor: "#c0caf5", selectionBackground: "#33467c",
-      black: "#15161e", red: "#f7768e", green: "#9ece6a", yellow: "#e0af68",
-      blue: "#7aa2f7", magenta: "#bb9af7", cyan: "#7dcfff", white: "#a9b1d6",
-      brightBlack: "#414868", brightRed: "#f7768e", brightGreen: "#9ece6a", brightYellow: "#e0af68",
-      brightBlue: "#7aa2f7", brightMagenta: "#bb9af7", brightCyan: "#7dcfff", brightWhite: "#c0caf5",
+    edge: {
+      background: "#fafafa", foreground: "#303744", cursor: "#4169a8", cursorAccent: "#ffffff", selectionBackground: "#d9e4f4",
+      black: "#303744", red: "#ae3f49", green: "#416d28", yellow: "#815500",
+      blue: "#4169a8", magenta: "#865098", cyan: "#287579", white: "#586578",
+      brightBlack: "#586578", brightRed: "#9e3340", brightGreen: "#345d21", brightYellow: "#704900",
+      brightBlue: "#35598e", brightMagenta: "#714085", brightCyan: "#206469", brightWhite: "#303744",
     },
-    // v1.77 青绿深色（teal）：与界面同源的深青底 + 青绿强调
-    teal: {
-      background: "#0a1412", foreground: "#d7ece4", cursor: "#2dd4bf", selectionBackground: "#1d4038",
-      black: "#1b382f", red: "#f87171", green: "#34d399", yellow: "#fbbf24",
-      blue: "#38bdf8", magenta: "#a78bfa", cyan: "#2dd4bf", white: "#b8d8cd",
-      brightBlack: "#4b6b61", brightRed: "#fca5a5", brightGreen: "#6ee7b7", brightYellow: "#fcd34d",
-      brightBlue: "#7dd3fc", brightMagenta: "#c4b5fd", brightCyan: "#5eead4", brightWhite: "#e6f4ee",
+    obsidian: {
+      background: "#0c1010", foreground: "#eef6ee", cursor: "#b9ec69", cursorAccent: "#14200c", selectionBackground: "#2d402b",
+      black: "#42564d", red: "#ff8d99", green: "#7ce5ad", yellow: "#ffd27d",
+      blue: "#8ab8f4", magenta: "#d3a3ef", cyan: "#83d9d0", white: "#d6e4d8",
+      brightBlack: "#b9cbbb", brightRed: "#ffb2ba", brightGreen: "#b9ec69", brightYellow: "#ffe3a8",
+      brightBlue: "#b5d4ff", brightMagenta: "#e8c7fa", brightCyan: "#b1eee5", brightWhite: "#eef6ee",
     },
-    // v1.76 浅绿定制（薄荷绿浅色）
-    mint: {
-      background: "#f4fdf7", foreground: "#234337", cursor: "#16a34a", selectionBackground: "#c9ecda",
-      black: "#2c4a3b", red: "#d92638", green: "#10893e", yellow: "#b5730d",
-      blue: "#1a6fd4", magenta: "#a626a4", cyan: "#0d7d8c", white: "#cfe8da",
-      brightBlack: "#7fa891", brightRed: "#ef4d5e", brightGreen: "#23a559", brightYellow: "#d68f1f",
-      brightBlue: "#3d8bfc", brightMagenta: "#c04fc0", brightCyan: "#2aa8b8", brightWhite: "#f2fbf5",
-    },
-    // v1.76 Everforest Light（sainnhe/everforest 官方调色板）
-    everforest: {
-      background: "#fdf6e3", foreground: "#5c6a72", cursor: "#8da101", selectionBackground: "#e0d8ba",
-      black: "#5c6a72", red: "#f85552", green: "#8da101", yellow: "#dfa000",
-      blue: "#3a94c5", magenta: "#df69ba", cyan: "#35a77c", white: "#a6b0a0",
-      brightBlack: "#829181", brightRed: "#f66651", brightGreen: "#a0b529", brightYellow: "#eab700",
-      brightBlue: "#50a6d6", brightMagenta: "#f07fc0", brightCyan: "#4cc2a6", brightWhite: "#e5e0c8",
-    },
-    // v1.76 Solarized Light（ethanschoonover/solarized 官方调色板）
-    solarized: {
-      background: "#fdf6e3", foreground: "#586e75", cursor: "#268bd2", selectionBackground: "#d8d0b4",
-      black: "#073642", red: "#dc322f", green: "#859900", yellow: "#b58900",
-      blue: "#268bd2", magenta: "#d33682", cyan: "#2aa198", white: "#eee8d5",
-      brightBlack: "#839496", brightRed: "#cb4b16", brightGreen: "#93a100", brightYellow: "#d0a900",
-      brightBlue: "#4aa3e0", brightMagenta: "#dc6ea6", brightCyan: "#3fb8ae", brightWhite: "#e3ddc6",
+    porcelain: {
+      background: "#f8fbff", foreground: "#172c46", cursor: "#175fc5", cursorAccent: "#ffffff", selectionBackground: "#d6e6fb",
+      black: "#172c46", red: "#b73c52", green: "#217249", yellow: "#815800",
+      blue: "#175fc5", magenta: "#8050a3", cyan: "#176f83", white: "#4b6380",
+      brightBlack: "#4b6380", brightRed: "#a12c43", brightGreen: "#185e3b", brightYellow: "#704b00",
+      brightBlue: "#124b9b", brightMagenta: "#6c408c", brightCyan: "#125c70", brightWhite: "#172c46",
     },
   };
   function termTheme() {
-    return TERM_THEMES[document.documentElement.dataset.theme] || TERM_THEMES.light;
+    const theme = document.documentElement.dataset.theme;
+    return Object.hasOwn(TERM_THEMES, theme) ? TERM_THEMES[theme] : TERM_THEMES.dark;
   }
 
   // 切换主题时，更新所有已存在终端的配色
@@ -442,6 +428,7 @@ const TermMgr = (() => {
       try {
         const term = sessions[sid].term;
         term.options.theme = t;
+        term.options.minimumContrastRatio = termContrastRatio();
         term.refresh(0, term.rows - 1);
       } catch (e) {}
     });

@@ -16,6 +16,12 @@ NAS-SSH-Client-开发记忆交接.md
 *.exe
 !base/*.exe
 
+# ---- 发布私钥与本地密钥目录（严禁入库） ----
+*.pem
+*.key
+.release-secrets/
+release-keys/
+
 # ---- 系统杂项 ----
 Thumbs.db
 desktop.ini
