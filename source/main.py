@@ -25,7 +25,7 @@ if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--update-he
     raise SystemExit(run_helper(sys.argv[2]))
 
 from update_runtime import UpdateRuntime
-from updater import write_health
+from updater import UpdateError, pe_version, write_health
 
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
 from aiohttp import web, WSMsgType
@@ -1680,8 +1680,10 @@ def _pe_file_version() -> str:
 async def api_version(request: web.Request) -> web.Response:
     """前端左上角版本号：从 EXE 版本资源实时读取，保证与文件属性详细信息一致。"""
     full = _pe_file_version()
-    parts = full.split(".")
-    short = "v" + ".".join(parts[:2]) if len(parts) >= 2 else ""
+    try:
+        short = "v" + pe_version(full) if full else ""
+    except UpdateError:
+        short = ""
     return json_ok({"full": full, "short": short})
 
 

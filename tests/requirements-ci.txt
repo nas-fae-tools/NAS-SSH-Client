@@ -1,0 +1,6 @@
+# 源码 unittest、真实 aiohttp 集成及静态 PE/CArchive 测试所需；不导入 main/pywebview。
+aiohttp>=3.11,<4
+asyncssh>=2.19,<3
+cryptography>=44
+pyinstaller==6.11.1
+pefile>=2023.2.7

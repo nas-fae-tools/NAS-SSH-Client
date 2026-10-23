@@ -1,0 +1,93 @@
+name: SSH client regression
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      SSH_CLIENT_REQUIRE_BROWSER: '1'
+      REGRESSION_OUTPUT_DIR: ${{ runner.temp }}/ssh-client-regression
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ssh-client-browsers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 安装隔离 Python 测试依赖
+        run: |
+          python -m venv "$env:RUNNER_TEMP/ssh-client-venv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = "$env:RUNNER_TEMP/ssh-client-venv/Scripts/python.exe"
+          & $python -m pip install -r tests/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PYTHON=$python" >> $env:GITHUB_ENV
+          "$env:RUNNER_TEMP/ssh-client-venv/Scripts" >> $env:GITHUB_PATH
+      - name: 安装临时本地 Playwright 与 Chromium（无全局 npm）
+        run: |
+          $prefix = "$env:RUNNER_TEMP/ssh-client-playwright"
+          npm install --prefix "$prefix" --no-audit --no-fund --package-lock=false playwright@1.58.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $module = "$prefix/node_modules/playwright"
+          node "$module/cli.js" install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NODE_PATH=$prefix/node_modules" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_MODULE=$module" >> $env:GITHUB_ENV
+      - name: Python 全套源码回归（含新增版本与真实前后端集成）
+        id: python-tests
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force "$env:REGRESSION_OUTPUT_DIR" | Out-Null
+          & $env:PYTHON -B -m unittest discover -s tests -p 'test_*.py' -v 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/python-tests.log"
+          exit $LASTEXITCODE
+      - name: Node 内置 test 启动回归（现有 39 项）
+        id: node-tests
+        if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
+        continue-on-error: true
+        run: |
+          node --test tests/test_startup_update_notice.js 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/node-tests.log"
+          exit $LASTEXITCODE
+      - name: 完整浏览器启动回归（延迟 mock 与旧协议兼容）
+        id: browser-tests
+        if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
+        continue-on-error: true
+        run: |
+          node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_DIR/mock" 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/browser-tests.log"
+          exit $LASTEXITCODE
+      - name: 检查全部测试结果
+        if: ${{ !cancelled() }}
+        env:
+          PYTHON_RESULT: ${{ steps.python-tests.outcome }}
+          NODE_RESULT: ${{ steps.node-tests.outcome }}
+          BROWSER_RESULT: ${{ steps.browser-tests.outcome }}
+        run: |
+          if ($env:PYTHON_RESULT -ne 'success' -or $env:NODE_RESULT -ne 'success' -or $env:BROWSER_RESULT -ne 'success') {
+            throw "回归未全部通过：Python=$env:PYTHON_RESULT Node=$env:NODE_RESULT Browser=$env:BROWSER_RESULT"
+          }
+      - name: 保存 JSON、截图及测试日志（失败也上传）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-client-regression-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REGRESSION_OUTPUT_DIR }}
+          if-no-files-found: warn
+          retention-days: 14

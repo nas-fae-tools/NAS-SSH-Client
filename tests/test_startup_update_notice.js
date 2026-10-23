@@ -49,7 +49,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function harness({ storage = new Map(), settings = {}, storageError = false } = {}) {
+function harness({ storage = new Map(), settings = {}, storageError = false, confirmUpdate = false } = {}) {
   const elements = new Map();
   const writes = [];
   const documentListeners = new Map();
@@ -135,6 +135,9 @@ function harness({ storage = new Map(), settings = {}, storageError = false } = 
         lastResponse = response;
         return { json: async () => response };
       }
+      if (['/api/update/check', '/api/update/apply'].includes(url) && options.method === 'POST') {
+        return { json: async () => ({ ok: true }) };
+      }
       if (url === '/api/sessions') return { json: async () => ({ ok: true, data: [] }) };
       throw new Error(`非预期请求：${url}`);
     },
@@ -142,7 +145,7 @@ function harness({ storage = new Map(), settings = {}, storageError = false } = 
       getItem(name) { if (storageError) throw new Error('存储不可用'); return storage.get(name) ?? null; },
       setItem(name, value) { if (storageError) throw new Error('存储不可用'); storage.set(name, String(value)); },
     },
-    window: { confirm: text => { confirms.push(text); return false; } },
+    window: { confirm: text => { confirms.push(text); return confirmUpdate; } },
     Status: { toast: (...args) => toasts.push(args) },
     readAppSettings: () => settings,
     readUiSettings: () => ({ sidebar: 20, sftp: 30, font: 100 }),
@@ -166,6 +169,10 @@ function harness({ storage = new Map(), settings = {}, storageError = false } = 
       typeof value === 'function' || Object.hasOwn(value, 'ok') ? value : { ok: true, data: value })); },
     async start() { await run('init()'); await settle(); },
     async refresh() { await run('refreshUpdateStatus()'); await settle(); },
+    sleep(ms) {
+      now += ms;
+      for (const timer of timers) timer.next = now + timer.delay;
+    },
     async advance(ms) {
       const target = now + ms;
       while (true) {
@@ -209,7 +216,8 @@ function assertNotice(h, expected = true) {
 
 test('严格提取真实 marker、完整 init 和 HTML modal', () => {
   assert.match(initCode, /setInterval\(\(\) => \{/);
-  assert.match(initCode, /updateSnapshot\.busy/);
+  assert.match(initCode, /shouldFollowUpdateStatus\(\)/);
+  assert.match(updateCode, /d\.busy/);
   assert.doesNotMatch(initCode, /setInterval\(refreshUpdateStatus, 30000\)/, '30 秒无条件兜底轮询必须移除');
   assert.doesNotMatch(source, /updateStartupPollingUntil/, '启动 60 秒轮询窗口必须移除');
   assert.match(initCode, /setInterval\(checkHealth, 15000\)/);
@@ -223,7 +231,7 @@ test('严格提取真实 marker、完整 init 和 HTML modal', () => {
   assert.ok(harness());
 });
 
-test('启动仅请求一次，有新版直接提示；提示后空闲零请求', async () => {
+test('首读直接有新版提示，无启动任务可跟随；提示后空闲零请求', async () => {
   const h = harness();
   h.queue(available());
   await h.start();
@@ -238,7 +246,7 @@ test('启动仅请求一次，有新版直接提示；提示后空闲零请求',
   h.assertPassive();
 });
 
-test('启动后空闲零请求（60 秒窗口与 30 秒兜底轮询已移除）', async () => {
+test('旧后端无 startup_check 且空闲时零请求，不猜测启动窗口或自动 POST', async () => {
   const h = harness();
   h.queue(idle());
   await h.start();
@@ -246,6 +254,188 @@ test('启动后空闲零请求（60 秒窗口与 30 秒兜底轮询已移除）'
   await h.advance(89000);
   assert.equal(h.statusCalls().length, 1);
   assertNotice(h, false);
+});
+
+test('启动 pending idle 跟随后端延迟 3 秒 checking，done available 仅提示一次，随后 120 秒零请求', async () => {
+  const h = harness();
+  h.queue(idle({ startup_check: 'pending' }));
+  await h.start();
+  assert.equal(h.statusCalls().length, 1);
+  assertNotice(h, false);
+  await h.advance(2000);
+  assert.equal(h.statusCalls().length, 3);
+  h.queue(idle({ startup_check: 'checking', state: 'checking', busy: true }));
+  await h.advance(1000);
+  assert.equal(h.run('updateSnapshot.startup_check'), 'checking');
+  assertNotice(h, false);
+  h.queue(available({ startup_check: 'done' }));
+  await h.advance(1000);
+  assert.equal(h.statusCalls().length, 5);
+  assertNotice(h);
+  await h.advance(120000);
+  assert.equal(h.statusCalls().length, 5, '任务完成后零请求');
+  assert.equal(h.get('update-notice-modal').showCount, 1);
+  for (const call of h.statusCalls()) assert.equal(call.options.cache, 'no-store');
+  h.assertPassive();
+});
+
+test('新版首读已完成 available 仍直接提示，之后空闲零请求', async () => {
+  const h = harness();
+  h.queue(available({ startup_check: 'done' }));
+  await h.start();
+  assertNotice(h);
+  await h.advance(120000);
+  assert.equal(h.statusCalls().length, 1);
+});
+
+test('pending 后服务端关闭开关即停止，即使仍 pending/busy/available 且未 seen', async () => {
+  const h = harness();
+  h.queue(idle({ startup_check: 'pending' }));
+  await h.start();
+  h.queue(available({ startup_check: 'pending', auto_check_enabled: false, busy: true }));
+  await h.advance(1000);
+  assertNotice(h, false);
+  assert.equal(h.storage.size, 0);
+  await h.advance(240000);
+  assert.equal(h.statusCalls().length, 2);
+});
+
+test('服务端未返回开关时，pending 后本地关闭开关立即停止跟随', async () => {
+  const settings = { auto_update_check: true };
+  const h = harness({ settings });
+  h.queue(idle({ startup_check: 'pending', auto_check_enabled: undefined }));
+  await h.start();
+  settings.auto_update_check = false;
+  await h.advance(240000);
+  assert.equal(h.statusCalls().length, 1);
+  assertNotice(h, false);
+});
+
+test('启动 done 后独立的 busy 下载仍按原逻辑跟随，完成空闲即停', async () => {
+  const h = harness();
+  h.queue(idle({ startup_check: 'done', state: 'downloading', busy: true }));
+  await h.start();
+  await h.advance(2000);
+  assert.equal(h.statusCalls().length, 3);
+  h.queue(idle({ startup_check: 'done', state: 'downloaded' }));
+  await h.advance(1000);
+  await h.advance(120000);
+  assert.equal(h.statusCalls().length, 4);
+  assertNotice(h, false);
+});
+
+test('done/error/skipped 终结无 busy 的启动任务，之后不继续请求', async () => {
+  for (const startup_check of ['done', 'error', 'skipped']) {
+    const h = harness();
+    h.queue(idle({ startup_check: 'pending' }));
+    await h.start();
+    h.queue(idle({ startup_check, state: startup_check === 'error' ? 'error' : 'idle' }));
+    await h.advance(1000);
+    await h.advance(240000);
+    assert.equal(h.statusCalls().length, 2, startup_check);
+    assertNotice(h, false);
+  }
+});
+
+test('pending/checking 即使始终 idle busy=false 也只跟随本次 120 秒绝对截止，不滑动续期', async () => {
+  for (const startup_check of ['pending', 'checking']) {
+    const h = harness();
+    h.queue(idle({ startup_check }));
+    await h.start();
+    await h.advance(119000);
+    assert.equal(h.statusCalls().length, 120, startup_check);
+    await h.advance(121000);
+    assert.equal(h.statusCalls().length, 120, '120 秒边界及之后不再 GET');
+    assertNotice(h, false);
+  }
+});
+
+test('pending 请求无响应时保持 single-flight，截止后不再 GET，迟到 available 不提示', async () => {
+  for (const stage of ['fetch', 'json']) {
+    const pending = deferred();
+    const h = harness();
+    h.queue(idle({ startup_check: 'pending' }));
+    await h.start();
+    h.queue(() => stage === 'fetch' ? pending.promise : { json: () => pending.promise });
+    await h.advance(1000);
+    await h.advance(239000);
+    assert.equal(h.statusCalls().length, 2, stage);
+    assert.equal(h.run('updateStatusPending'), true);
+    const result = { ok: true, data: available({ startup_check: 'done' }) };
+    pending.resolve(stage === 'fetch' ? { json: async () => result } : result);
+    await settle();
+    assert.equal(h.run('updateStatusPending'), false);
+    await h.advance(120000);
+    assert.equal(h.statusCalls().length, 2);
+    assertNotice(h, false);
+  }
+});
+
+test('首 GET 无响应跨截止后返回 available 不在另一天弹窗或恢复跟随', async () => {
+  const pending = deferred();
+  const h = harness();
+  h.queue(() => pending.promise);
+  await h.start();
+  h.sleep(86400000);
+  pending.resolve({ json: async () => ({ ok: true, data: available({ startup_check: 'done' }) }) });
+  await settle();
+  await h.advance(120000);
+  assert.equal(h.statusCalls().length, 1);
+  assertNotice(h, false);
+});
+
+test('pending 后睡眠越过 deadline 即停止，不恢复无条件启动窗口', async () => {
+  const h = harness();
+  h.queue(idle({ startup_check: 'pending' }));
+  await h.start();
+  h.sleep(120000);
+  await h.advance(120000);
+  assert.equal(h.statusCalls().length, 1);
+  assertNotice(h, false);
+});
+
+test('首 GET 拒绝后无永久轮询，手动 GET 可恢复且不自动 POST', async () => {
+  const h = harness();
+  h.queue(new Error('网络断开'));
+  await h.start();
+  await h.advance(240000);
+  assert.equal(h.statusCalls().length, 1);
+  assertNotice(h, false);
+  h.queue(available({ startup_check: 'done' }));
+  await h.refresh();
+  assertNotice(h);
+  await h.advance(120000);
+  assert.equal(h.statusCalls().length, 2);
+});
+
+test('任务跟随 GET 的网络/JSON/业务失败均停止，不凭陈旧 pending 永久请求', async () => {
+  for (const failure of [new Error('网络断开'),
+    () => ({ json: async () => { throw new SyntaxError('JSON 损坏'); } }), { ok: false }]) {
+    const h = harness();
+    h.queue(idle({ startup_check: 'pending' }));
+    await h.start();
+    h.queue(failure);
+    await h.advance(1000);
+    await h.advance(240000);
+    assert.equal(h.statusCalls().length, 2);
+    assert.equal(h.run('updateStatusPending'), false);
+    assertNotice(h, false);
+  }
+});
+
+test('截止或终结后手动读到 pending 不重启当前启动任务的 deadline', async () => {
+  for (const finished of [false, true]) {
+    const h = harness();
+    h.queue(idle({ startup_check: finished ? 'done' : 'pending' }));
+    await h.start();
+    await h.advance(120000);
+    const count = h.statusCalls().length;
+    h.queue(idle({ startup_check: 'pending' }));
+    await h.refresh();
+    await h.advance(120000);
+    assert.equal(h.statusCalls().length, count + 1);
+    assertNotice(h, false);
+  }
 });
 
 test('打开设置面板触发一次请求，刷新到 available 后提示被设置面板抑制', async () => {
@@ -310,17 +500,20 @@ test('服务端 auto_check_enabled=false 不弹，即使本地开关为真', asy
   const h = harness({ settings: { auto_update_check: true } });
   h.queue(available({ auto_check_enabled: false }));
   await h.start();
-  await h.advance(2000);
+  await h.advance(120000);
   assertNotice(h, false);
   assert.equal(h.storage.size, 0);
+  assert.equal(h.statusCalls().length, 1, '自动检查关闭且 available 未 seen 也不能永久轮询');
 });
 
 test('服务端未提供开关时，本地 auto_update_check=false 不弹', async () => {
   const h = harness({ settings: { auto_update_check: false } });
   h.queue(available({ auto_check_enabled: undefined }));
   await h.start();
+  await h.advance(120000);
   assertNotice(h, false);
   assert.equal(h.storage.size, 0);
+  assert.equal(h.statusCalls().length, 1);
 });
 
 test('服务端 auto_check_enabled=true 覆盖本地陈旧的 false', async () => {
@@ -349,7 +542,7 @@ test('网络拒绝、JSON 错误及 ok=false 均静默，并可重试恢复', as
 test('其它 modal 占用时延迟展示，跟随轮询直到可提示', async () => {
   const h = harness();
   h.get('del-modal').classList.add('show');
-  h.queue(available());
+  h.queue(available({ startup_check: 'done' }));
   await h.start();
   await h.advance(60000);
   assertNotice(h, false);
@@ -413,6 +606,7 @@ test('同一 token 重载共享 sessionStorage 不重复，新 token 重载重�
   await reload.advance(2000);
   assertNotice(reload, false);
   assert.equal(reload.get('update-notice-modal').showCount, 0);
+  assert.equal(reload.statusCalls().length, 1, 'sessionStorage 已读版本不应继续轮询');
   const restart = harness({ storage });
   restart.queue(available({ token: 'boot-B' }));
   await restart.start();
@@ -433,7 +627,7 @@ test('sessionStorage 不可用不打断启动，同页仍去重', async () => {
   assert.deepEqual(h.toasts, []);
 });
 
-test('fetch Promise 未完成时初始化、每秒及兜底轮询不重入', async () => {
+test('fetch Promise 未完成时初始化、每秒任务跟随及手动刷新不重入', async () => {
   const pending = deferred();
   const h = harness();
   h.queue(() => pending.promise);
@@ -539,6 +733,40 @@ test('关闭按钮与 Escape 恢复焦点，Tab 在三个控件内循环', async
   assert.equal(close.get('btn-settings').focusCount, 2);
 });
 
+test('只有手动检查才 POST，保持真实 CSRF token 与请求体', async () => {
+  const h = harness();
+  h.queue(idle({ startup_check: 'skipped', token: 'csrf-test-token' }));
+  await h.start();
+  h.assertPassive();
+  await h.get('update-check').click();
+  const posts = h.calls.filter(call => call.method === 'POST');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, '/api/update/check');
+  assert.equal(posts[0].options.headers['X-Update-Token'], 'csrf-test-token');
+  assert.equal(posts[0].options.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(posts[0].options.body), {});
+  assert.equal(h.confirms.length, 0);
+});
+
+test('真实 apply 仍先确认断开会话，取消不 POST，确认后携带 CSRF 和显式确认体', async () => {
+  for (const confirmed of [false, true]) {
+    const h = harness({ confirmUpdate: confirmed });
+    h.queue(available({ startup_check: 'done', state: 'downloaded', token: 'csrf-apply-token' }));
+    await h.start();
+    h.assertPassive();
+    await h.get('update-apply').click();
+    assert.equal(h.confirms.length, 1);
+    assert.match(h.confirms[0], /断开所有 SSH 会话并重启客户端/);
+    const posts = h.calls.filter(call => call.method === 'POST');
+    assert.equal(posts.length, confirmed ? 1 : 0);
+    if (confirmed) {
+      assert.equal(posts[0].url, '/api/update/apply');
+      assert.equal(posts[0].options.headers['X-Update-Token'], 'csrf-apply-token');
+      assert.deepEqual(JSON.parse(posts[0].options.body), { confirm_disconnect: true });
+    }
+  }
+});
+
 test('Python 标准库执行真实 parse_version：跨次版本/主版本/PE 边界（10 项）', async () => {
   // AST 仅抽取真实定义，不导入 updater 其它依赖，不生成 pyc，不复刻解析逻辑。
   const code = String.raw`
@@ -562,7 +790,7 @@ cases = [
 for old, new, expected in cases:
     assert (parse(new) > parse(old)) is expected, (old, new)
 assert parse('65535.65535') == (65535, 65535)
-for invalid in ['65536.0', '2.65536', '2.10.1']:
+for invalid in ['65536.0', '2.65536', '2.10.1.1']:
     try:
         parse(invalid)
     except namespace['UpdateError']:

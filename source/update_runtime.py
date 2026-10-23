@@ -53,7 +53,7 @@ class UpdateRuntime:
             full = ''
         if not full and getattr(sys, 'frozen', False):
             raise updater.UpdateError('无法读取当前 EXE 版本，禁止猜测更新版本')
-        self.current = '.'.join(full.split('.')[:2]) if full else '2.10'
+        self.current = updater.pe_version(full) if full else '2.10'
         updater.parse_version(self.current)
         self.client = updater.UpdateClient(
             source=settings.get('lan_update_source', updater.DEFAULT_SOURCE),
@@ -78,6 +78,9 @@ class UpdateRuntime:
         self._client_task = None
         self._apply_task = None
         self._auto_task = None
+        # 仅表示本次启动的单次自动检查，不占用 busy，也不随每日检查重置。
+        self._startup_check = ('pending' if settings.get('auto_update_check', True)
+                               else 'skipped')
         self._exit_task = None
         self._threads = set()
         self._installed = False
@@ -124,6 +127,7 @@ class UpdateRuntime:
                      source=value.get('source') or self.client.source, token=self.token,
                      preparing=self.preparing, committed=self._committed,
                      auto_check_enabled=self.settings.get('auto_update_check', True) is not False,
+                     startup_check=self._startup_check,
                      blockers=self._blockers(),
                      disconnect_warning='更新将断开所有 SSH 会话；无法追踪手动终端命令，'
                                         '请确认这些命令已安全完成，更新不会取消 NAS 后台任务。')
@@ -424,6 +428,7 @@ class UpdateRuntime:
         if self._committed:
             return self._response(409, '更新已提交，不能取消，请等待正常退出')
         self._cancel_requested = True
+        self._finish_startup_check()
         if self._apply_task is not None and not self._apply_task.done():
             self._apply_task.cancel()
             self._recover('更新准备已取消，旧客户端继续运行')
@@ -438,21 +443,42 @@ class UpdateRuntime:
         """服务已监听后在后端事件循环调用；自动失败只记录中文日志。"""
         if not self._closed and (self._auto_task is None or self._auto_task.done()):
             self._auto_task = asyncio.create_task(self._auto_check())
+            # 即使任务在首次执行前被取消，也不能留下 pending。
+            self._auto_task.add_done_callback(lambda _: self._finish_startup_check())
+
+    def _finish_startup_check(self):
+        if self._startup_check == 'pending':
+            self._startup_check = 'skipped'
+        elif self._startup_check == 'checking':
+            self._startup_check = 'error'
 
     async def _auto_check(self):
-        await asyncio.sleep(self.auto_delay)
-        while not self._closed:
-            if (self.settings.get('auto_update_check', True) and not self._busy()
-                    and self.status().get('state') != 'downloaded'):
-                self._launch_client('check', automatic=True)
-                await asyncio.shield(self._client_task)
-            await asyncio.sleep(self.auto_interval)
+        try:
+            await asyncio.sleep(self.auto_delay)
+            while not self._closed:
+                startup = self._startup_check == 'pending'
+                if (self.settings.get('auto_update_check', True) and not self._busy()
+                        and self.status().get('state') != 'downloaded'):
+                    if startup:
+                        self._startup_check = 'checking'
+                    self._launch_client('check', automatic=True)
+                    await asyncio.shield(self._client_task)
+                    # _run_client 会吞掉异常，必须读取实际结果，不能仅凭任务完成判成功。
+                    if startup and self._startup_check == 'checking':
+                        self._startup_check = ('done' if self.status().get('state')
+                                               in ('available', 'current') else 'error')
+                elif startup:
+                    self._startup_check = 'skipped'
+                await asyncio.sleep(self.auto_interval)
+        finally:
+            self._finish_startup_check()
 
     async def close(self):
         """只取消本运行时任务；不取消 NAS handler，也不撤销已提交的更新。"""
         if self._closed:
             return
         self._closed = True
+        self._finish_startup_check()
         current = asyncio.current_task()
         tasks = [t for t in (self._auto_task, self._client_task, self._apply_task)
                  if t is not None and t is not current and not t.done()]

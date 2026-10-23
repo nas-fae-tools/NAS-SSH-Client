@@ -47,7 +47,7 @@ class ManifestTests(unittest.TestCase):
         self.assertLess(u.parse_version('2.09'), u.parse_version('2.10'))
         self.assertGreater(u.parse_version('2.10'), u.parse_version('2.9'))
         self.assertEqual(u.parse_version('2.09'), u.parse_version('2.9'))
-        for value in ('v2.10', '2.10.1', '2', '2.1e2', '2.-1', '2.65536', '02.10', 2.10):
+        for value in ('v2.10', '2.10.1.1', '2', '2.1e2', '2.-1', '2.65536', '02.10', 2.10):
             with self.subTest(value=value), self.assertRaises(u.UpdateError):
                 u.parse_version(value)
 
@@ -73,7 +73,7 @@ class ManifestTests(unittest.TestCase):
             u.verify_manifest(value, PUBLIC)
 
     def test_cross_product_and_paths(self):
-        changes = [dict(product='diagnostic-assistant'), dict(version='2.10.1'),
+        changes = [dict(product='diagnostic-assistant'), dict(version='2.10.1.1'),
                    dict(package='../evil.exe'), dict(package='https://1.1.1.1/evil.exe'),
                    dict(package='2.09/ugreen-NAS-SSH-Client-v2.10.exe'),
                    dict(package='2.10/ugreen-NAS-SSH-Client-v2.10.exe?x=1'),
