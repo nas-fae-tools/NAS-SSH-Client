@@ -397,9 +397,11 @@ class PreviewIsolationTests(unittest.TestCase):
             self.assertIs(ns['SETTINGS']['auto_update_check'], not preview)
         runtime = ast.parse((ROOT / 'source/update_runtime.py').read_text(encoding='utf-8'))
         auto = definition(definition(runtime, 'UpdateRuntime'), '_auto_check')
-        conditions = [n.test for n in ast.walk(auto) if isinstance(n, ast.If)]
+        conditions = [n.test for n in ast.walk(auto) if isinstance(n, ast.If)
+                      and any(isinstance(value, ast.Constant) and value.value == 'auto_update_check'
+                              for value in ast.walk(n.test))]
         self.assertEqual(len(conditions), 1)
-        # 真实自动检查条件必须在任何网络/状态检查前短路；不启动 runtime 或事件循环任务。
+        # 精确锁定开关门控，不把启动状态分支也当成网络检查条件；关闭时仍须短路。
         result = eval(compile(ast.Expression(conditions[0]), 'update_runtime.py', 'eval'),
                       {'self': SimpleNamespace(settings={'auto_update_check': False})})
         self.assertFalse(result)

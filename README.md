@@ -186,3 +186,58 @@ python -B extracted/probe_uglink_updates.py --output '<已有父目录下的结�
 2026-10-13 实测解析到 `cn73`，但公开容器更新清单返回 `authentication_required`（302 到 NAS 登录页），未获取外网整包。官方知识中心 [Docker 容器远程访问](https://support.ugnas.com/detail/article/zh-CN/715) 要求使用 UGREENlink ID 登录系统；不将探针执行成功表述为外网更新或上传已开通。
 
 上述限制描述 Docker 外网管理入口，不是用户主动授予读权限的文件夹分享。2026-10-14 已按维护者授权接入 SSH 专用匿名下载分享，固定分享范围内正常访问，不给普通客户端内置 NAS 管理员凭据，不修改系统网关绕过登录。开发者上传应使用独立最小权限发布服务与可撤销凭据、签名校验及原子发布；不能通过放开只读 Nginx 的任意 PUT 实现。目前没有部署上传接口，也没有对外发布新功能版本。
+
+## 自动回归测试（源码、完整浏览器与真实前后端）
+
+`.github/workflows/ssh-client-regression.yml` 在 dev/main push、PR 及手动触发时使用 **Windows-latest + Python 3.13 + Node 22**。Python 依赖装入 runner 临时 venv，Playwright 及 Chromium 仅装到 runner 临时目录；不使用全局 npm，不需要生产私钥、NAS 凭据或 known_hosts；源码启动测试不依赖历史发布 EXE，不导入 `source/main.py`/pywebview。CI 另使用 runner 内置 `gh release download v2.15`，以仅 `contents: read` 的 `GH_TOKEN=${{ github.token }}` 从当前仓库下载正式产品包 `ugreen-NAS-SSH-Client-v2.15.exe` 到 runner 临时目录，严格核验 SHA-256 `558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74`；这里只读下载产品包，不上传、不发布、不提供生产私钥。依赖见 `tests/requirements-ci.txt`：aiohttp、asyncssh、cryptography、PyInstaller 6.11.1、pefile；GUI 打包运行所需 pywebview 不属于这套源码测试依赖。
+
+测试层次与边界：
+
+- **Python 全套**：`unittest discover` 自动收集全部 `test_*.py`（包括新增 patch 版本测试及一体集成）；不以固定数量掩盖漏跑，终端保留实际运行数和 skip 原因。`test_rebuild_v2151` 通过 `V215_TEST_BASE` 接收真实 v2.15 EXE；CI 设置 `SSH_CLIENT_REQUIRE_BASE=1` 强制完整执行基底测试，缺失或 SHA-256 不符必须失败，不能假 skip。只需该 EXE，不需要原始 manifest/build report；测试自行生成临时 P-256 密钥、签名清单及报告，隔离副本公钥，不读取生产私钥、不执行 EXE、不改生产信任链。`test_startup_check_state` 还从生产 `main._run_server` AST 提取接线并隔离执行，验证服务 ready 后必达 `_update_runtime.start()`，并检查 Runtime 在路由注册前安装。
+- **Node 启动单测**：现有 `test_startup_update_notice.js` 的 39 项内置 `node:test` 回归，不依赖浏览器；读取并执行真实 app.js 提取片段，不代替完整页面验收。
+- **完整前端 mock 回归**：`startup_browser_regression.cjs` 执行真实 index.html、所有页面 JS/CSS、xterm。真实墙钟首读 pending/idle → 3 秒后 checking/busy → 1.5 秒后 done/available，断言仅弹一次、2.15.1 → 2.16 文案、关闭提示后至少 3.5 秒不再 GET；另覆盖 pending 3 秒后直接 done。当前前端对旧后端无 `startup_check` 的 idle → 3 秒 available 永久覆盖为「不猜测启动任务、不自动提示；打开设置才刷新」。该兼容场景**不冒充真实旧版 app**。
+- **一体集成**：`test_startup_frontend_integration.py` 管理随机端口、仅绑定 127.0.0.1 的 aiohttp fixture，并 subprocess 启动 Node 浏览器。真实 `UpdateRuntime.install/start/status`、真实 `UpdateClient.check`、HTTP 清单读取和验签一路到完整前端；不 fake Runtime status。首次浏览器状态 GET 后启动默认 3 秒延迟，本地清单响应再延迟 1.5 秒。仅注入当前版本 2.15.1、latest 2.16、空会话/空配置及临时内存测试公钥，关闭匿名分享回落；生产公钥、源码与正式配置均不改。
+- **隔离和清理**：浏览器拦截并拒绝外部请求、非 GET、下载/安装及 WebSocket，记录违规并失败；mock 模式全部 fulfill/abort 且离线，一体模式仅向指定 loopback fixture 放行。Python 额外限制本进程 socket 连接到 loopback。服务、Runtime 任务和 Node 子进程均由测试 finally 清理，不用后台 daemon、shell detachment 或现有用户实例。
+
+在仓库根目录运行与 CI 等价的 PowerShell 命令（前提是 Python 3.13、Node 22 已在 PATH；安装阶段需要依赖源网络，测试阶段不访问外部更新源）：
+
+```powershell
+python -m venv "$env:TEMP/ssh-client-venv"
+$env:PYTHON = "$env:TEMP/ssh-client-venv/Scripts/python.exe"
+& $env:PYTHON -m pip install -r tests/requirements-ci.txt
+$prefix = "$env:TEMP/ssh-client-playwright"
+npm install --prefix "$prefix" --no-audit --no-fund --package-lock=false playwright@1.58.2
+$env:PLAYWRIGHT_MODULE = "$prefix/node_modules/playwright"
+$env:NODE_PATH = "$prefix/node_modules"
+$env:PLAYWRIGHT_BROWSERS_PATH = "$env:TEMP/ssh-client-browsers"
+node "$env:PLAYWRIGHT_MODULE/cli.js" install chromium
+$env:REGRESSION_OUTPUT_DIR = "$env:TEMP/ssh-client-regression"
+$env:SSH_CLIENT_REQUIRE_BROWSER = '1'
+$env:V215_TEST_BASE = '<已有正式 v2.15 EXE 的完整路径>'
+$env:SSH_CLIENT_REQUIRE_BASE = '1'
+& $env:PYTHON -B -m unittest discover -s tests -p 'test_*.py' -v
+node --test tests/test_startup_update_notice.js
+node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_DIR/mock"
+```
+
+仅跑一体集成可用 `& $env:PYTHON -B tests/test_startup_frontend_integration.py -v`。复用已有 Playwright 时设置 `PLAYWRIGHT_MODULE`（模块路径）或 `NODE_PATH`（node_modules 路径）；脚本也会探测当前 Node 安装旁已有的 workspace 模块，不自动安装。默认使用已装 Chromium，Windows 缺少 Chromium 时尝试已有 msedge；可通过 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 或 `--browser-executable` 显式指定已有浏览器。Node 可由 `NODE` 指定；一体测试总是将当前 Python 解释器传给 Node。
+
+### 可选项目与 skip 必须如实报告
+
+1. 本地未安装 Node/Playwright/浏览器时，一体集成明确 `SkipTest`，保存先决条件报告，**不是测试通过**；CI 设置 `SSH_CLIENT_REQUIRE_BROWSER=1`，缺失即失败。独立 CJS 缺少依赖直接非零退出。
+2. 不传 `--legacy-exe` 时，JSON 明确记录「真实 2.14 归档前端 skipped」。传入已持有的历史 EXE 后只读核验 SHA-256 `854db3ffdbdfe8977ea0fcdf29927ca672f225410295befaf68cdd00033bcc0b` 并提取完整 public，再验证旧版 idle → available 漏提示、打开设置可见新版；不执行 EXE 或归档 Python，不影响新逻辑测试。输出目录须使用新的空目录，提取拒绝覆盖已有证据。例如：
+
+   ```powershell
+   node tests/startup_browser_regression.cjs --legacy-exe '<已有正式2.14 EXE>' --output-dir '<新的证据目录>'
+   ```
+
+3. 现有 `test_rebuild_v211.PackageTests` 需要显式 `V211_SIGNING_KEY` 及真实生产包，普通 CI 会 skip；不为消除 skip 提供生产私钥。现有符号链接权限测试按平台权限可 skip。`test_rebuild_v210` 的静态 PE 测试仍使用仓库已有 `base/` 素材，但新启动测试不依赖它。`test_rebuild_v2151` 本地未设置强制标记且无素材时才可如实 skip，默认位置为 `../outputs/v215-final/ugreen-NAS-SSH-Client-v2.15.exe`，可用 `V215_TEST_BASE` 指定；已存在但哈希不符始终失败，CI 不允许缺素材 skip。
+4. `verify_frozen_update.py` / `verify_share_frozen_update.py` 属于独立冻结 EXE/真实桌面/发布源验收，不在无凭据 CI 内运行；本套通过不等同于真实 EXE、NAS/LAN/WAN 更新、下载、交接、回滚或发布验收通过。
+
+报告包含浏览器 API 响应时间线、页面异常、资源哈希、弹窗次数、停止轮询计数、跳过项及隔离违规；一体测试另存后端真实请求/状态和清理结果。成功与失败均保留 JSON、截图（浏览器已启动时）、stdout/stderr。Actions 使用 `upload-artifact` 的 `if: always()` 上传全部证据与 Python/Node 日志；各测试步骤管道后立即捕获 `$LASTEXITCODE` 并写入 `GITHUB_OUTPUT` 的 `exit_code`，以原始退出码退出，不使用 `continue-on-error` 将失败显示为成功；后续测试仍收集结果。最后 summary 同时检查各步骤 outcome 和退出码严格为 `0`，缺失、跳过或任一非零均使 job 失败，不能以其余步骤通过覆盖。
+
+## 用户版本规则补充（本次及后续）
+
+- **2.15.1 仅限本次明确授权的手动修复交付**，不作为后续常规三段式发版规则；本次不让更新源 latest 指向 2.15.1，不自动推送该修复，也不自动替用户升级。
+- **后续用户正式版本继续 2.16、2.17……递增**；已有 2.15.1 应能直接识别、升级到 2.16/2.17。不得把版本当小数、按字符串比较或强迫逐版安装；允许历史两段版本与本次三段修复版本按数字语义比较。
+- 上述版本只是测试 fixture/发布规则，不代表已经构建、签名、上传、同步下载源或发布；提交、合并、打 tag、发布和修改 NAS 仍须另外获得用户授权。

@@ -72,8 +72,13 @@ class ReleaseKeyTests(unittest.TestCase):
         self.assertEqual(self.resolve(), self.fixed.resolve())
 
     def test_relative_explicit_becomes_absolute(self):
-        path = os.path.relpath(self.explicit)
-        self.assertEqual(self.resolve(path), self.explicit.resolve())
+        # runner 工作区和 TEMP 可能不在同盘；在 fixture 目录内验证真实相对路径。
+        previous = Path.cwd()
+        try:
+            os.chdir(self.home)
+            self.assertEqual(self.resolve('explicit.pem'), self.explicit.resolve())
+        finally:
+            os.chdir(previous)
 
     def test_selected_missing_path_never_falls_back(self):
         missing = self.home / 'missing.pem'

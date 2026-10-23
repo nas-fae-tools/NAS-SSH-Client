@@ -2224,12 +2224,37 @@
   }
 
   // v2.12：签名在线更新（局域网源优先、匿名分享回落）；设置面板文案同步改为在线更新。
-  // v2.12：更新状态不再持续轮询——启动时请求一次、打开设置面板时请求一次，
-  // 仅当更新操作进行中（检查中/下载中）或新版提示尚未展示时才跟随进度轮询。
+  // 启动与打开设置各读取一次；仅跟随明确的启动任务、busy 操作或被模态挡住的提示。
   let updateSnapshot = null;
   let updateNoticeVersion = "";
   let updateRequestPending = false;
   let updateStatusPending = false;
+  let updateStartupDeadline = null;
+  let updateStartupFinished = false;
+  let updateStatusFollowFailed = false;
+  function updateAutoCheckEnabled(d) {
+    return d.auto_check_enabled !== false &&
+      (d.auto_check_enabled != null || readAppSettings().auto_update_check !== false);
+  }
+  function shouldFollowUpdateStatus() {
+    const d = updateSnapshot;
+    if (!d || updateStatusFollowFailed) return false;
+    if (d.startup_check === "pending" || d.startup_check === "checking") {
+      // 只跟随当前启动任务；全局绝对截止时间不随每次 GET 延长，睡眠恢复后也不能重新开窗。
+      if (!updateAutoCheckEnabled(d) || updateStartupFinished || Date.now() >= updateStartupDeadline) {
+        updateStartupFinished = true;
+        return false;
+      }
+      return true;
+    }
+    // 旧后端没有 startup_check 时沿用 busy/待提示语义，不凭 idle 猜测任务或自动 POST。
+    if (d.busy) return true;
+    if (!updateAutoCheckEnabled(d) || !d.available || !d.version || d.version === updateNoticeVersion) return false;
+    try {
+      if (sessionStorage.getItem("ugreen-update-notice:" + d.token + ":" + d.version) === "shown") return false;
+    } catch (e) {}
+    return true;
+  }
   const updateNoticeModal = document.getElementById("update-notice-modal");
   let updateNoticePreviousFocus = null;
   function closeUpdateNotice() {
@@ -2237,8 +2262,7 @@
     if (updateNoticePreviousFocus && updateNoticePreviousFocus.isConnected) updateNoticePreviousFocus.focus();
   }
   function showUpdateNotice(d) {
-    if (!d.available || !d.version || d.busy || updateRequestPending ||
-        d.auto_check_enabled === false || (readAppSettings().auto_update_check === false && d.auto_check_enabled == null)) return;
+    if (!d.available || !d.version || d.busy || updateRequestPending || !updateAutoCheckEnabled(d)) return;
     const noticeKey = "ugreen-update-notice:" + d.token + ":" + d.version;
     let seen = false;
     try { seen = sessionStorage.getItem(noticeKey) === "shown"; } catch (e) {}
@@ -2273,7 +2297,7 @@
       controls[(index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
     }
   });
-  function renderUpdateStatus(d) {
+  function renderUpdateStatus(d, allowNotice = true) {
     updateSnapshot = d;
     const pct = Math.round((d.progress || 0) * 100);
     const blockers = (d.blockers || []).join("；");
@@ -2291,17 +2315,27 @@
     const notes = document.getElementById("update-notes");
     notes.hidden = !d.available || !d.notes;
     notes.textContent = d.notes || "";
-    showUpdateNotice(d);
+    if (allowNotice) showUpdateNotice(d);
   }
   async function refreshUpdateStatus() {
     if (updateStatusPending) return;
+    const followingStartup = !updateStartupFinished;
+    if (updateStartupDeadline === null) updateStartupDeadline = Date.now() + 120000;
     updateStatusPending = true;
     try {
       const r = await fetch("/api/update/status", { cache: "no-store" });
       const j = await r.json();
-      if (j.ok && j.data) renderUpdateStatus(j.data);
+      if (!j.ok || !j.data) throw new Error("无法读取更新状态");
+      const expired = followingStartup && Date.now() >= updateStartupDeadline;
+      if (expired || !updateAutoCheckEnabled(j.data) ||
+          (j.data.startup_check !== "pending" && j.data.startup_check !== "checking")) updateStartupFinished = true;
+      // 超时返回只更新面板，不让迟到的 available 在睡眠恢复（甚至另一天）后自动提示或续轮询。
+      updateStatusFollowFailed = expired;
+      renderUpdateStatus(j.data, !expired);
     } catch (e) {
-      // LAN 不可达或检查失败不打断启动；仍可从设置手动重试。
+      // 失败后不凭陈旧快照永久重试；仍可从设置手动读取，但不重启启动任务的截止窗口。
+      updateStatusFollowFailed = true;
+      updateStartupFinished = true;
     } finally {
       updateStatusPending = false;
     }
@@ -2345,13 +2379,10 @@
   });
   async function init() {
     await checkHealth();
-    // v2.12: 启动时仅检查一次；不再持续轮询（打开设置面板/手动检查/更新操作各自触发单次请求）
+    // 首次只读状态；后端明确的启动任务最多跟随 120 秒，完成后空闲零请求。
     refreshUpdateStatus();
-    // v2.12: 唯一的跟随轮询——仅当更新操作进行中（驱动进度条）或新版提示被其它
-    // 弹窗暂时挡住尚未展示时运行；空闲（无更新/已提示）时零请求
     setInterval(() => {
-      if (updateSnapshot && (updateSnapshot.busy ||
-          (updateSnapshot.available && updateSnapshot.version && updateSnapshot.version !== updateNoticeVersion))) refreshUpdateStatus();
+      if (shouldFollowUpdateStatus()) refreshUpdateStatus();
     }, 1000);
     initVersionBadge();
     // 先载入保存的排序，再恢复服务端已有会话（程序未退出时刷新页面可保留）

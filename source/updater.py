@@ -10,6 +10,7 @@ import asyncio
 import base64
 import ctypes
 from ctypes import wintypes
+from datetime import datetime
 import hashlib
 import ipaddress
 import json
@@ -43,10 +44,10 @@ EXIT_TIMEOUT = 90
 HEALTH_TIMEOUT = 60
 HEALTH_STABLE_SECONDS = 3
 CHUNK_SIZE = 64 * 1024
-_VERSION = re.compile(r'(0|[1-9][0-9]{0,4})\.([0-9]{1,5})\Z')
+_VERSION = re.compile(r'(0|[1-9][0-9]{0,4})\.([0-9]{1,5})(?:\.(0|[1-9][0-9]{0,4}))?\Z')
 # v2.13: 放宽目标名——允许分发场景把客户端改名为 NAS-SSH-Client*.exe（ugreen- 前缀可选）；
 # 交接安全性由「sys.executable == target + 包验签 + job 目标一致」保证，不依赖文件名前缀。
-_TARGET = re.compile(r'(?:ugreen-)?NAS-SSH-Client(?:-v[0-9]+\.[0-9]+)?\.exe\Z', re.I)
+_TARGET = re.compile(r'(?:ugreen-)?NAS-SSH-Client(?:-v[0-9]+\.[0-9]+(?:\.[0-9]+)?)?\.exe\Z', re.I)
 _FIELDS = ('product', 'version', 'package', 'size', 'sha256', 'notes')
 
 
@@ -62,13 +63,14 @@ class _UnsafeLaunch(UpdateError):
     """新进程无法确认退出；必须保留新目标及旧备份，不允许覆盖。"""
 
 
-def parse_version(value: str) -> tuple[int, int]:
+def parse_version(value: str) -> tuple[int, ...]:
+    """保留两段元组兼容性；零 patch 归一为两段，所有比较使用此结果。"""
     if not isinstance(value, str) or not _VERSION.fullmatch(value):
-        raise UpdateError('版本必须是数字 major.minor，例如 2.09 或 2.10')
+        raise UpdateError('版本必须是数字 major.minor 或 major.minor.patch，例如 2.15 或 2.15.1')
     result = tuple(int(p) for p in value.split('.'))
     if any(p > 65535 for p in result):
         raise UpdateError('版本段超出 PE 范围')
-    return result
+    return result[:2] if len(result) == 3 and result[2] == 0 else result
 
 
 def _json_bytes(value) -> bytes:
@@ -289,11 +291,32 @@ def read_pe_version(path) -> str:
     return _read_pe_info(path)['FileVersion']
 
 
-def _pe_short(version: str) -> tuple[int, int]:
-    if not isinstance(version, str) or not re.fullmatch(
-            r'[0-9]{1,5}\.[0-9]{1,5}(?:\.[0-9]{1,8}){0,2}(?:-[0-9]{1,8})?', version):
+def _pe_short(version: str) -> tuple[int, ...]:
+    if not isinstance(version, str):
         raise UpdateError('PE FileVersion 格式无效')
-    return parse_version('.'.join(version.split('.')[:2]))
+    # 旧版：major.minor.YYYY.MDD[-HHMM]，年份绝不能当作 patch。
+    legacy = re.fullmatch(r'([0-9]{1,5}\.[0-9]{1,5})\.([0-9]{4})\.([0-9]{3,4})(?:-([0-9]{4}))?', version)
+    # 新 patch：major.minor.patch.YYYYMMDD-HHMM，不接受两种日期格式混用。
+    patch = re.fullmatch(r'([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\.([0-9]{8})-([0-9]{4})', version)
+    try:
+        if legacy:
+            short, year, month_day, clock = legacy.groups()
+            day, clock = month_day.zfill(4), clock or '0000'
+            datetime(int(year), int(day[:2]), int(day[2:]), int(clock[:2]), int(clock[2:]))
+            return parse_version(short)
+        if patch:
+            short, day, clock = patch.groups()
+            datetime(int(day[:4]), int(day[4:6]), int(day[6:]), int(clock[:2]), int(clock[2:]))
+            return parse_version(short)
+        return parse_version(version)
+    except ValueError as exc:
+        raise UpdateError('PE FileVersion 格式或日期无效') from exc
+
+
+def pe_version(version: str) -> str:
+    """从已验证的 PE 字符串提取发布版本，保留旧 minor 的前导零显示。"""
+    parts = _pe_short(version)
+    return '.'.join(version.split('.')[:len(parts)])
 
 
 def _product_info(path) -> dict:

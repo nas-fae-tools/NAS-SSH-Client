@@ -1,0 +1,128 @@
+name: SSH client regression
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+      SSH_CLIENT_REQUIRE_BROWSER: '1'
+    steps:
+      - name: 初始化 runner 临时目录
+        run: |
+          "REGRESSION_OUTPUT_DIR=$env:RUNNER_TEMP/ssh-client-regression" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:RUNNER_TEMP/ssh-client-browsers" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 安装隔离 Python 测试依赖
+        run: |
+          python -m venv "$env:RUNNER_TEMP/ssh-client-venv"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = "$env:RUNNER_TEMP/ssh-client-venv/Scripts/python.exe"
+          & $python -m pip install -r tests/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "PYTHON=$python" >> $env:GITHUB_ENV
+          "$env:RUNNER_TEMP/ssh-client-venv/Scripts" >> $env:GITHUB_PATH
+      - name: 安装临时本地 Playwright 与 Chromium（无全局 npm）
+        run: |
+          $prefix = "$env:RUNNER_TEMP/ssh-client-playwright"
+          npm install --prefix "$prefix" --no-audit --no-fund --package-lock=false playwright@1.58.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $module = "$prefix/node_modules/playwright"
+          node "$module/cli.js" install chromium
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NODE_PATH=$prefix/node_modules" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_MODULE=$module" >> $env:GITHUB_ENV
+      - name: 下载并核验真实 v2.15 只读测试基底（不需要私钥）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $fixture = "$env:RUNNER_TEMP/ssh-client-fixture"
+          gh release download v2.15 --repo '${{ github.repository }}' --pattern 'ugreen-NAS-SSH-Client-v2.15.exe' --dir $fixture
+          $downloadExitCode = $LASTEXITCODE
+          if ($downloadExitCode -ne 0) { exit $downloadExitCode }
+          $base = Join-Path $fixture 'ugreen-NAS-SSH-Client-v2.15.exe'
+          $expected = '558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $base).Hash.ToLowerInvariant() -ne $expected) {
+            throw '正式 v2.15 测试基底 SHA256 不匹配，禁止跳过真实基底测试'
+          }
+          "V215_TEST_BASE=$base" >> $env:GITHUB_ENV
+          'SSH_CLIENT_REQUIRE_BASE=1' >> $env:GITHUB_ENV
+      - name: Python 全套源码回归（含新增版本与真实前后端集成）
+        id: python-tests
+        run: |
+          New-Item -ItemType Directory -Force "$env:REGRESSION_OUTPUT_DIR" | Out-Null
+          & $env:PYTHON -B -m unittest discover -s tests -p 'test_*.py' -v 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/python-tests.log"
+          $testExitCode = $LASTEXITCODE
+          "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
+          exit $testExitCode
+      - name: Node 内置 test 启动回归（现有 39 项）
+        id: node-tests
+        if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
+        run: |
+          node --test tests/test_startup_update_notice.js 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/node-tests.log"
+          $testExitCode = $LASTEXITCODE
+          "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
+          exit $testExitCode
+      - name: 完整浏览器启动回归（延迟 mock 与旧协议兼容）
+        id: browser-tests
+        if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
+        run: |
+          node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_DIR/mock" 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/browser-tests.log"
+          $testExitCode = $LASTEXITCODE
+          "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
+          exit $testExitCode
+      - name: 检查全部测试结果
+        if: ${{ !cancelled() }}
+        env:
+          PYTHON_RESULT: ${{ steps.python-tests.outcome }}
+          NODE_RESULT: ${{ steps.node-tests.outcome }}
+          BROWSER_RESULT: ${{ steps.browser-tests.outcome }}
+          PYTHON_EXIT_CODE: ${{ steps.python-tests.outputs.exit_code }}
+          NODE_EXIT_CODE: ${{ steps.node-tests.outputs.exit_code }}
+          BROWSER_EXIT_CODE: ${{ steps.browser-tests.outputs.exit_code }}
+        run: |
+          $results = @(
+            @{ Name = 'Python'; Outcome = $env:PYTHON_RESULT; Code = $env:PYTHON_EXIT_CODE },
+            @{ Name = 'Node'; Outcome = $env:NODE_RESULT; Code = $env:NODE_EXIT_CODE },
+            @{ Name = 'Browser'; Outcome = $env:BROWSER_RESULT; Code = $env:BROWSER_EXIT_CODE }
+          )
+          '## 回归测试结果' >> $env:GITHUB_STEP_SUMMARY
+          '| 测试 | 步骤结果 | 原始退出码 |' >> $env:GITHUB_STEP_SUMMARY
+          '| --- | --- | --- |' >> $env:GITHUB_STEP_SUMMARY
+          foreach ($result in $results) {
+            "| $($result.Name) | $($result.Outcome) | $($result.Code) |" >> $env:GITHUB_STEP_SUMMARY
+          }
+          $failed = @($results | Where-Object { $_.Outcome -ne 'success' -or $_.Code -cne '0' })
+          if ($failed.Count -gt 0) {
+            throw ('回归未全部通过：' + (($failed | ForEach-Object { "$($_.Name)=$($_.Outcome)/exit=$($_.Code)" }) -join ', '))
+          }
+      - name: 保存 JSON、截图及测试日志（失败也上传）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-client-regression-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.REGRESSION_OUTPUT_DIR }}
+          if-no-files-found: warn
+          retention-days: 14
