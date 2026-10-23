@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import ctypes.wintypes
 import json
 import os
 import random
@@ -29,6 +30,16 @@ from updater import write_health
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
 from aiohttp import web, WSMsgType
 
+# 体验构建仅将此常量设为 True；正式运行的配置、端口与更新行为不变。
+UI_PREVIEW = False
+if UI_PREVIEW:
+    # 必须早于 utils/配置模块导入，连日志与 WebView2 数据也与正式版隔离。
+    _preview_base = Path(os.environ.get("APPDATA") or Path.home()) / "UGREEN" / "NAS-SSH-Client-UI-Preview"
+    _preview_base.mkdir(parents=True, exist_ok=True)
+    os.environ["APPDATA"] = str(_preview_base / "Roaming")
+    os.environ["LOCALAPPDATA"] = str(_preview_base / "Local")
+    os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(_preview_base / "WebView2")
+
 from ssh_core import (
     SessionManager,
     parse_connection,
@@ -47,8 +58,21 @@ try:
     _BOOL = ctypes.c_int
     _DWORD = ctypes.wintypes.DWORD
 
-    _u32.FindWindowW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
-    _u32.FindWindowW.restype = _HWND
+    _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(_BOOL, _HWND, ctypes.c_ssize_t)
+    _u32.EnumWindows.argtypes = [_ENUM_WINDOWS_PROC, ctypes.c_ssize_t]
+    _u32.EnumWindows.restype = _BOOL
+
+    _u32.GetWindowThreadProcessId.argtypes = [_HWND, ctypes.POINTER(_DWORD)]
+    _u32.GetWindowThreadProcessId.restype = _DWORD
+
+    _u32.GetWindowTextW.argtypes = [_HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+    _u32.GetWindowTextW.restype = ctypes.c_int
+
+    _u32.GetClassNameW.argtypes = [_HWND, ctypes.wintypes.LPWSTR, ctypes.c_int]
+    _u32.GetClassNameW.restype = ctypes.c_int
+
+    _u32.GetAncestor.argtypes = [_HWND, ctypes.wintypes.UINT]
+    _u32.GetAncestor.restype = _HWND
 
     _u32.IsWindow.argtypes = [_HWND]
     _u32.IsWindow.restype = _BOOL
@@ -91,7 +115,15 @@ try:
     _k32.GetLastError.argtypes = []
     _k32.GetLastError.restype = ctypes.c_uint
 
-    _k32.CloseHandle.argtypes = [_HWND]
+    _k32.OpenProcess.argtypes = [_DWORD, _BOOL, _DWORD]
+    _k32.OpenProcess.restype = ctypes.wintypes.HANDLE
+
+    _k32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.wintypes.HANDLE, _DWORD, ctypes.wintypes.LPWSTR, ctypes.POINTER(_DWORD),
+    ]
+    _k32.QueryFullProcessImageNameW.restype = _BOOL
+
+    _k32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
     _k32.CloseHandle.restype = _BOOL
 except Exception:  # noqa: BLE001
     # 非 Windows 平台或声明失败时不致命，仅最大化相关功能不可用
@@ -166,6 +198,9 @@ def _flush_settings() -> None:
 
 # 全局 UI 状态，启动时加载；增量保存（前端每次调整都 merge 进来）
 SETTINGS = _load_settings()
+if UI_PREVIEW:
+    # 本地体验版不能进入正式更新链路，不读取或覆盖正式连接列表。
+    SETTINGS["auto_update_check"] = False
 
 # 写盘节流：拖拽窗口 / 拉条时高频触发，统一 0.4s 后落盘一次，避免频繁写文件
 _save_timer: "threading.Timer | None" = None
@@ -198,7 +233,7 @@ _update_runtime: UpdateRuntime | None = None
 # 服务监听端口：14222-14333 之间随机。
 # 每次启动把整个区间随机排序后依次尝试，规避固定低端口（3000-3004）被
 # 占用或被 Windows 保留端口范围/安全策略拦截（winerror 10013）的问题。
-PORT_RANGE = range(14222, 14334)
+PORT_RANGE = range(15222, 15334) if UI_PREVIEW else range(14222, 14334)
 PORTS = list(PORT_RANGE)
 random.shuffle(PORTS)
 
@@ -249,30 +284,125 @@ def alert(title: str, message: str) -> None:
 # ---------------------------------------------------------------------------
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
-APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · 小王爷开发"
+APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.15" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
-# 主窗口句柄缓存（拖拽缩放时反复使用，避免每次 FindWindowW）
+# 缓存每次使用仍须核验归属，防止 HWND 销毁后被其他进程复用。
 _HWND_CACHE = None
 
 
-def _get_main_hwnd():
-    """按标题查找主窗口句柄并缓存；失效时（窗口重建）自动重查。"""
-    global _HWND_CACHE
+def _client_window_pid(hwnd, title: str) -> int | None:
+    """只接受精确标题的无属主顶级 WinForms 主窗，排除 Shell/代理与子窗口。"""
     try:
         user32 = ctypes.windll.user32
-        if _HWND_CACHE:
-            # IsWindow 校验句柄是否仍有效
-            if user32.IsWindow(_HWND_CACHE):
-                return _HWND_CACHE
-            _HWND_CACHE = None
-        hwnd = user32.FindWindowW(None, WINDOW_TITLE)
-        if hwnd:
-            _HWND_CACHE = hwnd
-        return hwnd
+        if not hwnd or not user32.IsWindow(hwnd):
+            return None
+        if user32.GetAncestor(hwnd, 2) != hwnd:  # GA_ROOT
+            return None
+        if user32.GetAncestor(hwnd, 3) != hwnd:  # GA_ROOTOWNER，排除所属对话框
+            return None
+        if user32.GetWindowLongW(hwnd, -16) & 0x40000000:  # WS_CHILD
+            return None
+        class_name = ctypes.create_unicode_buffer(256)
+        if not user32.GetClassNameW(hwnd, class_name, len(class_name)):
+            return None
+        # 白名单同时排除 Windows.Internal.Shell.TabProxyWindow 等同名窗口。
+        if not class_name.value.startswith("WindowsForms10.Window."):
+            return None
+        window_title = ctypes.create_unicode_buffer(len(title) + 2)
+        if user32.GetWindowTextW(hwnd, window_title, len(window_title)) != len(title):
+            return None
+        if window_title.value != title:
+            return None
+        process_id = ctypes.wintypes.DWORD()
+        if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id)):
+            return None
+        return process_id.value or None
     except Exception:  # noqa: BLE001
+        return None
+
+
+def _process_image_path(process_id: int) -> str | None:
+    """只读查询真实进程映像；无权限或进程已退出时拒绝匹配。"""
+    handle = None
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, process_id)  # QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        image = ctypes.create_unicode_buffer(32768)
+        size = ctypes.wintypes.DWORD(len(image))
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, image, ctypes.byref(size)):
+            return None
+        return image.value or None
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        if handle:
+            ctypes.windll.kernel32.CloseHandle(handle)
+
+
+def _find_client_window(title: str, process_id: int | None) -> int | None:
+    """枚举并验证主窗；指定 PID 用于本窗，None 用于同路径映像的旧实例。"""
+    try:
+        matches = []
+        failed = False
+        expected_image = os.path.normcase(os.path.realpath(sys.executable))
+
+        def _visit(hwnd, _lparam):
+            nonlocal failed
+            try:
+                pid = _client_window_pid(hwnd, title)
+                if pid is None:
+                    return True
+                if process_id is not None:
+                    if pid != process_id:
+                        return True
+                else:
+                    image = _process_image_path(pid)
+                    if not image or os.path.normcase(os.path.realpath(image)) != expected_image:
+                        return True
+                if _client_window_pid(hwnd, title) == pid:
+                    matches.append(hwnd)
+            except Exception:  # noqa: BLE001
+                failed = True
+            return True
+
+        callback = _ENUM_WINDOWS_PROC(_visit)
+        if not ctypes.windll.user32.EnumWindows(callback, 0) or failed:
+            return None
+        # 候选不唯一时不猜测，也不按标题回退到未验证的句柄。
+        return matches[0] if len(matches) == 1 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _get_main_hwnd():
+    """缓存、native 和枚举均只接受当前进程的顶级主窗，不要求可见。"""
+    global _HWND_CACHE
+    try:
+        process_id = os.getpid()
+        if _HWND_CACHE and _client_window_pid(_HWND_CACHE, WINDOW_TITLE) == process_id:
+            return _HWND_CACHE
+        _HWND_CACHE = None
+        try:
+            native = webview.windows[0].native
+            # 不读取尚未创建的 Handle，避免跨线程触发 WinForms 创建窗口。
+            if native is not None and native.IsHandleCreated:
+                hwnd = native.Handle.ToInt64()
+                if _client_window_pid(hwnd, WINDOW_TITLE) == process_id:
+                    _HWND_CACHE = hwnd
+                    return hwnd
+        except Exception:  # noqa: BLE001
+            pass
+        hwnd = _find_client_window(WINDOW_TITLE, process_id)
+        if hwnd and _client_window_pid(hwnd, WINDOW_TITLE) == process_id:
+            _HWND_CACHE = hwnd
+        return _HWND_CACHE
+    except Exception:  # noqa: BLE001
+        _HWND_CACHE = None
         return None
 
 
@@ -533,18 +663,20 @@ def _close_handle(handle: int | None) -> None:
 
 
 def _activate_existing_window(title: str, max_wait: float = 5.0) -> bool:
-    """
-    通过窗口标题查找并激活已有实例窗口。
-    支持等待窗口创建（用于旧实例正在启动中、窗口尚未弹出的场景）。
-    """
+    """跨进程激活同路径程序的主窗；等待旧实例创建窗口，不信任同名标题。"""
     user32 = ctypes.windll.user32
     deadline = time.time() + max_wait
     while time.time() < deadline:
-        hwnd = user32.FindWindowW(None, title)
+        hwnd = _find_client_window(title, None)
         if hwnd:
-            user32.ShowWindow(hwnd, SW_RESTORE)
-            user32.SetForegroundWindow(hwnd)
-            return True
+            pid = _client_window_pid(hwnd, title)
+            image = _process_image_path(pid) if pid is not None else None
+            if (image and os.path.normcase(os.path.realpath(image))
+                    == os.path.normcase(os.path.realpath(sys.executable))
+                    and _client_window_pid(hwnd, title) == pid):
+                user32.ShowWindow(hwnd, SW_RESTORE)
+                user32.SetForegroundWindow(hwnd)
+                return True
         time.sleep(0.2)
     return False
 
@@ -568,9 +700,13 @@ def _find_existing_instance_url(ports: list[int], timeout: float = 1.5) -> str |
     return None
 
 
-# v1.75/v1.76：合法主题名单（前端 style.css / terminal.js 中有对应定义）
-_THEME_NAMES = {"light", "dark", "catppuccin", "dracula", "nord", "tokyonight",
-                "mint", "everforest", "solarized", "teal"}
+# 与前端下拉、CSS 和终端调色板保持一致；旧主题不再作为可选皮肤。
+_THEME_NAMES = {"light", "dark", "carbonfox", "kanagawa", "rosepine", "edge", "obsidian", "porcelain"}
+_THEME_MIGRATION = {
+    "catppuccin": "carbonfox", "dracula": "carbonfox", "nord": "carbonfox",
+    "tokyonight": "carbonfox", "teal": "carbonfox",
+    "mint": "porcelain", "everforest": "porcelain", "solarized": "porcelain",
+}
 
 
 def _load_theme() -> str:
@@ -582,11 +718,14 @@ def _load_theme() -> str:
         with open(THEME_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
         name = d.get("name")
-        if name in _THEME_NAMES:
-            return name
-        return "dark" if d.get("dark") else "light"
+        if isinstance(name, str):
+            name = _THEME_MIGRATION.get(name, name)
+            return name if name in _THEME_NAMES else "dark"
+        if "dark" in d:
+            return "dark" if d.get("dark") else "light"
+        return "carbonfox"
     except Exception:  # noqa: BLE001
-        return "light"
+        return "carbonfox"
 
 
 def _save_theme_name(name: str) -> None:
@@ -611,6 +750,7 @@ class WindowApi:
             if isinstance(theme, bool):
                 theme = "dark" if theme else "light"
             theme = str(theme)
+            theme = _THEME_MIGRATION.get(theme, theme)
             if theme in _THEME_NAMES:
                 _save_theme_name(theme)
         except Exception:  # noqa: BLE001
@@ -765,8 +905,9 @@ class WindowApi:
             # 偶数对齐，减少亚像素取整抖动
             px = int(round(x / 2.0)) * 2
             py = int(round(y / 2.0)) * 2
-            pw = max(2, int(round(w / 2.0)) * 2)
-            ph = max(2, int(round(h / 2.0)) * 2)
+            # 移动不应改变窗口尺寸；奇数高/宽若被偶数对齐会在首次拖动时缩小1px。
+            pw = max(2, int(w)) if direction == "move" else max(2, int(round(w / 2.0)) * 2)
+            ph = max(2, int(h)) if direction == "move" else max(2, int(round(h / 2.0)) * 2)
             # SWP_NOZORDER(0x4) | SWP_NOACTIVATE(0x10) | SWP_NOSENDCHANGING(0x400)
             # 不用 SWP_FRAMECHANGED（frameless 无需重算边框），不用 NOSIZE/NOMOVE（要设完整几何）
             ctypes.windll.user32.SetWindowPos(
@@ -2033,9 +2174,22 @@ def _after_update_loaded(*_args) -> None:
             boot_log(f"在线更新健康确认失败：{exc}")
 
 
+@web.middleware
+async def _preview_update_guard(request, handler):
+    if UI_PREVIEW and request.path.startswith("/api/update/"):
+        if request.method == "GET" and request.path == "/api/update/status":
+            return web.json_response({"ok": True, "data": {
+                "state": "idle", "busy": False, "available": False,
+                "auto_check_enabled": False, "current_version": "2.15",
+                "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
+            }})
+        return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
+    return await handler(request)
+
+
 def build_app() -> web.Application:
     global _update_runtime
-    app = web.Application()
+    app = web.Application(middlewares=[_preview_update_guard] if UI_PREVIEW else [])
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
@@ -2351,6 +2505,8 @@ def main() -> None:
             SC_MAXIMIZE = 0xF030
             WS_MINIMIZEBOX = 0x00020000
             _TASKBAR_WNDPROC_CB = None  # 防止回调被 GC
+            # loaded 可重复触发；旧 HWND 的回调也保活到主进程退出，不能覆盖释放。
+            _TASKBAR_WNDPROC_BY_HWND = {}
 
             def _clamp_window_into_workarea():
                 """v2.05：把还原后可能在屏幕外的窗口钳回当前显示器工作区。
@@ -2391,7 +2547,9 @@ def main() -> None:
                 nonlocal _TASKBAR_WNDPROC_CB
                 try:
                     hwnd = _get_main_hwnd()
-                    if not hwnd:
+                    if not hwnd or _client_window_pid(hwnd, WINDOW_TITLE) != os.getpid():
+                        return
+                    if hwnd in _TASKBAR_WNDPROC_BY_HWND:
                         return
                     # 给无边框窗口补上 WS_MINIMIZEBOX，任务栏才把它当普通窗口对待
                     style = _get_window_style(hwnd)
@@ -2399,7 +2557,7 @@ def main() -> None:
                         ctypes.windll.user32.SetWindowLongW(int(hwnd), -16, style | WS_MINIMIZEBOX)
                     # 子类化 WndProc，拦截 SC_MINIMIZE/SC_RESTORE
                     WNDPROC = ctypes.WINFUNCTYPE(
-                        ctypes.wintypes.LRESULT,
+                        ctypes.c_ssize_t,
                         ctypes.wintypes.HWND,
                         ctypes.c_uint,
                         ctypes.wintypes.WPARAM,
@@ -2437,11 +2595,10 @@ def main() -> None:
                             ctypes.c_void_p, ctypes.wintypes.HWND, ctypes.c_uint,
                             ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM,
                         ]
-                        _CallWindowProc.restype = ctypes.wintypes.LRESULT
+                        _CallWindowProc.restype = ctypes.c_ssize_t
                         return _CallWindowProc(_old_wndproc, hwnd, msg, wParam, lParam)
 
                     cb = WNDPROC(_taskbar_wndproc)
-                    _TASKBAR_WNDPROC_CB = cb
                     # 64/32 位兼容：优先 SetWindowLongPtrW
                     try:
                         _SetWindowLongPtr = ctypes.windll.user32.SetWindowLongPtrW
@@ -2451,7 +2608,19 @@ def main() -> None:
                         ctypes.wintypes.HWND, ctypes.c_int, ctypes.c_void_p
                     ]
                     _SetWindowLongPtr.restype = ctypes.c_void_p
+                    if _client_window_pid(hwnd, WINDOW_TITLE) != os.getpid():
+                        return
+                    kernel32 = ctypes.windll.kernel32
+                    kernel32.SetLastError.argtypes = [ctypes.c_uint]
+                    kernel32.SetLastError.restype = None
+                    kernel32.SetLastError(0)
                     _old_wndproc = _SetWindowLongPtr(int(hwnd), GWL_WNDPROC, cb)
+                    if not _old_wndproc:
+                        error = kernel32.GetLastError()
+                        # WndProc 必须非空；即使 last-error 为 0 也不能安全转发。
+                        raise OSError(error, "SetWindowLongPtrW 未返回有效的旧 WndProc")
+                    _TASKBAR_WNDPROC_BY_HWND[hwnd] = cb
+                    _TASKBAR_WNDPROC_CB = cb
                     boot_log("已安装任务栏最小化/还原钩子")
                 except Exception as e:
                     boot_log(f"安装任务栏最小化钩子失败：{e}")

@@ -25,15 +25,18 @@
 
   <!-- 顶部栏 -->
   <header class="topbar">
+    <div class="toolbar-actions" role="group" aria-label="连接与维护">
     <button class="btn btn-primary btn-new" id="btn-new">＋ 新建连接</button>
     <button class="btn" id="btn-services" title="检测 NAS 上是否有启动失败的服务/容器">🔍 服务监控</button>
     <button class="btn" id="btn-smart" title="检测 NAS 硬盘 SMART 健康状态（温度/通电时间/预失败指标）">💾 硬盘健康</button>
     <button class="btn" id="btn-settings" title="界面设置">⚙ 设置</button>
+    </div>
     <div class="scrollback-ctrl" id="scrollback-ctrl" title="终端滚动缓冲行数：保留的历史行数，向上滚动可翻看更多历史">
       <span class="sb-label">缓冲</span>
       <input type="range" id="scrollback-range" min="500" max="20000" step="500" value="5000" />
       <span class="sb-value" id="scrollback-value">5000 行</span>
     </div>
+    <div class="toolbar-status" role="group" aria-label="服务状态与主题">
     <div class="status-bar">
       <span class="pill" id="pill-local" title="本地 Web 服务">
         <span class="dot dot-gray"></span> 本地服务：检测中…
@@ -43,17 +46,22 @@
       </span>
     </div>
     <select class="btn btn-theme theme-select" id="theme-select" title="界面主题皮肤（主界面 + 终端配色同步切换）">
-      <option value="light">🌤 浅色</option>
-      <option value="mint">🌿 浅绿</option>
-      <option value="everforest">🌲 Everforest 浅色</option>
-      <option value="solarized">☀️ Solarized 浅色</option>
-      <option value="dark">🌙 深色</option>
-      <option value="catppuccin">🐱 Catppuccin</option>
-      <option value="dracula">🧛 Dracula</option>
-      <option value="nord">❄️ Nord</option>
-      <option value="tokyonight">🌆 Tokyo Night</option>
-      <option value="teal">🟢 青绿深色</option>
+      <optgroup label="经典">
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </optgroup>
+      <optgroup label="深色配色">
+        <option value="carbonfox">炭黑蓝 · Carbonfox</option>
+        <option value="kanagawa">墨浪 · Kanagawa</option>
+        <option value="rosepine">玫瑰月 · Rosé Pine Moon</option>
+        <option value="obsidian">曜石青柠</option>
+      </optgroup>
+      <optgroup label="浅色配色">
+        <option value="edge">Edge 清昼</option>
+        <option value="porcelain">冰瓷蓝白</option>
+      </optgroup>
     </select>
+    </div>
   </header>
 
   <div class="layout">
@@ -330,7 +338,7 @@
           </div>
         </div>
         <div class="settings-row">
-          <span class="settings-label">终端字体大小</span>
+          <span class="settings-label">终端字号</span>
           <div class="pct-control" data-target="font">
             <button class="btn btn-sm step" data-step="-5">-5%</button>
             <button class="btn btn-sm step" data-step="-1">-1%</button>
@@ -369,7 +377,8 @@
         </div>
         <progress id="update-progress" max="100" value="0" style="width:100%" hidden></progress>
         <p class="muted" id="update-notes" style="white-space:pre-wrap;max-height:100px;overflow:auto" hidden></p>
-        <p class="muted">提示：左侧边栏和右侧文件传输也可直接拖动边缘调整；设置面板以窗口百分比精确控制。</p>
+        <p class="muted">提示：左侧边栏和右侧文件传输宽度按窗口百分比调整，也可直接拖动边缘。终端字号百分比仅调整终端文字，不影响主界面字号。</p>
+        <p class="muted theme-credits"><a href="/static/theme-credits.html" target="_blank" rel="noopener noreferrer">主题来源、版权与完整 MIT 许可</a></p>
       </div>
       <div class="modal-foot">
         <button class="btn" id="settings-reset">恢复默认</button>
