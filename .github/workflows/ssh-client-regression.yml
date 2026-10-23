@@ -20,9 +20,11 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUTF8: '1'
       SSH_CLIENT_REQUIRE_BROWSER: '1'
-      REGRESSION_OUTPUT_DIR: ${{ runner.temp }}/ssh-client-regression
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ssh-client-browsers
     steps:
+      - name: 初始化 runner 临时目录
+        run: |
+          "REGRESSION_OUTPUT_DIR=$env:RUNNER_TEMP/ssh-client-regression" >> $env:GITHUB_ENV
+          "PLAYWRIGHT_BROWSERS_PATH=$env:RUNNER_TEMP/ssh-client-browsers" >> $env:GITHUB_ENV
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
