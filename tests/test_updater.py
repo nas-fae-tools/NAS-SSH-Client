@@ -351,12 +351,54 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
             await self.client.check()
         # cancel 可从 UI 线程调用。
         await asyncio.to_thread(self.client.cancel)
-        with self.assertRaises(asyncio.CancelledError):
+        # UI 线程先设取消标志再调度 task.cancel；流读取可能先观察到标志。
+        # 两条路径都必须完成下方相同的状态、互斥和临时文件清理断言。
+        with self.assertRaises((asyncio.CancelledError, u.UpdateCancelled)):
             await task
         self.finish.set()
         self.assertEqual(self.client.status()['state'], 'cancelled')
         self.assertFalse(self.client.status()['busy'])
         self.assertFalse(list(self.root.rglob('*.part')))
+        self.mode = 'normal'
+        await self.client.check()
+        self.assertTrue(self.client.status()['available'])
+
+    async def test_download_cancel_flag_before_scheduled_task_cancel(self):
+        await self.client.check()
+        self.mode = 'slow'
+        task = asyncio.create_task(self.client.download())
+        await asyncio.wait_for(self.started.wait(), 2)
+        # 暂缓 task.cancel 的效果，确定性覆盖网络循环先读取取消标志的路径。
+        with mock.patch.object(task, 'cancel', return_value=False) as scheduled_cancel:
+            await asyncio.to_thread(self.client.cancel)
+            self.finish.set()
+            with self.assertRaises(u.UpdateCancelled):
+                await task
+            self.assertTrue(scheduled_cancel.called)
+        self.assertEqual(self.client.status()['state'], 'cancelled')
+        self.assertFalse(self.client.status()['busy'])
+        self.assertIsNone(self.client.downloaded_path)
+        self.assertFalse(list(self.root.rglob('*.part')))
+        self.assertEqual(self.external, 0)
+        self.mode = 'normal'
+        await self.client.check()
+        self.assertTrue(self.client.status()['available'])
+
+    async def test_download_external_task_cancel(self):
+        await self.client.check()
+        self.mode = 'slow'
+        task = asyncio.create_task(self.client.download())
+        await asyncio.wait_for(self.started.wait(), 2)
+        # 不设置客户端取消标志，确定性覆盖 asyncio 任务取消路径。
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.finish.set()
+        self.assertEqual(self.client.status()['state'], 'cancelled')
+        self.assertFalse(self.client.status()['busy'])
+        self.assertIsNone(self.client.downloaded_path)
+        self.assertFalse(list(self.root.rglob('*.part')))
+        self.assertEqual(self.external, 0)
         self.mode = 'normal'
         await self.client.check()
         self.assertTrue(self.client.status()['available'])
