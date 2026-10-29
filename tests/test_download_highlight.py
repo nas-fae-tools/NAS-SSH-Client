@@ -33,10 +33,77 @@ THEME_EXCLUSIONS = {
 FONT_OVERRIDES = {
     'button, input, select, textarea': {'font-family': 'inherit'},
 }
+FOCUS_SCOPE = re.compile(r'\.focus-workspace(?![\w-])')
+DOWNLOAD_EXCLUSION = ':not(:where(#update-download))'
+
+
+def is_focus_rule(selector):
+    return FOCUS_SCOPE.search(selector) is not None
+
+
+def selector_parts(selector, *, compounds=False):
+    """Split only outside CSS functions/attributes and quoted attribute values."""
+    result, start, depth, quote, escaped = [], 0, 0, None, False
+    for index, char in enumerate(selector):
+        if escaped:
+            escaped = False
+            continue
+        if char == '\\':
+            escaped = True
+            continue
+        if quote:
+            if char == quote:
+                quote = None
+            continue
+        if char in ('"', "'"):
+            quote = char
+        elif char in '([':
+            depth += 1
+        elif char in ')]':
+            depth -= 1
+        elif depth == 0 and (char == ',' or compounds and (char.isspace() or char in '>+~')):
+            if selector[start:index].strip():
+                result.append(selector[start:index].strip())
+            start = index + 1
+    if selector[start:].strip():
+        result.append(selector[start:].strip())
+    return result
+
+
+def validate_focus_rule(selector, declarations):
+    """Keep new workspace rules inside their root and away from update controls."""
+    for branch in selector_parts(selector):
+        anchor = re.match(r'^(?:body)?\.focus-workspace(?=[.\s:#\[>+~]|$)', branch)
+        if anchor is None:
+            raise ValueError(f'Focus rule lacks an explicit root scope: {branch}')
+        # The root may have a modifier class, but may not style its siblings.
+        root = selector_parts(branch, compounds=True)[0]
+        remainder = branch[len(root):].lstrip()
+        if remainder.startswith(('+', '~')):
+            raise ValueError(f'Focus rule escapes through a root sibling: {branch}')
+        compounds = selector_parts(branch, compounds=True)
+        subject = compounds[-1]
+        # The existing HTML contract above locks the download classes to btn
+        # and btn-sm; unrelated btn-icon/btn-primary classes cannot match it.
+        button_target = re.search(r'(?<![\w-])(?:button(?![\w-])|\.btn(?:-sm)?(?![\w-]))', subject)
+        # Descendant-specific rules are checked against the actual download DOM
+        # in browser regression. This stdlib guard independently locks broad
+        # controls, including stateful :is() targets, against accidental reuse.
+        if (len(compounds) == 2 and (button_target or subject == '*')) or BUTTON in subject:
+            exclusions = [match.start() for match in re.finditer(re.escape(DOWNLOAD_EXCLUSION), subject)]
+            # Excluding the root or one :is() alternative does not protect the
+            # actual subject. Require the exclusion at its own top level.
+            if not any(subject[:index].count('(') == subject[:index].count(')')
+                       and subject[:index].count('[') == subject[:index].count(']')
+                       for index in exclusions):
+                raise ValueError(f'Focus button target must exclude the download button: {branch}')
+    forbidden = [name for name in declarations if name.startswith('--') and not name.startswith('--focus-')]
+    if forbidden:
+        raise ValueError(f'Focus rule must not redefine theme variables: {forbidden}')
 
 
 def is_download_rule(selector):
-    return BUTTON in selector and selector not in THEME_EXCLUSIONS
+    return BUTTON in selector and selector not in THEME_EXCLUSIONS and not is_focus_rule(selector)
 
 
 def parse_rules(css):
@@ -97,6 +164,7 @@ class DownloadHighlightTests(unittest.TestCase):
         cls.forced = [rule for match in cls.media for rule in parse_rules(match['body'])]
         cls.normal = parse_rules(re.sub(pattern, '', cls.css, flags=re.I))
         cls.all_rules = parse_rules(cls.css)
+        cls.legacy_rules = [rule for rule in cls.all_rules if not is_focus_rule(rule[0])]
 
     def rule(self, selector, forced=False, exact=False):
         rules = self.forced if forced else self.normal
@@ -254,7 +322,7 @@ class DownloadHighlightTests(unittest.TestCase):
         # dark/light 与 git HEAD 的逐项比较由 test_ui_themes 单独锁定。
         themes = [(selector, {name: value for name, value in declarations.items()
                               if name.startswith('--')})
-                  for selector, declarations in self.all_rules
+                  for selector, declarations in self.legacy_rules
                   if any(name.startswith('--') for name in declarations)]
         self.assertEqual(len(themes), 9)
         self.assertEqual(digest(themes),
@@ -270,11 +338,58 @@ class DownloadHighlightTests(unittest.TestCase):
                                      for selectors, _ in self.forced))
         self.assertEqual(self.rule('.topbar .btn', exact=True), {
             'white-space': 'nowrap', 'padding': '6px 9px', 'font-size': '13px'})
-        buttons = [(selector, declarations) for selector, declarations in self.all_rules
+        buttons = [(selector, declarations) for selector, declarations in self.legacy_rules
                    if 'btn' in selector or 'button' in selector]
         self.assertEqual(len(buttons), 39)
         self.assertEqual(digest(buttons),
                          '9de890801d43aee85455c5d6dd4834e8da03c79c7a946752d22d72f65cf841c3')
+
+
+class FocusWorkspaceCssBoundaryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        css = re.sub(r'/\*.*?\*/', '', STYLE.read_text(encoding='utf-8'), flags=re.S)
+        cls.rules = parse_rules(css)
+        cls.focus_rules = [rule for rule in cls.rules if is_focus_rule(rule[0])]
+
+    def test_new_rules_have_a_root_scope_download_exclusion_and_private_variables(self):
+        self.assertTrue(self.focus_rules, 'Workspace UI must provide its scoped styles')
+        for selector, declarations in self.focus_rules:
+            with self.subTest(selector=selector):
+                validate_focus_rule(selector, declarations)
+
+    def test_new_variables_do_not_shadow_any_existing_theme_variable(self):
+        legacy_variables = {name for selector, declarations in self.rules if not is_focus_rule(selector)
+                            for name in declarations if name.startswith('--')}
+        for selector, declarations in self.focus_rules:
+            with self.subTest(selector=selector):
+                self.assertFalse(set(declarations) & legacy_variables)
+
+    def test_scope_guard_rejects_global_sibling_and_misplaced_exclusions(self):
+        for selector in (
+            '.focus-workspace .btn',
+            '.focus-workspace .btn' + DOWNLOAD_EXCLUSION + ', .btn',
+            '.focus-workspace + .btn' + DOWNLOAD_EXCLUSION,
+            '.focus-workspace ~ .btn' + DOWNLOAD_EXCLUSION,
+            '.focus-workspace-sibling .btn' + DOWNLOAD_EXCLUSION,
+            '.focus-workspace' + DOWNLOAD_EXCLUSION + ' .btn',
+            '.focus-workspace :is(.btn' + DOWNLOAD_EXCLUSION + ', button)',
+        ):
+            with self.subTest(selector=selector), self.assertRaises(ValueError):
+                validate_focus_rule(selector, {'font-size': '12px'})
+        with self.assertRaisesRegex(ValueError, 'theme variables'):
+            validate_focus_rule('body.focus-workspace', {'--primary': '#000000'})
+
+    def test_scoped_function_commas_and_subject_exclusion_are_accepted(self):
+        for selector in (
+            '.focus-workspace :is(.saved-item, .session-item)',
+            '.focus-workspace :is(.btn, button)' + DOWNLOAD_EXCLUSION + ':focus-visible',
+            '.focus-workspace .btn' + DOWNLOAD_EXCLUSION + ':hover',
+            '.focus-workspace .btn-icon svg',
+            'body.focus-workspace',
+        ):
+            with self.subTest(selector=selector):
+                validate_focus_rule(selector, {'--focus-accent': 'var(--ok)'})
 
 
 if __name__ == '__main__':

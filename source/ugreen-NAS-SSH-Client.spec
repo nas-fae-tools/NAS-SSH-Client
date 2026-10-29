@@ -4,15 +4,15 @@ from datetime import datetime
 import os
 
 # ---------- 自动生成 Windows 版本信息资源文件 ----------
-# v2.12: 版本号改为「发布版本.构建时间」方案（如 2.12.20261015-1003）。
+# 版本格式与 updater 的 PE 校验一致（如 2.17.2026.1029-1003）。
 # 旧方案 1.0.%Y.%m%d-%H%M 会让左上角徽标显示 v1.0、并破坏在线更新链的
 # current 推断（两处都取 FileVersion 前两段）；此前 2.x 版本号依赖发布链
 # rebuild 脚本后处理回写，全量重打包会丢失。发版时手动递增 CLIENT_VER。
-CLIENT_VER = "2.14"
+CLIENT_VER = "2.17"
 BUILD_TIME = datetime.now()
-VER_STR = "{0}.{1}".format(CLIENT_VER, BUILD_TIME.strftime("%Y%m%d-%H%M"))
+VER_STR = "{0}.{1}".format(CLIENT_VER, BUILD_TIME.strftime("%Y.%m%d-%H%M"))
 VER_TUPLE = (int(CLIENT_VER.split(".")[0]), int(CLIENT_VER.split(".")[1]),
-             int(BUILD_TIME.strftime("%m%d")), int(BUILD_TIME.strftime("%H%M")))
+             BUILD_TIME.year, int(BUILD_TIME.strftime("%m%d")))
 
 VERSION_TXT = os.path.join(os.getcwd(), "version.txt")
 with open(VERSION_TXT, "w", encoding="utf-8") as f:

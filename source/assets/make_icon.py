@@ -1,68 +1,49 @@
+"""Draw the terminal app mark and its Windows icon frames without external assets."""
+from pathlib import Path
 from PIL import Image, ImageDraw
 
-src = r"C:\Users\2721\Desktop\NAS-SSH-Client-transfer-2026-08-21\source\assets\niulai_source.png"
-out_png = r"C:\Users\2721\Desktop\NAS-SSH-Client-transfer-2026-08-21\source\assets\app-icon.png"
-out_ico = r"C:\Users\2721\Desktop\NAS-SSH-Client-transfer-2026-08-21\source\assets\app-icon.ico"
+ROOT = Path(__file__).resolve().parent
+SIZES = [16, 24, 32, 48, 64, 128, 256]
+SVG = '''<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect x="16" y="16" width="480" height="480" rx="100" fill="#121c20" stroke="#375d53" stroke-width="10"/>
+  <path d="M62 136H450" stroke="#2c4241" stroke-width="8"/>
+  <g fill="#68b58a"><circle cx="80" cy="90" r="9"/><circle cx="112" cy="90" r="9"/><circle cx="144" cy="90" r="9"/></g>
+  <path d="M142 210L230 274L142 338" fill="none" stroke="#79f2a9" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M290 338H380" stroke="#f1fff6" stroke-width="36" stroke-linecap="round"/>
+</svg>
+'''
 
+def terminal_mark(size=512):
+    scale = 4
+    canvas = Image.new('RGBA', (512 * scale, 512 * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    box = lambda values: tuple(round(value * scale) for value in values)
+    draw.rounded_rectangle(box((11, 11, 501, 501)), radius=105 * scale, fill='#375d53')
+    draw.rounded_rectangle(box((21, 21, 491, 491)), radius=95 * scale, fill='#121c20')
+    draw.line(box((62, 136, 450, 136)), fill='#2c4241', width=8 * scale)
+    for x in (80, 112, 144):
+        draw.ellipse(box((x - 9, 81, x + 9, 99)), fill='#68b58a')
+    points = [(142, 210), (230, 274), (142, 338)]
+    draw.line([box(point) for point in points], fill='#79f2a9', width=42 * scale, joint='curve')
+    for x, y in points:
+        draw.ellipse(box((x - 21, y - 21, x + 21, y + 21)), fill='#79f2a9')
+    draw.line(box((290, 338, 380, 338)), fill='#f1fff6', width=36 * scale)
+    for x in (290, 380):
+        draw.ellipse(box((x - 18, 320, x + 18, 356)), fill='#f1fff6')
+    return canvas.resize((size, size), Image.Resampling.LANCZOS)
 
-def round_mask(size, radius):
-    w, h = size
-    mask = Image.new("L", size, 0)
-    draw = ImageDraw.Draw(mask)
-    draw.rounded_rectangle([0, 0, w - 1, h - 1], radius=radius, fill=255)
-    return mask
+def main():
+    mark = terminal_mark()
+    mark.save(ROOT / 'app-icon.png')
+    mark.save(ROOT / 'app-icon.ico', format='ICO', sizes=[(size, size) for size in SIZES])
+    (ROOT / 'app-icon.svg').write_text(SVG, encoding='utf-8')
+    with Image.open(ROOT / 'app-icon.ico') as icon:
+        assert icon.ico.sizes() == {(size, size) for size in SIZES}
+        for size in SIZES:
+            frame = icon.ico.getimage((size, size)).convert('RGBA')
+            assert frame.getpixel((0, 0))[3] == 0
+            assert frame.getbbox() is not None
+    print('Terminal PNG/SVG and seven ICO sizes written to', ROOT)
 
-
-img = Image.open(src).convert("RGBA")
-W, H = img.size
-
-# 截图四周带宣传文字：顶部「牛来/2026动画电影」、左右「猎奇/牛来」
-# 先按百分比裁剪掉边缘文字，保留中间角色主体
-left_rel = 0.32
-right_rel = 0.70
-top_rel = 0.35
-bottom_rel = 0.88
-x1 = int(W * left_rel)
-y1 = int(H * top_rel)
-x2 = int(W * right_rel)
-y2 = int(H * bottom_rel)
-cropped = img.crop((x1, y1, x2, y2))
-cw, ch = cropped.size
-
-# 取最大内接正方形并缩放
-side = min(cw, ch)
-left = (cw - side) // 2
-top = (ch - side) // 2
-square = cropped.crop((left, top, left + side, top + side))
-
-# 图标参数
-OUT = 512
-PAD = 36
-INNER = OUT - 2 * PAD
-RADIUS = 80
-INNER_RADIUS = 72
-BRAND_GREEN = (0, 169, 113, 255)
-
-# 绿色圆角方块底
-canvas = Image.new("RGBA", (OUT, OUT), (0, 0, 0, 0))
-draw = ImageDraw.Draw(canvas)
-draw.rounded_rectangle([0, 0, OUT - 1, OUT - 1], radius=RADIUS, fill=BRAND_GREEN)
-
-# 牛图缩放并裁剪圆角
-cow = square.resize((INNER, INNER), Image.Resampling.LANCZOS)
-mask = round_mask((INNER, INNER), INNER_RADIUS)
-cow_r = Image.new("RGBA", (INNER, INNER), (0, 0, 0, 0))
-cow_r.paste(cow, (0, 0), mask)
-
-# 居中合成
-canvas.paste(cow_r, (PAD, PAD), cow_r)
-
-# 保存 PNG 预览
-canvas.save(out_png, "PNG")
-
-# 保存多尺寸 ICO
-# 注意：Pillow 保存 ICO 时只要传 sizes 即可自动缩放；传 append_images 反而会
-# 导致只写入第一帧（Pillow 12.x 行为）。
-sizes = [16, 24, 32, 48, 64, 128, 256]
-canvas.save(out_ico, format="ICO", sizes=[(s, s) for s in sizes])
-print("saved", out_png, out_ico)
+if __name__ == '__main__':
+    main()
