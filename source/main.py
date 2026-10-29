@@ -836,9 +836,19 @@ class WindowApi:
 
     def window_close(self) -> None:
         try:
-            webview.windows[0].destroy()
+            # 自定义关闭按钮先请求确认，避免一次必然会被取消的原生销毁。
+            if on_closing():
+                webview.windows[0].destroy()
         except Exception:  # noqa: BLE001
             pass
+
+    def confirm_window_close(self, token=None) -> dict:
+        """只接受本次后端关闭请求的一次性确认，不能绕过更新提交保护。"""
+        return _confirm_window_close(token)
+
+    def cancel_window_close(self, token=None) -> dict:
+        """取消关闭仅清除确认请求，不触碰 SSH 会话。"""
+        return _cancel_window_close(token)
 
     def window_start_drag(self) -> None:
         """由前端在 mousedown 回调中调用，触发系统原生窗口移动循环。
@@ -2406,29 +2416,234 @@ def _notify_max_state(maximized: bool) -> None:
         pass
 
 
-def on_closing() -> bool:
-    """关闭前拦截：若存在活跃 SSH 连接，弹确认框询问是否退出。
+_close_lock = threading.Lock()
+_close_pending = None
+_close_approved = None
+_CLOSE_DISPATCH_TIMEOUT = 8.0
 
-    返回 False 可取消关闭（pywebview 的 closing 事件语义）。
-    """
-    if _update_runtime is not None and _update_runtime.status().get("committed"):
-        return True
+
+def _close_update_state() -> tuple[bool, bool]:
+    """已提交的更新必须退出；准备替换文件期间暂不接受手动关闭。"""
+    if _update_runtime is None:
+        return False, False
     try:
-        n = manager.active_count()
+        state = _update_runtime.status()
+        committed = bool(state.get("committed"))
+        return committed, bool(state.get("preparing")) and not committed
     except Exception:  # noqa: BLE001
-        return True
-    if n == 0:
-        return True
+        return False, True
+
+
+def _clear_close_request_locked() -> None:
+    global _close_pending
+    if _close_pending is not None:
+        timer = _close_pending.get("timer")
+        if timer is not None:
+            timer.cancel()
+        _close_pending = None
+
+
+def _clear_close_approval_locked() -> None:
+    global _close_approved
+    if _close_approved is not None:
+        _close_approved["timer"].cancel()
+        _close_approved = None
+
+
+def _expire_close_approval(token) -> None:
+    with _close_lock:
+        if _close_approved and _close_approved["token"] == token:
+            _clear_close_approval_locked()
+
+
+def _cancel_window_close(token) -> dict:
+    with _close_lock:
+        if not isinstance(token, str) or not _close_pending or token != _close_pending["token"]:
+            return {"ok": False, "reason": "invalid_token"}
+        _clear_close_request_locked()
+    return {"ok": True}
+
+
+def _confirm_window_close(token) -> dict:
+    global _close_approved
+    with _close_lock:
+        if not isinstance(token, str) or not _close_pending or token != _close_pending["token"]:
+            return {"ok": False, "reason": "invalid_token"}
+        _, blocked = _close_update_state()
+        if blocked:
+            _clear_close_request_locked()
+            return {"ok": False, "reason": "update_in_progress"}
+        _clear_close_request_locked()
+        try:
+            timer = threading.Timer(_CLOSE_DISPATCH_TIMEOUT, _expire_close_approval, args=(token,))
+            timer.daemon = True
+            _close_approved = {"token": token, "timer": timer}
+            timer.start()
+        except Exception:  # noqa: BLE001
+            _clear_close_approval_locked()
+            return {"ok": False, "reason": "close_failed"}
     try:
-        res = ctypes.windll.user32.MessageBoxW(
-            0,
-            f"当前有 {n} 个 SSH 连接仍处于活跃状态，确定要退出吗？",
-            "NAS SSH 客户端",
-            0x24,  # MB_YESNO | MB_ICONQUESTION
+        # pywebview 的 JS API 本身运行在线程中；绝不能持锁调用 destroy，
+        # 因为其 closing 回调需要在 GUI 线程中获取同一把锁。
+        webview.windows[0].destroy()
+        return {"ok": True}
+    except Exception:  # noqa: BLE001
+        with _close_lock:
+            if _close_approved and _close_approved["token"] == token:
+                _clear_close_approval_locked()
+        return {"ok": False, "reason": "close_failed"}
+
+
+def _expire_close_dispatch(token) -> None:
+    with _close_lock:
+        if (_close_pending and _close_pending["token"] == token
+                and _close_pending["phase"] == "dispatch"):
+            _clear_close_request_locked()
+            boot_log("关闭确认界面未及时响应，保留窗口和 SSH 会话")
+
+
+def _finish_close_dispatch(token, phase) -> bool:
+    with _close_lock:
+        if not _close_pending or _close_pending["token"] != token:
+            return False
+        if _close_pending["phase"] != "dispatch":
+            return False
+        timer = _close_pending.get("timer")
+        if timer is not None:
+            timer.cancel()
+        _close_pending["timer"] = None
+        _close_pending["phase"] = phase
+        return True
+
+
+def _dispatch_close_confirmation(token, count) -> None:
+    with _close_lock:
+        if not _close_pending or _close_pending["token"] != token:
+            return
+    try:
+        payload = json.dumps({"token": token, "count": count})
+        shown = webview.windows[0].evaluate_js(
+            "Boolean(window.AppCloseConfirmation && "
+            f"window.AppCloseConfirmation.show({payload}))"
         )
-        return res == 6  # IDYES = 6
     except Exception:  # noqa: BLE001
-        return True
+        shown = False
+    if shown is True:
+        _finish_close_dispatch(token, "shown")
+        return
+    if not _finish_close_dispatch(token, "native"):
+        return
+    # 页面尚未就绪/脚本失败时，仍须明确同意才能退出。此回退在后台线程
+    # 执行，不占用 closing 事件；缺少原生对话框时也保持窗口打开。
+    try:
+        answer = ctypes.windll.user32.MessageBoxW(
+            _get_main_hwnd() or 0,
+            f"当前有 {count} 个 SSH 连接仍处于活跃状态，确定要退出吗？",
+            "NAS SSH 客户端",
+            0x124,  # MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
+        )
+    except Exception:  # noqa: BLE001
+        answer = 7
+    if answer == 6:
+        _confirm_window_close(token)
+    else:
+        _cancel_window_close(token)
+
+
+def on_closing() -> bool:
+    """立即取消首次关闭，再异步请求当前皮肤的确认框，避免 GUI 线程死锁。"""
+    global _close_pending, _close_approved
+    committed, blocked = _close_update_state()
+    with _close_lock:
+        if committed:
+            _clear_close_request_locked()
+            _clear_close_approval_locked()
+            return True
+        if blocked:
+            _clear_close_request_locked()
+            _clear_close_approval_locked()
+            return False
+        if _close_approved is not None:
+            _clear_close_approval_locked()
+            return True
+        try:
+            count = int(manager.active_count())
+        except Exception:  # noqa: BLE001
+            return False
+        if count == 0:
+            _clear_close_request_locked()
+            return True
+        if _close_pending is not None:
+            return False
+        try:
+            token = os.urandom(24).hex()
+            timer = threading.Timer(_CLOSE_DISPATCH_TIMEOUT, _expire_close_dispatch, args=(token,))
+            timer.daemon = True
+            _close_pending = {"token": token, "phase": "dispatch", "timer": timer}
+            worker = threading.Thread(target=_dispatch_close_confirmation, args=(token, count), daemon=True)
+            timer.start()
+            worker.start()
+        except Exception:  # noqa: BLE001
+            _clear_close_request_locked()
+    return False
+
+
+_WINDOW_ICON_HANDLES = set()
+
+
+def _set_app_identity() -> None:
+    if os.name != "nt":
+        return
+    try:
+        setter = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        setter.argtypes = [ctypes.c_wchar_p]
+        setter.restype = ctypes.c_long
+        setter("UGREEN.NASSSHClient.Preview" if UI_PREVIEW else "UGREEN.NASSSHClient")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _apply_window_icon(*_) -> None:
+    """任务栏/Alt+Tab 使用与 EXE 一致的图标；冻结构建无需额外解包资源。"""
+    if os.name != "nt" or _WINDOW_ICON_HANDLES:
+        return
+    try:
+        hwnd = _get_main_hwnd()
+        if not hwnd:
+            return
+        icon_path = (Path(sys.executable) if getattr(sys, "frozen", False)
+                     else BASE_DIR / "assets" / "app-icon.ico")
+        if not icon_path.is_file():
+            return
+        extract = ctypes.windll.shell32.ExtractIconExW
+        extract.argtypes = [ctypes.c_wchar_p, ctypes.c_int,
+                            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+                            ctypes.c_uint]
+        extract.restype = ctypes.c_uint
+        large, small = ctypes.c_void_p(), ctypes.c_void_p()
+        extract(str(icon_path), 0, ctypes.byref(large), ctypes.byref(small), 1)
+        _WINDOW_ICON_HANDLES.update(h for h in (large.value, small.value) if h)
+        if not _WINDOW_ICON_HANDLES:
+            return
+        send = ctypes.windll.user32.SendMessageW
+        send.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+        send.restype = ctypes.c_ssize_t
+        send(hwnd, 0x80, 1, large.value or small.value)  # WM_SETICON / ICON_BIG
+        send(hwnd, 0x80, 0, small.value or large.value)  # WM_SETICON / ICON_SMALL
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _release_window_icons(*_) -> None:
+    try:
+        destroy = ctypes.windll.user32.DestroyIcon
+        destroy.argtypes = [ctypes.c_void_p]
+        destroy.restype = ctypes.c_int
+        for handle in _WINDOW_ICON_HANDLES:
+            destroy(handle)
+        _WINDOW_ICON_HANDLES.clear()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def main() -> None:
@@ -2627,6 +2842,7 @@ def main() -> None:
                 except Exception as e:
                     boot_log(f"安装任务栏最小化钩子失败：{e}")
 
+            _set_app_identity()
             window = webview.create_window(
                 WINDOW_TITLE,
                 SERVER_URL,
@@ -2645,6 +2861,8 @@ def main() -> None:
                 window.events.restored += _on_window_restored
                 # frameless 无边框窗口默认不响应任务栏图标点击，安装 WndProc 子类化钩子实现最小化/还原
                 try:
+                    window.events.loaded += _apply_window_icon
+                    window.events.closed += _release_window_icons
                     window.events.loaded += _install_taskbar_minimize_hook
                     window.events.loaded += lambda *_: _clamp_window_into_workarea()
                     window.events.loaded += _after_update_loaded

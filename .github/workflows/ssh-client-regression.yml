@@ -51,7 +51,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "NODE_PATH=$prefix/node_modules" >> $env:GITHUB_ENV
           "PLAYWRIGHT_MODULE=$module" >> $env:GITHUB_ENV
-      - name: 下载并核验真实 v2.15 只读测试基底（不需要私钥）
+      - name: 下载并核验真实 v2.15、v2.15.1、v2.16 只读测试基底（不需要私钥）
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -73,6 +73,13 @@ jobs:
             throw '正式 v2.15.1 字体验证基底 SHA256 不匹配'
           }
           "V2151_TEST_BASE=$fontBase" >> $env:GITHUB_ENV
+          gh release download v2.16 --repo '${{ github.repository }}' --pattern 'ugreen-NAS-SSH-Client-v2.16.exe' --dir $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $workspaceBase = Join-Path $fixture 'ugreen-NAS-SSH-Client-v2.16.exe'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $workspaceBase).Hash.ToLowerInvariant() -ne '84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773') {
+            throw '正式 v2.16 工作台验证基底 SHA256 不匹配'
+          }
+          "V216_TEST_BASE=$workspaceBase" >> $env:GITHUB_ENV
       - name: Python 全套源码回归（含新增版本与真实前后端集成）
         id: python-tests
         run: |
@@ -82,7 +89,7 @@ jobs:
           $testExitCode = $LASTEXITCODE
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
           exit $testExitCode
-      - name: Node 内置 test 启动回归（现有 39 项）
+      - name: Node 内置 test 启动回归
         id: node-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
@@ -100,20 +107,40 @@ jobs:
           $testExitCode = $LASTEXITCODE
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
           exit $testExitCode
+      - name: 工作台完整浏览器回归（14 个场景）
+        id: workspace-tests
+        if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
+        run: |
+          node tests/focus_workspace_ui.cjs --app-version 2.17 --update-version 2.18 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
+            Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/workspace-tests.log"
+          $testExitCode = $LASTEXITCODE
+          if ($testExitCode -eq 0) {
+            $workspaceReport = Get-Content -Raw -LiteralPath "$env:REGRESSION_OUTPUT_DIR/workspace/focus-workspace-qa.json" | ConvertFrom-Json
+            if ($workspaceReport.passed -ne $true -or $workspaceReport.scenarios.Count -ne 14 -or
+                @($workspaceReport.scenarios | Where-Object { $_.passed -ne $true }).Count -ne 0 -or
+                @($workspaceReport.failures).Count -ne 0) {
+              throw '工作台回归报告必须包含全部 14 个成功场景且无失败'
+            }
+          }
+          "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
+          exit $testExitCode
       - name: 检查全部测试结果
         if: ${{ !cancelled() }}
         env:
           PYTHON_RESULT: ${{ steps.python-tests.outcome }}
           NODE_RESULT: ${{ steps.node-tests.outcome }}
           BROWSER_RESULT: ${{ steps.browser-tests.outcome }}
+          WORKSPACE_RESULT: ${{ steps.workspace-tests.outcome }}
           PYTHON_EXIT_CODE: ${{ steps.python-tests.outputs.exit_code }}
           NODE_EXIT_CODE: ${{ steps.node-tests.outputs.exit_code }}
           BROWSER_EXIT_CODE: ${{ steps.browser-tests.outputs.exit_code }}
+          WORKSPACE_EXIT_CODE: ${{ steps.workspace-tests.outputs.exit_code }}
         run: |
           $results = @(
             @{ Name = 'Python'; Outcome = $env:PYTHON_RESULT; Code = $env:PYTHON_EXIT_CODE },
             @{ Name = 'Node'; Outcome = $env:NODE_RESULT; Code = $env:NODE_EXIT_CODE },
-            @{ Name = 'Browser'; Outcome = $env:BROWSER_RESULT; Code = $env:BROWSER_EXIT_CODE }
+            @{ Name = 'Browser'; Outcome = $env:BROWSER_RESULT; Code = $env:BROWSER_EXIT_CODE },
+            @{ Name = 'Workspace'; Outcome = $env:WORKSPACE_RESULT; Code = $env:WORKSPACE_EXIT_CODE }
           )
           '## 回归测试结果' >> $env:GITHUB_STEP_SUMMARY
           '| 测试 | 步骤结果 | 原始退出码 |' >> $env:GITHUB_STEP_SUMMARY

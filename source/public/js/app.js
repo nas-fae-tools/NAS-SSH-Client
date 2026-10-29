@@ -8,7 +8,7 @@
 
   // ---------- 界面百分比设置 ----------
   const FONT_BASE = 12;
-  const DEFAULTS_PCT = { sidebar: 22, sftp: 32, font: 108 };
+  const DEFAULTS_PCT = { sidebar: 18, sftp: 26, font: 108 };
   const UI_RANGES = { sidebar: [10, 45], sftp: [15, 60], font: [50, 300] };
   let uiPctTemp = { ...DEFAULTS_PCT };
   // v1.81：UI 百分比的内存真值——data-settings 只在页面加载时注入一次，
@@ -67,8 +67,8 @@
       const winW = window.innerWidth || 1180;
       const cur = readUiSettings();
       const next = {
-        sidebar: Math.max(UI_RANGES.sidebar[0], Math.min(UI_RANGES.sidebar[1], Math.round(sidebarPx / winW * 100))),
-        sftp: Math.max(UI_RANGES.sftp[0], Math.min(UI_RANGES.sftp[1], Math.round(sftpPx / winW * 100))),
+        sidebar: sidebarPx > 0 ? Math.max(UI_RANGES.sidebar[0], Math.min(UI_RANGES.sidebar[1], Math.round(sidebarPx / winW * 100))) : cur.sidebar,
+        sftp: sftpPx > 0 ? Math.max(UI_RANGES.sftp[0], Math.min(UI_RANGES.sftp[1], Math.round(sftpPx / winW * 100))) : cur.sftp,
         font: cur.font,
       };
       uiPctCache = next;        // v1.81：同步内存真值
@@ -85,6 +85,8 @@
     if (sidebar) sidebar.style.width = px.sidebar + "px";
     if (sftpPane) sftpPane.style.width = px.sftp + "px";
     try { TermMgr.setFontSize(px.font); } catch (e) {}
+    const fontLabel = document.getElementById("terminal-font-label");
+    if (fontLabel) fontLabel.textContent = px.font + " px";
   }
 
   // 把后端 SSH 错误信息转成更友好的中文提示
@@ -305,6 +307,7 @@
       }
     });
     window.addEventListener("mouseup", () => {
+      const wasDragging = rDragging || lDragging;
       if (rDragging) {
         rDragging = false;
         resizer.classList.remove("dragging");
@@ -315,7 +318,7 @@
         sidebarResizer.classList.remove("dragging");
         try { writeUiPctFromPixels(sidebar.offsetWidth, sftpPane.offsetWidth); } catch (e) {}
       }
-      if (rDragging || lDragging) {
+      if (wasDragging) {
         document.body.style.userSelect = "";
         rDragging = lDragging = false;
       }
@@ -499,7 +502,7 @@
     const ids = orderedIds();
     const list = document.getElementById("session-list");
     if (!ids.length) {
-      list.innerHTML = '<li class="empty" id="session-empty">还没有连接，点击左上角「＋ 新建连接」。</li>';
+      list.innerHTML = '<li class="empty" id="session-empty">从历史连接选择设备，或新建 SSH 连接。</li>';
     } else {
       list.innerHTML = "";
       ids.forEach((sid) => {
@@ -513,12 +516,13 @@
         li.innerHTML =
           `<span class="drag-grip" title="拖拽排序">⋮⋮</span>` +
           `<span class="dot ${dotClass(s.status)}"></span>` +
-          `<div class="meta"><div class="name"></div><div class="sub"></div></div>` +
-          (showStop ? `<span class="stop" title="停止连接">⏹</span>` : "") +
-          (showReconn ? `<span class="reconn" title="重新连接">↻</span>` : "") +
-          `<span class="close" title="删除记录">×</span>`;
+          `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
+          (showStop ? `<button type="button" class="stop" title="停止连接" aria-label="停止连接">■</button>` : "") +
+          (showReconn ? `<button type="button" class="reconn" title="重新连接" aria-label="重新连接">↻</button>` : "") +
+          `<button type="button" class="close" title="删除记录" aria-label="删除记录">×</button>`;
         li.querySelector(".name").textContent = s.name;
         li.querySelector(".sub").textContent = `${s.username}@${s.host}:${s.port} · ${statusText(s.status)}`;
+        li.title = `${s.name}\n${s.username}@${s.host}:${s.port} · ${statusText(s.status)}`;
         li.addEventListener("click", (e) => {
           if (e.target.classList.contains("close") || e.target.classList.contains("stop") || e.target.classList.contains("reconn")) return;
           selectSession(sid);
@@ -550,9 +554,12 @@
     tabs.innerHTML = "";
     ids.forEach((sid) => {
       const s = sessions[sid];
-      const t = document.createElement("div");
+      const t = document.createElement("button");
+      t.type = "button";
       t.className = "tab" + (sid === current ? " active" : "");
       t.dataset.sid = sid;
+      t.setAttribute("aria-pressed", String(sid === current));
+      t.title = `${s.name} · ${s.username}@${s.host}:${s.port}`;
       t.innerHTML = `<span class="tdot ${dotClass(s.status)}"></span>${escapeHtml(s.name)}`;
       t.addEventListener("click", () => selectSession(sid));
       tabs.appendChild(t);
@@ -561,6 +568,131 @@
     const total = ids.length;
     const connected = ids.filter((k) => sessions[k].status === "connected").length;
     Status.setSessions(total, connected);
+    const count = document.getElementById("session-count");
+    if (count) count.textContent = String(total);
+    renderWorkspaceContext();
+  }
+
+  // 原生关闭请求先进入主题弹窗；一次性凭据由后端校验，取消不会销毁窗口。
+  (() => {
+    const modal = document.getElementById("exit-modal");
+    const cancel = document.getElementById("exit-cancel");
+    const close = document.getElementById("exit-close");
+    const confirm = document.getElementById("exit-confirm");
+    const error = document.getElementById("exit-error");
+    const controls = [close, cancel, confirm];
+    let token = null;
+    let pending = false;
+    let previousFocus = null;
+
+    function setPending(value) {
+      pending = value;
+      controls.forEach((button) => { button.disabled = value; });
+      modal.setAttribute("aria-busy", String(value));
+    }
+    function hide() {
+      modal.classList.remove("show");
+      token = null;
+      setPending(false);
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+      previousFocus = null;
+    }
+    async function respond(confirmed) {
+      if (pending || !token) return;
+      const requestToken = token;
+      setPending(true);
+      error.hidden = true;
+      try {
+        const api = window.pywebview?.api;
+        const method = confirmed ? api?.confirm_window_close : api?.cancel_window_close;
+        if (typeof method !== "function") throw new Error("bridge_unavailable");
+        const result = await method.call(api, requestToken);
+        if (token !== requestToken) return;
+        // 过期的弹窗仍可安全取消，不能把过期确认当作退出许可。
+        if (result?.ok || (!confirmed && result?.reason === "invalid_token")) {
+          hide();
+          return;
+        }
+        const messages = {
+          invalid_token: "退出确认已失效，请取消后重新关闭窗口。",
+          update_in_progress: "正在准备更新，请稍后再退出。",
+          close_failed: "暂时无法关闭窗口，请重试或取消。",
+        };
+        error.textContent = messages[result?.reason] || "未能完成退出操作，请重试或取消。";
+      } catch (e) {
+        if (token !== requestToken) return;
+        error.textContent = "暂时无法响应退出操作，请重试或取消。";
+      }
+      if (token === requestToken) {
+        setPending(false);
+        error.hidden = false;
+        cancel.focus();
+      }
+    }
+    close.addEventListener("click", () => respond(false));
+    cancel.addEventListener("click", () => respond(false));
+    confirm.addEventListener("click", () => respond(true));
+    document.addEventListener("keydown", (event) => {
+      if (!modal.classList.contains("show")) return;
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (pending) return;
+      if (event.key === "Escape") { respond(false); return; }
+      const index = controls.indexOf(document.activeElement);
+      const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
+        : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
+      controls[next].focus();
+    }, true);
+    window.AppCloseConfirmation = {
+      show(payload) {
+        if (!payload || typeof payload.token !== "string" || !payload.token || payload.token.length > 128 ||
+            !Number.isInteger(payload.count) || payload.count < 1 ||
+            typeof window.pywebview?.api?.confirm_window_close !== "function" ||
+            typeof window.pywebview?.api?.cancel_window_close !== "function") return false;
+        document.getElementById("exit-count").textContent = String(payload.count);
+        if (modal.classList.contains("show") && token === payload.token) return true;
+        if (!modal.classList.contains("show")) previousFocus = document.activeElement;
+        token = payload.token;
+        error.hidden = true;
+        error.textContent = "";
+        setPending(false);
+        modal.classList.add("show");
+        cancel.focus();
+        return true;
+      },
+    };
+  })();
+
+  // 只展示已有会话状态；终端、文件和工具仍由原来的会话管理器驱动。
+  function renderWorkspaceContext() {
+    const s = sessions[current];
+    const text = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
+    text("workspace-name", s ? s.name : "专注工作台");
+    text("workspace-host", s ? `${s.username}@${s.host}:${s.port}` : "选择设备，开始 SSH 会话");
+    text("workspace-status", s ? statusText(s.status) : "未选择会话");
+    text("inspector-context", s ? `${s.name} · ${s.host}` : "尚未选择设备");
+    const state = document.querySelector("#workspace-state .dot");
+    if (state) state.className = "dot " + dotClass(s && s.status);
+    const welcome = document.getElementById("terminal-welcome");
+    if (welcome) welcome.hidden = !!s;
+    document.querySelectorAll(".saved-item").forEach((row) => {
+      const c = savedConns[Number(row.dataset.idx)];
+      row.classList.toggle("active", !!(s && c && s.host === c.host && String(s.port) === String(c.port) && s.username === c.username));
+    });
+  }
+
+  function initFocusWorkspace() {
+    [["btn-toggle-sidebar", "sidebar-collapsed"], ["btn-toggle-details", "details-collapsed"]].forEach(([id, className]) => {
+      const button = document.getElementById(id);
+      if (!button) return;
+      button.addEventListener("click", () => {
+        const collapsed = document.body.classList.toggle(className);
+        button.setAttribute("aria-expanded", String(!collapsed));
+        requestAnimationFrame(() => { try { TermMgr.refitAll(); } catch (e) {} });
+      });
+    });
+    renderWorkspaceContext();
   }
 
   // ---------- 拖拽重排 ----------
@@ -1032,6 +1164,8 @@
   function renderSaved() {
     const list = document.getElementById("saved-list");
     if (!list) return;
+    const count = document.getElementById("saved-count");
+    if (count) count.textContent = String(savedConns.length);
     if (!savedConns.length) {
       list.innerHTML = '<li class="empty">暂无保存连接。</li>';
       return;
@@ -1044,14 +1178,15 @@
       li.dataset.idx = String(idx);
       li.innerHTML =
         `<span class="drag-grip" title="拖拽排序">⋮⋮</span>` +
-        `<div class="meta"><div class="name"></div><div class="sub"></div></div>` +
+        `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
         `<div class="actions">` +
-        `<span class="rename" title="重命名">✏</span>` +
-        `<span class="edit" title="编辑连接信息">⚙</span>` +
-        `<span class="del" title="删除保存">×</span>` +
+        `<button type="button" class="rename" title="重命名" aria-label="重命名">✎</button>` +
+        `<button type="button" class="edit" title="编辑连接信息" aria-label="编辑连接信息">⚙</button>` +
+        `<button type="button" class="del" title="删除保存" aria-label="删除保存">×</button>` +
         `</div>`;
       li.querySelector(".name").textContent = c.name || `${c.username}@${c.host}`;
       li.querySelector(".sub").textContent = `${c.username}@${c.host}:${c.port}`;
+      li.title = `${c.name || c.host}\n${c.username}@${c.host}:${c.port}`;
       li.addEventListener("click", (e) => {
         if (e.target.classList.contains("del") || e.target.classList.contains("rename") || e.target.classList.contains("edit")) return;
         connectFromSaved(c);
@@ -1076,6 +1211,7 @@
       bindSavedDrag(li, c);
       list.appendChild(li);
     });
+    renderWorkspaceContext();
   }
 
   // 已保存连接列表拖拽重排（拖完序后整列回写后端，刷新后顺序保留）
@@ -1256,6 +1392,7 @@
   renameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") doRename(); });
 
   // ---------- 终端滚动缓冲（scrollback）滑动条 ----------
+  let appliedScrollback = 5000;
   function readScrollback() {
     const s = readAppSettings();
     let v = (typeof s.scrollback === "number") ? s.scrollback : 5000;
@@ -1265,15 +1402,14 @@
   function initScrollback() {
     const range = document.getElementById("scrollback-range");
     const valEl = document.getElementById("scrollback-value");
-    const cur = readScrollback();
+    const cur = appliedScrollback = readScrollback();
     try { TermMgr._scrollback = cur; } catch (e) {}
     if (range) {
       range.value = String(cur);
       range.addEventListener("input", () => {
         const v = parseInt(range.value, 10);
         if (valEl) valEl.textContent = v + " 行";
-        try { TermMgr.setScrollback(v); } catch (e) {}
-        saveUiState({ scrollback: v });
+        // 等待“应用”后才缩减历史，取消设置不应丢失已有终端输出。
       });
     }
     if (valEl) valEl.textContent = cur + " 行";
@@ -1638,6 +1774,8 @@
   function openSettingsModal() {
     uiPctTemp = readUiSettings();
     renderPctDisplays();
+    document.getElementById("scrollback-range").value = String(appliedScrollback);
+    document.getElementById("scrollback-value").textContent = appliedScrollback + " 行";
     const cd = document.getElementById("set-confirm-delete");
     if (cd) cd.checked = confirmDelete !== false;
     const sa = document.getElementById("set-sftp-auto");
@@ -1646,7 +1784,15 @@
     settingsModal.classList.add("show");
     refreshUpdateStatus();
   }
-  function closeSettingsModal() { settingsModal.classList.remove("show"); }
+  function closeSettingsModal() {
+    settingsModal.classList.remove("show");
+    // 关闭/取消撤回尚未应用的字号和分栏预览；应用按钮已先提交内存真值。
+    uiPctTemp = readUiSettings();
+    applyUiSettings(uiPctTemp);
+    document.getElementById("scrollback-range").value = String(appliedScrollback);
+    document.getElementById("scrollback-value").textContent = appliedScrollback + " 行";
+    try { TermMgr.refitAll(); } catch (e) {}
+  }
   document.getElementById("btn-settings").addEventListener("click", openSettingsModal);
   document.getElementById("settings-close").addEventListener("click", closeSettingsModal);
   document.getElementById("settings-cancel").addEventListener("click", closeSettingsModal);
@@ -1667,6 +1813,9 @@
   });
 
   document.getElementById("settings-confirm").addEventListener("click", () => {
+    appliedScrollback = parseInt(document.getElementById("scrollback-range").value, 10);
+    try { TermMgr._scrollback = appliedScrollback; TermMgr.setScrollback(appliedScrollback); } catch (e) {}
+    saveUiState({ scrollback: appliedScrollback });
     uiPctCache = { ...uiPctTemp }; // v1.81：同步内存真值
     saveUiState({ ui_pct: uiPctTemp });
     const cd = document.getElementById("set-confirm-delete");
@@ -2411,6 +2560,7 @@
     initDelModal();
     initScrollback();
     initSidebarResizer();
+    initFocusWorkspace();
     setInterval(checkHealth, 15000);
   }
 
