@@ -32,12 +32,6 @@ THEME_EXCLUSIONS = {
 }
 FONT_OVERRIDES = {
     'button, input, select, textarea': {'font-family': 'inherit'},
-    ('.btn, select, select.theme-select, .fld input, .fld textarea, '
-     '.tool-row input, .tool-row select, .sftp-path input, .sidebar-head, '
-     '.session-list .empty, .saved-list .empty, .session-item .name, '
-     '.saved-item .name, .tab, .pane-tab, .pane-head, .device-info, '
-     '.dev-row, .dev-mount, .device-empty, .device-loading, .settings-label'):
-        {'font-size': '14px'},
 }
 
 
@@ -195,7 +189,7 @@ class DownloadHighlightTests(unittest.TestCase):
                 # 仅合并这些同优先级的类选择器，按源码顺序应用字体覆盖。
                 expected = dict(self.rule(selector, exact=True))
                 if selector == '.btn':
-                    expected['font-size'] = '14px'
+                    expected['font-size'] = '13px'
                 self.assertEqual(merged, expected)
             for name in ('display', 'visibility', 'content-visibility', 'opacity'):
                 self.assertNotIn(name, merged, f'{selector} 合并后不得覆盖隐藏机制')
@@ -267,7 +261,7 @@ class DownloadHighlightTests(unittest.TestCase):
                          '76bff5809b6ed1847c53e9e3a81d3efb2fa66c7b996d168d229b75dcfdadb6ad')
 
     def test_reviewed_other_button_rule_snapshot(self):
-        # 在已审查的主题和顶栏布局基础上，精确锁定新增字体继承与 14px 覆盖。
+        # v2.16 保留字体继承，移除统一 14px 覆盖，顶栏回到 13px。
         # 下载按钮普通/交互/禁用/强制颜色的精确声明与对比度断言保持不变。
         for selector, expected in FONT_OVERRIDES.items():
             with self.subTest(selector=selector):
@@ -275,12 +269,12 @@ class DownloadHighlightTests(unittest.TestCase):
                 self.assertFalse(any(selectors == selector
                                      for selectors, _ in self.forced))
         self.assertEqual(self.rule('.topbar .btn', exact=True), {
-            'white-space': 'nowrap', 'padding': '6px 9px', 'font-size': '14px'})
+            'white-space': 'nowrap', 'padding': '6px 9px', 'font-size': '13px'})
         buttons = [(selector, declarations) for selector, declarations in self.all_rules
                    if 'btn' in selector or 'button' in selector]
-        self.assertEqual(len(buttons), 40)
+        self.assertEqual(len(buttons), 39)
         self.assertEqual(digest(buttons),
-                         '062acedf7f78764e6f63856e68c460cd82a65bb197681362669f4fce855a4bf5')
+                         '9de890801d43aee85455c5d6dd4834e8da03c79c7a946752d22d72f65cf841c3')
 
 
 if __name__ == '__main__':

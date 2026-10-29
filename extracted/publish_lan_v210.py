@@ -118,9 +118,9 @@ def _manifest(path, public_key):
     return u.verify_manifest(u._read_json(path, u.MAX_MANIFEST_BYTES), public_key)
 
 
-def _atomic_bytes(path, data):
+def _atomic_bytes(path, data, staging=None):
     path = _safe(path)
-    temporary = _safe(path.with_name('.' + path.name + '.' + secrets.token_hex(16) + '.tmp'))
+    temporary = _safe((staging or path.parent) / ('.' + path.name + '.' + secrets.token_hex(16) + '.tmp'))
     try:
         with temporary.open('xb') as output:
             output.write(data)
@@ -139,7 +139,7 @@ def _check_same(existing, incoming):
             raise PublishError('拒绝同版不同哈希或长度')
 
 
-def publish(package, manifest, directory, *, public_key=None):
+def publish(package, manifest, directory, *, public_key=None, transaction_directory=None):
     """返回 {package, latest, latest_changed, history_only}。
 
     public_key 仅供隔离测试注入；CLI 不提供公钥参数，生产固定 updater.PUBLIC_KEY。
@@ -150,7 +150,13 @@ def publish(package, manifest, directory, *, public_key=None):
     signed = _manifest(manifest, key)
     u.verify_package(package, signed, key)
     root = validate_directory(directory)
-    with publication_lock(root):
+    private = validate_directory(transaction_directory) if transaction_directory is not None else root
+    if transaction_directory is not None:
+        if private == root or private.is_relative_to(root) or root.is_relative_to(private):
+            raise PublishError('事务目录必须位于公开产品根之外且不能是其父目录')
+        if private.anchor.lower() != root.anchor.lower() or private.stat().st_dev != root.stat().st_dev:
+            raise PublishError('事务目录必须与产品根位于同一文件系统，以支持原子重命名')
+    with publication_lock(private):
         _safe(root, exists=True, directory=True)
         latest_path = _safe(root / 'latest.json')
         latest = _manifest(latest_path, key) if latest_path.exists() else None
@@ -187,7 +193,8 @@ def publish(package, manifest, directory, *, public_key=None):
         if destination.exists():
             u.verify_package(destination, signed, key)
         else:
-            temporary = _safe(version_dir / ('.package.' + secrets.token_hex(16) + '.tmp'))
+            temporary = _safe((private if transaction_directory is not None else version_dir) /
+                              ('.package.' + secrets.token_hex(16) + '.tmp'))
             try:
                 with package.open('rb') as source, temporary.open('xb') as output:
                     shutil.copyfileobj(source, output, u.CHUNK_SIZE)
@@ -206,15 +213,15 @@ def publish(package, manifest, directory, *, public_key=None):
         u.verify_package(destination, signed, key)
         data = u._json_bytes(signed)
         if not version_manifest.exists():
-            _atomic_bytes(version_manifest, data)
+            _atomic_bytes(version_manifest, data, private if transaction_directory is not None else None)
         # 相同版本/哈希完全幂等，更新说明也不覆盖历史记录。
         changed = latest is None or version > u.parse_version(latest['version'])
         if changed:
             if latest is not None:
-                backup = _safe(root / ('latest.' + latest['version'] + '.' +
+                backup = _safe(private / ('latest.' + latest['version'] + '.' +
                                       secrets.token_hex(16) + '.bak.json'))
                 _atomic_bytes(backup, latest_path.read_bytes())
-            _atomic_bytes(latest_path, data)
+            _atomic_bytes(latest_path, data, private if transaction_directory is not None else None)
         return dict(package=str(destination), latest=str(latest_path),
                     latest_changed=changed, history_only=history_only)
 
@@ -224,9 +231,11 @@ def main(argv=None):
     parser.add_argument('--package', required=True, help='已构建的 EXE')
     parser.add_argument('--manifest', required=True, help='已签名 latest.json；拒绝 unsigned')
     parser.add_argument('--directory', required=True, help='已存在的本地或私有 IPv4 SMB 产品根')
+    parser.add_argument('--transaction-directory', help='同一文件系统内公开产品根之外的私有事务目录，存放锁、暂存与备份')
     args = parser.parse_args(argv)
     try:
-        result = publish(args.package, args.manifest, args.directory)
+        result = publish(args.package, args.manifest, args.directory,
+                         transaction_directory=args.transaction_directory)
     except (OSError, ValueError) as exc:
         parser.exit(1, f'发布失败：{exc}\n')
     state = '仅补历史（latest 未降级）' if result['history_only'] else (
