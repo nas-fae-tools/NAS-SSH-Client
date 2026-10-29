@@ -27,11 +27,19 @@ function extract(text, begin, end) {
 
 const settingsCode = extract(source,
   '  const settingsModal = document.getElementById("settings-modal");',
-  '  document.getElementById("btn-settings").addEventListener("click", openSettingsModal);');
+  '  document.querySelectorAll(".pct-control").forEach((ctrl) => {');
 const updateCode = extract(source,
   '  // v2.12：签名在线更新（局域网源优先、匿名分享回落）；设置面板文案同步改为在线更新。',
   '  async function init() {');
 const initCode = extract(source, '  async function init() {', '  init();\n})();');
+const dotCode = extract(source, '  function dotClass(status) {', '  // 终端状态实时同步到左侧会话列表 / 标签页');
+const statusTextCode = extract(source, '  function statusText(s) {', '  // ---------- 弹窗 ----------');
+const workspaceCode = extract(source,
+  '  // 只展示已有会话状态；终端、文件和工具仍由原来的会话管理器驱动。',
+  '  // ---------- 拖拽重排 ----------');
+const scrollbackCode = extract(source,
+  '  // ---------- 终端滚动缓冲（scrollback）滑动条 ----------',
+  '  function initSidebarResizer() {');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const key = (token = 'boot-A', version = '2.10') => `ugreen-update-notice:${token}:${version}`;
 const idle = overrides => ({
@@ -51,6 +59,7 @@ function deferred() {
 
 function harness({ storage = new Map(), settings = {}, storageError = false, confirmUpdate = false } = {}) {
   const elements = new Map();
+  const allElements = [];
   const writes = [];
   const documentListeners = new Map();
   const calls = [];
@@ -58,6 +67,7 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
   const confirms = [];
   const responses = [];
   const timers = [];
+  const uiCalls = [];
   let now = 0;
   let lastResponse = { ok: true, data: idle() };
   const document = {
@@ -67,26 +77,62 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
       return elements.get(id);
     },
     querySelector(selector) {
-      assert.equal(selector, '.modal-mask.show');
-      return [...elements.values()].find(el => el.classList.contains('modal-mask') &&
-        el.classList.contains('show')) || null;
+      if (selector === '.modal-mask.show') {
+        return [...elements.values()].find(el => el.classList.contains('modal-mask') &&
+          el.classList.contains('show')) || null;
+      }
+      assert.equal(selector, '#workspace-state .dot', `非预期 selector：${selector}`);
+      const matches = allElements.filter(el => el.parentElement === elements.get('workspace-state') &&
+        el.classList.contains('dot'));
+      assert.equal(matches.length, 1, '真实 HTML 必须有唯一工作台状态圆点');
+      return matches[0];
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-workspace-action]') {
+        const matches = allElements.filter(el => Object.hasOwn(el.dataset, 'workspaceAction'));
+        return matches;
+      }
+      assert.equal(selector, '.saved-item', `非预期 selector：${selector}`);
+      return allElements.filter(el => el.classList.contains('saved-item'));
     },
     addEventListener(name, handler) {
       if (!documentListeners.has(name)) documentListeners.set(name, []);
       documentListeners.get(name).push(handler);
     },
   };
-  // 只建立真实 HTML 已有的元素，避免宽松 mock 掩盖 ID 拼写或 modal class 错误。
-  for (const match of html.matchAll(/<([a-z][\w-]*)\b([^<>]*\bid="([^"]+)"[^<>]*)>/gi)) {
-    const [, tag, attrs, id] = match;
-    assert.ok(!elements.has(id), `重复 DOM id：${id}`);
-    const classes = new Set((/\bclass="([^"]*)"/.exec(attrs)?.[1] || '').split(/\s+/).filter(Boolean));
+  // 只建立真实 HTML 已有的元素，包含无 id 的动作按钮和状态圆点。
+  // 保留父节点关系，避免凭空伪造工作台节点或宽松 mock 掩盖 selector 错误。
+  const parents = [];
+  const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  for (const match of html.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<(\/?)([a-z][\w-]*)\b([^<>]*)>/gi)) {
+    const [, closing, rawTag, rawAttrs] = match;
+    const tag = rawTag.toLowerCase();
+    if (closing) {
+      assert.equal(parents.at(-1)?.tagName, tag.toUpperCase(), `真实 HTML 结束标签不匹配：${tag}`);
+      parents.pop();
+      continue;
+    }
+    const attributes = new Map();
+    for (const attr of rawAttrs.matchAll(/([^\s=/'">]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      attributes.set(attr[1], attr[2] ?? attr[3] ?? attr[4] ?? '');
+    }
+    const id = attributes.get('id') || '';
+    if (id) assert.ok(!elements.has(id), `重复 DOM id：${id}`);
+    const classes = new Set((attributes.get('class') || '').split(/\s+/).filter(Boolean));
+    const dataset = Object.fromEntries([...attributes].filter(([name]) => name.startsWith('data-'))
+      .map(([name, value]) => [name.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase()), value]));
     const listeners = new Map();
     let text = '';
     const el = {
-      id, tagName: tag.toUpperCase(), isConnected: true,
-      hidden: /\s hidden(?:\s|$)/.test(attrs), disabled: false,
-      showCount: 0, focusCount: 0, scrolls: [],
+      id, tagName: tag.toUpperCase(), isConnected: true, dataset,
+      parentElement: parents.at(-1) || null,
+      hidden: attributes.has('hidden'), disabled: attributes.has('disabled'),
+      showCount: 0, focusCount: 0, clickCount: 0, scrolls: [],
+      get className() { return [...classes].join(' '); },
+      set className(value) {
+        classes.clear();
+        String(value).split(/\s+/).filter(Boolean).forEach(name => classes.add(name));
+      },
       classList: {
         contains: value => classes.has(value),
         add(...values) {
@@ -96,12 +142,23 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
           }
         },
         remove: (...values) => values.forEach(value => classes.delete(value)),
+        toggle(value, force) {
+          const enabled = force === undefined ? !classes.has(value) : Boolean(force);
+          if (enabled) classes.add(value); else classes.delete(value);
+          return enabled;
+        },
+      },
+      getAttribute(name) { return name === 'class' ? el.className : attributes.get(name) ?? null; },
+      setAttribute(name, value) {
+        attributes.set(name, String(value));
+        if (name === 'class') el.className = value;
       },
       addEventListener(name, handler) {
         if (!listeners.has(name)) listeners.set(name, []);
         listeners.get(name).push(handler);
       },
       async click() {
+        el.clickCount++;
         for (const handler of listeners.get('click') || []) await handler({ target: el });
         await settle();
       },
@@ -114,8 +171,13 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
         throw new Error(`禁止 innerHTML：${id}`);
       },
     };
-    elements.set(id, el);
+    allElements.push(el);
+    if (id) elements.set(id, el);
+    if (!voidTags.has(tag) && !/\/\s*$/.test(rawAttrs)) parents.push(el);
   }
+  assert.equal(parents.length, 0, '真实 HTML 必须闭合');
+  document.body = allElements.find(el => el.tagName === 'BODY');
+  assert.ok(document.body, '真实 index.html 缺少 body');
   const get = id => document.getElementById(id);
   get('btn-settings').focus();
   const context = vm.createContext({
@@ -150,19 +212,25 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
     readAppSettings: () => settings,
     readUiSettings: () => ({ sidebar: 20, sftp: 30, font: 100 }),
     uiPctTemp: {}, confirmDelete: true, sftpAutoConnect: true,
-    sessions: {}, order: [], savedConns: [],
+    sessions: {}, order: [], savedConns: [], current: null,
+    requestAnimationFrame(fn) { uiCalls.push('animation-frame'); fn(); return uiCalls.length; },
+    TermMgr: { refitAll() { uiCalls.push('refit-all'); } },
     checkHealth: async () => {}, initVersionBadge: () => {}, loadSaved: async () => [],
     loadOrder: () => {}, persistOrder: () => {}, render: () => {}, renderSaved: () => {},
     applyUiSettings: () => {}, initTheme: () => {}, initTitlebar: () => {},
     initWindowResizer: () => {}, initModalDrag: () => {}, initDelModal: () => {},
-    initScrollback: () => {}, initSidebarResizer: () => {},
+    initSidebarResizer: () => {},
   });
-  for (const code of [settingsCode, updateCode, initCode]) {
+  for (const code of [settingsCode, updateCode, dotCode, statusTextCode, workspaceCode, scrollbackCode, initCode]) {
     new vm.Script(code, { filename: appPath }).runInContext(context, { timeout: 1000 });
   }
   const run = code => new vm.Script(code).runInContext(context, { timeout: 1000 });
   return {
-    get, calls, writes, toasts, confirms, storage, timers, run,
+    get, calls, writes, toasts, confirms, storage, timers, run, uiCalls,
+    body: document.body,
+    elements: allElements,
+    workspaceActions: () => document.querySelectorAll('[data-workspace-action]'),
+    workspaceDot: () => document.querySelector('#workspace-state .dot'),
     notice: () => get('update-notice-modal').classList.contains('show'),
     statusCalls: () => calls.filter(call => call.url === '/api/update/status'),
     queue(...values) { responses.push(...values.map(value => value instanceof Error ||
@@ -229,6 +297,90 @@ test('严格提取真实 marker、完整 init 和 HTML modal', () => {
   assert.match(tag, /aria-modal="true"/);
   assert.match(tag, /aria-labelledby="update-notice-title"/);
   assert.ok(harness());
+});
+
+test('真实 init 初始化工作台空状态，保留启动只读边界', async () => {
+  const h = harness();
+  await h.start();
+  assert.equal(h.get('workspace-name').textContent, '专注工作台');
+  assert.equal(h.get('workspace-host').textContent, '选择设备，开始 SSH 会话');
+  assert.equal(h.get('workspace-status').textContent, '未选择会话');
+  assert.equal(h.get('inspector-context').textContent, '尚未选择设备');
+  assert.equal(h.workspaceDot().className, 'dot dot-gray');
+  assert.equal(h.get('terminal-welcome').hidden, false);
+  assert.equal(h.body.classList.contains('focus-workspace'), true);
+  assert.equal(h.get('scrollback-range').value, '5000');
+  assert.equal(h.statusCalls().length, 1);
+  h.assertPassive();
+});
+
+test('真实工作台上下文同步当前会话，并在清除会话后恢复欢迎页', async () => {
+  const h = harness();
+  await h.start();
+  h.run(`sessions['fixture-session'] = {
+    name: '本地测试设备', username: 'fixture', host: '127.0.0.1', port: 2222, status: 'connected'
+  }; current = 'fixture-session'; renderWorkspaceContext();`);
+  assert.equal(h.get('workspace-name').textContent, '本地测试设备');
+  assert.equal(h.get('workspace-host').textContent, 'fixture@127.0.0.1:2222');
+  assert.equal(h.get('inspector-context').textContent, '本地测试设备 · 127.0.0.1');
+  assert.equal(h.get('terminal-welcome').hidden, true);
+  for (const [status, text, dot] of [
+    ['connected', '已连接', 'dot-green'], ['connecting', '连接中…', 'dot-amber'],
+    ['error', '连接失败', 'dot-red'], ['closed', '已停止', 'dot-gray'],
+  ]) {
+    h.run(`sessions['fixture-session'].status = ${JSON.stringify(status)}; renderWorkspaceContext();`);
+    assert.equal(h.get('workspace-status').textContent, text);
+    assert.equal(h.workspaceDot().className, `dot ${dot}`);
+    assert.equal(h.workspaceDot().classList.contains(dot), true);
+  }
+  h.run('current = null; renderWorkspaceContext();');
+  assert.equal(h.get('workspace-name').textContent, '专注工作台');
+  assert.equal(h.get('workspace-status').textContent, '未选择会话');
+  assert.equal(h.workspaceDot().className, 'dot dot-gray');
+  assert.equal(h.get('terminal-welcome').hidden, false);
+  assert.equal(h.statusCalls().length, 1);
+  h.assertPassive();
+});
+
+test('顶部操作保持唯一入口，设置正常打开，面板折叠同步可访问属性并重排终端', async () => {
+  const h = harness();
+  await h.start();
+  const ancestorHasClass = (element, className) => {
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      if (node.classList.contains(className)) return true;
+    }
+    return false;
+  };
+  assert.equal(h.workspaceActions().length, 0, '取消所有重复新建和设置代理入口');
+  for (const id of ['btn-new', 'btn-settings', 'btn-services', 'btn-smart']) {
+    assert.equal(h.elements.filter(element => element.id === id).length, 1, `${id} 必须只有一个入口`);
+    assert.equal(ancestorHasClass(h.get(id), 'topbar'), true, `${id} 必须位于全局顶部栏`);
+    assert.equal(ancestorHasClass(h.get(id), 'sidebar'), false, `${id} 不得随侧栏隐藏`);
+    assert.equal(ancestorHasClass(h.get(id), 'pane-tab-body'), false, `${id} 不得依赖工具标签页`);
+  }
+  assert.equal(h.get('btn-settings').classList.contains('btn-icon'), true, '设置只保留图标按钮');
+  assert.equal(h.get('terminal-font-label').tagName, 'SPAN', '字号标签只读，不能再打开设置');
+  await h.get('btn-settings').click();
+  assert.equal(h.get('settings-modal').classList.contains('show'), true);
+  await h.get('settings-cancel').click();
+  assert.equal(h.get('settings-modal').classList.contains('show'), false);
+  const refitBeforeCollapse = h.uiCalls.length;
+  for (const [id, className] of [
+    ['btn-toggle-sidebar', 'sidebar-collapsed'], ['btn-toggle-details', 'details-collapsed'],
+  ]) {
+    const button = h.get(id);
+    assert.equal(h.body.classList.contains(className), false);
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    await button.click();
+    assert.equal(h.body.classList.contains(className), true);
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    await button.click();
+    assert.equal(h.body.classList.contains(className), false);
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+  }
+  assert.deepEqual(h.uiCalls.slice(refitBeforeCollapse), Array.from({ length: 4 }, () => ['animation-frame', 'refit-all']).flat());
+  assert.equal(h.statusCalls().length, 2, '初始化和打开设置各只进行一次只读更新查询');
+  h.assertPassive();
 });
 
 test('首读直接有新版提示，无启动任务可跟随；提示后空闲零请求', async () => {
