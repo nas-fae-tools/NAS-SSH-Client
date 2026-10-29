@@ -288,7 +288,7 @@ select.theme-select option { background: var(--panel-solid); color: var(--text);
 html, body { height: 100%; margin: 0; }
 body {
   font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
-  font-size: 14px;
+  font-size: 13px;
   background: var(--bg);
   color: var(--text);
   display: flex;
@@ -444,7 +444,7 @@ button, input, select, textarea { font-family: inherit; }
 .session-item:hover { border-color: #cbd5e1; }
 .session-item.active { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,.12); }
 .session-item .meta { flex: 1; min-width: 0; }
-.session-item .name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-item .name { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-item .close,
 .session-item .stop,
@@ -556,7 +556,7 @@ button, input, select, textarea { font-family: inherit; }
 }
 .saved-item:hover { border-color: var(--primary); background: #f0f6ff; }
 .saved-item .meta { flex: 1; min-width: 0; }
-.saved-item .name { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.saved-item .name { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .saved-item .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .saved-item .actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .saved-item .del, .saved-item .rename, .saved-item .edit {
@@ -605,9 +605,10 @@ button, input, select, textarea { font-family: inherit; }
 .dev-card {
   border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; background: #fbfdff;
 }
-.dev-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
+.dev-row { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; font-size: 13px; line-height: 1.5; }
 .dev-row .k { color: var(--muted); width: 84px; flex-shrink: 0; }
-.dev-row .v { font-weight: 600; word-break: break-all; flex: 1; cursor: text; user-select: text; -webkit-user-select: text; }
+.dev-row .v { font-weight: 500; word-break: break-all; flex: 1; cursor: text; user-select: text; -webkit-user-select: text; }
+.dev-row .v[data-key="ups-hint"] { font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--muted); word-break: normal; overflow-wrap: anywhere; }
 .dev-link { color: var(--primary); text-decoration: underline; cursor: pointer; user-select: text; -webkit-user-select: text; }
 .dev-link:hover { color: #1d4ed8; }
 .dev-bar { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 6px; }
@@ -615,9 +616,9 @@ button, input, select, textarea { font-family: inherit; }
 .dev-bar.warn > span { background: #f59e0b; }
 .dev-bar.crit > span { background: var(--danger); }
 .dev-usage-label { font-size: 12px; color: var(--muted); margin-top: 3px; }
-.dev-sub-title { font-size: 12px; font-weight: 700; color: var(--muted); margin: 4px 0 6px; }
+.dev-sub-title { font-size: 12px; font-weight: 600; color: var(--muted); margin: 4px 0 6px; }
 .dev-mount { font-size: 12px; padding: 4px 0; border-top: 1px dashed var(--tabs-bg); display: flex; flex-direction: column; gap: 2px; }
-.dev-mount .mp { font-weight: 600; word-break: break-all; overflow-wrap: anywhere; line-height: 1.4; }
+.dev-mount .mp { font-weight: 500; word-break: break-all; overflow-wrap: anywhere; line-height: 1.4; }
 .dev-mount .fs { display: inline-block; margin-left: 6px; padding: 1px 6px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 500; border-radius: 4px; text-transform: lowercase; }
 .dev-mount .ms { color: var(--muted); font-size: 12px; }
 
@@ -999,15 +1000,9 @@ button, input, select, textarea { font-family: inherit; }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"]) :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"]) :focus-visible:not(#update-download) { outline: 2px solid var(--primary); outline-offset: 2px; }
 
-/* 主界面字号独立于终端字号设置，不缩放页面或强制字体平滑。 */
-.btn, select, select.theme-select, .fld input, .fld textarea, .tool-row input, .tool-row select,
-.sftp-path input, .sidebar-head, .session-list .empty, .saved-list .empty,
-.session-item .name, .saved-item .name, .tab, .pane-tab, .pane-head,
-.device-info, .dev-row, .dev-mount, .device-empty, .device-loading, .settings-label {
-  font-size: 14px;
-}
+/* v2.16：沿用各组件的 12–13px 层级，避免统一放大挤占连接名和设备说明。
+   主界面字号独立于终端字号设置，不缩放页面或强制字体平滑。 */
 .modal-head { font-size: 15px; }
-.dev-sub-title { font-size: 14px; }
 
 /* 真实工作区：顶部按动作、缓冲、状态分组，窄窗口自然换行，不覆盖终端。 */
 .topbar { flex: 0 0 auto; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
@@ -1015,7 +1010,7 @@ button, input, select, textarea { font-family: inherit; }
 .toolbar-actions { padding-right: 12px; border-right: 1px solid var(--border); }
 .toolbar-status { margin-left: auto; justify-content: flex-end; }
 .toolbar-status .theme-select { flex: 0 1 auto; min-width: 0; }
-.topbar .btn { white-space: nowrap; padding: 6px 9px; font-size: 14px; }
+.topbar .btn { white-space: nowrap; padding: 6px 9px; font-size: 13px; }
 .status-bar { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .pill { font-size: 12px; padding: 4px 8px; white-space: nowrap; }
 .dot { flex-shrink: 0; }
@@ -1024,8 +1019,7 @@ button, input, select, textarea { font-family: inherit; }
 select.theme-select { max-width: 100%; }
 .sidebar { flex-shrink: 0; min-width: 0; }
 .sidebar-head { flex-shrink: 0; padding: 10px 12px; line-height: 1.4; }
-.saved-item .name { font-size: 14px; }
-:is(.saved-item, .session-item) .sub { margin-top: 4px; }
+:is(.saved-item, .session-item) .sub { margin-top: 2px; }
 .session-list { min-height: 0; }
 .tabs { flex-shrink: 0; min-height: 37px; }
 .panes { min-width: 0; }
