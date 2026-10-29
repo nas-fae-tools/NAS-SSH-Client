@@ -80,6 +80,41 @@ class PublishTests(unittest.TestCase):
         p.u.verify_package(result['package'], self.value, self.public)
         self.assertFalse(list(self.directory.rglob('*.tmp')))
 
+    def test_private_transaction_keeps_lock_staging_and_backup_outside_public_root(self):
+        private = self.root / 'private-2.11'
+        private.mkdir()
+        self.publish()
+        newer = self.signed(version='2.11')
+        self.package = self.root / 'input-2.11.exe'
+        self.package.write_bytes(self.data)
+        self.manifest.write_bytes(p.u._json_bytes(newer))
+        replacements = []
+        real_replace = os.replace
+        def record(source, destination):
+            replacements.append((Path(source), Path(destination)))
+            return real_replace(source, destination)
+        with mock.patch.object(p.os, 'replace', side_effect=record):
+            result = p.publish(self.package, self.manifest, self.directory,
+                               public_key=self.public, transaction_directory=private)
+        self.assertTrue(result['latest_changed'])
+        self.assertTrue((private / '.publish.lock').exists())
+        self.assertEqual(len(list(private.glob('latest.2.10.*.bak.json'))), 1)
+        self.assertFalse(list(self.directory.glob('*.bak.json')))
+        self.assertTrue(all(src.parent == private for src, _ in replacements))
+        self.assertEqual(replacements[-1][1], self.directory / 'latest.json')
+        self.assertFalse(list(private.glob('*.tmp')))
+        p.u.verify_package(result['package'], newer, self.public)
+
+    def test_transaction_inside_public_root_or_parent_rejected_before_writes(self):
+        inside = self.directory / 'private'
+        inside.mkdir()
+        for private in (self.directory, inside, self.root):
+            with self.subTest(private=private), self.assertRaises(p.PublishError):
+                p.publish(self.package, self.manifest, self.directory,
+                          public_key=self.public, transaction_directory=private)
+        self.assertFalse((self.directory / 'latest.json').exists())
+        self.assertFalse((self.directory / '.publish.lock').exists())
+
     def test_idempotent_keeps_same_package_and_manifest(self):
         first = self.publish()
         package_stat = Path(first['package']).stat()

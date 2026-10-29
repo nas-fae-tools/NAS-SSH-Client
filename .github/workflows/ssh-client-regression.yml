@@ -66,6 +66,13 @@ jobs:
           }
           "V215_TEST_BASE=$base" >> $env:GITHUB_ENV
           'SSH_CLIENT_REQUIRE_BASE=1' >> $env:GITHUB_ENV
+          gh release download v2.15.1 --repo '${{ github.repository }}' --pattern 'ugreen-NAS-SSH-Client-v2.15.1.exe' --dir $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $fontBase = Join-Path $fixture 'ugreen-NAS-SSH-Client-v2.15.1.exe'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $fontBase).Hash.ToLowerInvariant() -ne '54f1dfaa934e9c62eea900c67cd27ff2f514785fa120bdacfbd2a6785a5d7fb0') {
+            throw '正式 v2.15.1 字体验证基底 SHA256 不匹配'
+          }
+          "V2151_TEST_BASE=$fontBase" >> $env:GITHUB_ENV
       - name: Python 全套源码回归（含新增版本与真实前后端集成）
         id: python-tests
         run: |
