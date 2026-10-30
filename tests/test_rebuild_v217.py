@@ -146,14 +146,17 @@ class Rebuild217Tests(unittest.TestCase):
         self.assertEqual(report['source_commit'], self.commit)
         self.assertFalse(report['source_dirty'])
         self.assertEqual(report['numeric_version'], [2, 17, 2026, 1029])
-        self.assertEqual(report['untouched_compressed_entries'], 322)
+        self.assertEqual(report['untouched_compressed_entries'], 320)
         self.assertEqual(report['entries'], 326)
-        self.assertEqual(report['replaced'], ['main', 'public\\css\\style.css', 'public\\index.html', 'public\\js\\app.js'])
+        self.assertEqual(report['replaced'], ['main', 'public\\css\\style.css', 'public\\index.html',
+                                            'public\\js\\app.js', 'public\\js\\device.js', 'public\\js\\status.js'])
         self.assertTrue(report['pyz_byte_identical'])
         self.assertTrue(report['target_dependencies_verified'])
         self.assertTrue(report['product_public_key_unchanged'])
         candidate = self.output.read_bytes()
         updated = CArchiveReader(str(self.output))
+        for asset in v.PUBLIC_FILES:
+            self.assertEqual(updated.extract(asset.replace('/', '\\')), (ROOT / 'source' / asset).read_bytes())
         self.assertEqual(updated._start_offset, self.archive._start_offset)
         self.assertEqual(updated.extract('PYZ-00.pyz'), self.archive.extract('PYZ-00.pyz'))
         for name, metadata in self.archive.toc.items():
@@ -238,7 +241,7 @@ class Rebuild217Tests(unittest.TestCase):
         read = v._read_file
         def changed(path, updater):
             raw = read(path, updater)
-            return raw + b'\nconst unshipped = true;\n' if path.name == 'status.js' else raw
+            return raw + b'\nconst unshipped = true;\n' if path.name == 'sftp.js' else raw
         with mock.patch.object(v, '_read_file', side_effect=changed), self.assertRaisesRegex(ValueError, '未打包的前端'):
             self.build()
         self.no_outputs()

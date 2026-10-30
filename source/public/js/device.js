@@ -118,14 +118,20 @@ const DeviceInfo = (() => {
     html += '<div class="dev-row"><span class="k">固件版本</span><span class="v" data-key="fwver"></span></div>';
     html += '</div>';
 
-    html += '<div class="dev-card">';
+    html += '<div class="dev-card dev-resources">';
+    html += '<div class="dev-sub-title">CPU 与内存</div>';
     html += '<div class="dev-row"><span class="k">CPU</span><span class="v" data-key="cpu"></span></div>';
     // v2.12: CPU 实时利用率（/proc/stat 双采样差值）
     html += '<div class="dev-row"><span class="k">CPU 利用率</span><span class="v" data-key="cpu-usage"></span></div>';
+    html += '<div class="dev-memory">';
+    html += `<div class="dev-row"><span class="k">内存用量</span><span class="v">${fmtSize(d.mem_used)} / ${fmtSize(d.mem_total)}</span></div>`;
+    html += `<div class="dev-bar ${barClass(memP)}"><span style="width:${memP}%"></span></div>`;
+    html += `<div class="dev-usage-label">占用 ${memP}%</div>`;
+    html += '</div>';
     html += '</div>';
 
     // v1.43: UPS 状态卡片（绿联 /etc/nut/ups_server.json / upsc 采集，见后端 get_device_info）
-    html += '<div class="dev-card">';
+    html += '<div class="dev-card dev-ups">';
     html += '<div class="dev-sub-title">UPS</div>';
     if (d.ups_available === false) {
       html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-na">未检测到 UPS 支持（系统无 NUT 组件）</span></div>';
@@ -147,29 +153,20 @@ const DeviceInfo = (() => {
       html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:#e8a33d"></span></div>';
       html += '<div class="dev-row"><span class="k">品牌</span><span class="v" data-key="ups-brand"></span></div>';
       html += '<div class="dev-row"><span class="k">型号</span><span class="v" data-key="ups-model"></span></div>';
-      html += '<div class="dev-row"><span class="k">说明</span><span class="v" data-key="ups-hint">已通过 USB 检测到在位的 UPS 设备，但系统「安全 - UPS」未启用或状态未同步；启用后此处将显示连接方式与电量。</span></div>';
     } else {
       html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:#9aa4b2"></span></div>';
-      html += '<div class="dev-row"><span class="k">说明</span><span class="v" data-key="ups-hint">未连接 UPS。接上 UPS 并在系统「安全 - UPS」中启用后，此处会显示型号与电量。</span></div>';
     }
     html += '</div>';
 
-    html += '<div class="dev-card">';
-    html += '<div class="dev-sub-title">内存</div>';
-    html += `<div class="dev-row"><span class="k">已用/总量</span><span class="v">${fmtSize(d.mem_used)} / ${fmtSize(d.mem_total)}</span></div>`;
-    html += `<div class="dev-bar ${barClass(memP)}"><span style="width:${memP}%"></span></div>`;
-    html += `<div class="dev-usage-label">占用 ${memP}%</div>`;
-    html += '</div>';
-
     // 存储空间（优先显示）
-    html += '<div class="dev-card">';
-    html += renderMounts("存储空间", d.disk_storage_mounts);
-    html += '</div>';
+    if (d.disk_storage_mounts && d.disk_storage_mounts.length) {
+      html += '<div class="dev-card">' + renderMounts("存储空间", d.disk_storage_mounts) + '</div>';
+    }
 
     // 系统盘
-    html += '<div class="dev-card">';
-    html += renderMounts("系统盘", d.disk_system_mounts);
-    html += '</div>';
+    if (d.disk_system_mounts && d.disk_system_mounts.length) {
+      html += '<div class="dev-card">' + renderMounts("系统盘", d.disk_system_mounts) + '</div>';
+    }
 
     box.innerHTML = html;
     // v1.74：断连提示状态时 render 重写 innerHTML 会冲掉提示条，渲染完补回

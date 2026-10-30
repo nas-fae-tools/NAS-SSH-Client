@@ -1,7 +1,7 @@
 """v2.17：专注工作台、主题退出确认及终端图标的正式手术构建。
 
-只替换已核验 v2.16 的 main、三个前端文件及图标/版本资源；保留全部
-326 个归档条目、其余 322 项原始压缩字节、PYZ、PE 布局、导入与启动字段。
+只替换已核验 v2.16 的 main、五个前端文件及图标/版本资源；保留全部
+326 个归档条目、其余 320 项原始压缩字节、PYZ、PE 布局、导入与启动字段。
 签名使用原发布私钥且要求干净源码；本脚本不运行 EXE、不部署或发布。
 """
 from __future__ import annotations
@@ -25,7 +25,8 @@ BASE_FILE_VERSION = '2.16.2026.1029-1651'
 BASE_ENTRIES = 326
 VERSION = '2.17'
 PACKAGE_NAME = f'ugreen-NAS-SSH-Client-v{VERSION}.exe'
-PUBLIC_FILES = frozenset(('public/index.html', 'public/css/style.css', 'public/js/app.js'))
+PUBLIC_FILES = frozenset(('public/index.html', 'public/css/style.css', 'public/js/app.js',
+                          'public/js/status.js', 'public/js/device.js'))
 PYZ_SOURCES = frozenset(('share_source', 'ssh_core', 'update_runtime', 'updater', 'utils'))
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
 DEFAULT_NOTES = ('ugreen-NAS-SSH-Client 更新日志 v2.17\n\n'
@@ -108,8 +109,8 @@ def _sources(archive, updater):
     require(len(writes) == len(assignments) == 1 and isinstance(assignments[0].value, ast.Constant)
             and assignments[0].value.value is False, '正式构建要求唯一 UI_PREVIEW = False')
     replacements['main'] = marshal.dumps(codes['main'])
-    require(replacements['main'] != archive.extract('main') and len(replacements) == 4,
-            '必须且只能替换 main 和三个前端文件')
+    require(replacements['main'] != archive.extract('main') and len(replacements) == 1 + len(PUBLIC_FILES),
+            '必须且只能替换 main 和五个前端文件')
     icon = ROOT / 'source/assets/app-icon.ico'
     snapshot[icon] = _read_file(icon, updater)
     return snapshot, codes, replacements, snapshot[icon], normalized
@@ -284,7 +285,7 @@ def build(base, output, *, now=None, signing_key=None, notes=DEFAULT_NOTES):
         require(final_resources == resources | pe_replacements and final_protected == protected
                 and final_end == updated._start_offset == archive._start_offset, '最终 PE 完整性校验失败')
         untouched = previous._verify_archive(raw, archive, candidate, updated, replacements)
-        require(untouched == 322 and len(updated.toc) == BASE_ENTRIES and updated.extract('PYZ-00.pyz') == pyz_raw,
+        require(untouched == BASE_ENTRIES - 1 - len(PUBLIC_FILES) and len(updated.toc) == BASE_ENTRIES and updated.extract('PYZ-00.pyz') == pyz_raw,
                 '非替换归档条目或 PYZ 发生改变')
         require(marshal.loads(updated.extract('main')) == codes['main'], 'main 回读与源码不一致')
         info = updater._product_info(candidate_path)
