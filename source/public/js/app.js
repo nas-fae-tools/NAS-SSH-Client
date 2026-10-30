@@ -236,12 +236,24 @@
 
   // 右侧分栏切换：文件传输 / 设备信息 / 工具
   (function initPaneTabs() {
-    const tabs = document.querySelectorAll(".pane-tab");
-    tabs.forEach((t) => {
+    const tabs = Array.from(document.querySelectorAll(".pane-tab"));
+    const strip = document.querySelector(".pane-tabs");
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let activeIndex = Math.max(0, tabs.findIndex(t => t.classList.contains("active")));
+    let panelAnimation = null;
+    strip.style.setProperty("--focus-pane-tab-index", activeIndex);
+    reducedMotion.addEventListener("change", () => {
+      if (reducedMotion.matches && panelAnimation) panelAnimation.cancel();
+    });
+    tabs.forEach((t, index) => {
       t.setAttribute("aria-pressed", String(t.classList.contains("active")));
       t.setAttribute("aria-controls", "body-" + t.dataset.tab);
       t.addEventListener("click", () => {
         const target = t.dataset.tab;
+        const previousIndex = activeIndex;
+        activeIndex = index;
+        strip.style.setProperty("--focus-pane-tab-index", index);
+        if (panelAnimation) { panelAnimation.cancel(); panelAnimation = null; }
         tabs.forEach((x) => {
           x.classList.toggle("active", x === t);
           x.setAttribute("aria-pressed", String(x === t));
@@ -249,6 +261,14 @@
         document.getElementById("body-sftp").hidden = target !== "sftp";
         document.getElementById("body-device").hidden = target !== "device";
         document.getElementById("body-tool").hidden = target !== "tool";
+        const panel = document.getElementById("body-" + target);
+        if (index !== previousIndex && !reducedMotion.matches && panel.animate) {
+          // Animate opacity only on the real panel: preserve scroll/selection and avoid
+          // transforming the SFTP pane's fixed-position context menus or drop targets.
+          panelAnimation = panel.animate([{ opacity: .45 }, { opacity: 1 }], {
+            duration: 180, easing: "cubic-bezier(.2, .75, .2, 1)"
+          });
+        }
         if (target === "device") {
           try { DeviceInfo.onVisible(); } catch (e) {}
         } else if (target === "tool") {
@@ -258,6 +278,15 @@
           try { DeviceInfo.stopAutoRefresh(); } catch (e) {}
           try { TermMgr.refitAll(); } catch (e) {}
         }
+      });
+      t.addEventListener("keydown", (event) => {
+        const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+        if (!offset && event.key !== "Home" && event.key !== "End") return;
+        event.preventDefault();
+        const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+          (index + offset + tabs.length) % tabs.length;
+        tabs[next].focus();
+        tabs[next].click();
       });
     });
 
@@ -522,14 +551,16 @@
           `<span class="drag-grip" title="拖拽排序">⋮⋮</span>` +
           `<span class="dot ${dotClass(s.status)}"></span>` +
           `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
-          (showStop ? `<button type="button" class="stop" title="停止连接" aria-label="停止连接">■</button>` : "") +
-          (showReconn ? `<button type="button" class="reconn" title="重新连接" aria-label="重新连接">↻</button>` : "") +
-          `<button type="button" class="close" title="删除记录" aria-label="删除记录">×</button>`;
+          `<div class="session-actions" role="group" aria-label="会话操作">` +
+          (showStop ? `<button type="button" class="stop" title="停止连接" aria-label="停止连接"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg></button>` : "") +
+          (showReconn ? `<button type="button" class="reconn" title="重新连接" aria-label="重新连接"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2.3 5.7"/></svg></button>` : "") +
+          (showStop || showReconn ? `<span class="session-action-divider" aria-hidden="true"></span>` : "") +
+          `<button type="button" class="close" title="删除记录" aria-label="删除记录"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`;
         li.querySelector(".name").textContent = s.name;
         li.querySelector(".sub").textContent = `${s.username}@${s.host}:${s.port} · ${statusText(s.status)}`;
         li.title = `${s.name}\n${s.username}@${s.host}:${s.port} · ${statusText(s.status)}`;
         li.addEventListener("click", (e) => {
-          if (e.target.classList.contains("close") || e.target.classList.contains("stop") || e.target.classList.contains("reconn")) return;
+          if (e.target.closest(".session-actions")) return;
           selectSession(sid);
         });
         if (showStop) {
@@ -676,7 +707,6 @@
     text("workspace-name", s ? s.name : "专注工作台");
     text("workspace-host", s ? `${s.username}@${s.host}:${s.port}` : "选择设备，开始 SSH 会话");
     text("workspace-status", s ? statusText(s.status) : "未选择会话");
-    text("inspector-context", s ? `${s.name} · ${s.host}` : "尚未选择设备");
     const state = document.querySelector("#workspace-state .dot");
     if (state) state.className = "dot " + dotClass(s && s.status);
     const welcome = document.getElementById("terminal-welcome");
