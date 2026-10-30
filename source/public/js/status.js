@@ -1,5 +1,26 @@
 /* 状态指示与告警提示 */
 const Status = (() => {
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const previousFocus = document.activeElement;
+      const input = document.createElement("textarea");
+      input.value = text;
+      input.setAttribute("readonly", "");
+      input.style.cssText = "position:fixed;left:-9999px;top:0;";
+      document.body.appendChild(input);
+      input.select();
+      try { return document.execCommand("copy"); }
+      catch (_) { return false; }
+      finally {
+        input.remove();
+        if (previousFocus && previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+
   function toast(title, msg, type, duration, opts) {
     type = type || "info";
     const box = document.getElementById("toasts");
@@ -15,7 +36,34 @@ const Status = (() => {
     msgEl.textContent = msg;
     // v1.83：正文为空时直接隐藏该行，提示收成单行小条
     if (!msg) msgEl.style.display = "none";
+    if (opts && opts.copyText) {
+      el.classList.add("copyable");
+      const actions = document.createElement("div");
+      actions.className = "t-actions";
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "btn btn-sm";
+      copy.textContent = "复制给客户";
+      const feedback = document.createElement("span");
+      feedback.className = "t-feedback";
+      feedback.setAttribute("role", "status");
+      copy.addEventListener("click", async () => {
+        copy.disabled = true;
+        const copied = await copyText(opts.copyText);
+        feedback.textContent = copied ? "已复制" : "复制失败，请选中文案复制";
+        copy.disabled = false;
+      });
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "btn btn-sm";
+      close.textContent = "关闭";
+      close.setAttribute("aria-label", "关闭排查建议");
+      close.addEventListener("click", () => { clearTimeout(el._timer); el.remove(); });
+      actions.append(copy, close, feedback);
+      el.appendChild(actions);
+    }
     box.appendChild(el);
+    if (opts && opts.persistent) return el;
     const timer = setTimeout(() => {
       el.style.transition = "opacity .3s";
       el.style.opacity = "0";
@@ -23,6 +71,16 @@ const Status = (() => {
     }, duration || 6000);
     el._timer = timer;
     return el;
+  }
+
+  function sshAccessHint() {
+    // Both saved and new connections use the same customer-facing copy.
+    dismiss("排查建议");
+    const text = "您好，SSH 连接已中断，请协助检查 NAS 设置：\n" +
+      "1. 打开「控制面板 → 终端机 → 高级设置」。\n" +
+      "2. 如需从公网或其他网段连接，请确认「仅允许本地网络访问」已关闭。\n" +
+      "3. 确认 SSH 服务已开启后重新连接；如仍失败，请反馈报错截图。";
+    return toast("排查建议", text, "warn", 0, { copyText: text, persistent: true });
   }
 
   // v1.80：按标题立即移除提示（如「已连接」出现时关掉「连接中」，避免堆叠）
@@ -51,5 +109,5 @@ const Status = (() => {
     pill.lastChild.textContent = ` 会话：${connected}/${total}`;
   }
 
-  return { toast, dismiss, setLocal, setSessions };
+  return { toast, dismiss, setLocal, setSessions, sshAccessHint };
 })();

@@ -1,12 +1,18 @@
 # 绿联 NAS SSH 客户端 · 完整开发工程包
 
+## 待发布：连接排查文案与设备面板细化
+
+SSH 中断时的排查建议支持「复制给客户」，保留到手动关闭，并支持选中文字复制。文件、设备、工具使用等宽带边框按钮，扩大点击范围；CPU 与内存合并为一张卡片，UPS 紧随其后，移除 UPS 说明段落。八种主题与原有字号设置继续生效。
+
+本地预览基于 v2.17，仅替换四个前端资源。后续重新打包时，构建脚本已将 `status.js` 与 `device.js` 纳入显式资源清单，防止源码修改遗漏到 EXE。
+
 ## v2.17 专注工作台与主题退出确认
 
 新建连接统一位于左上角，偏好设置保留右上角图标；服务监控与硬盘健康位于顶部，文件、设备和工具继续使用当前会话。加强历史连接、当前会话、分栏和设备卡片边界，保留紧凑字号及已有用户配置。程序图标更换为终端符号，包含七种 Windows 图标尺寸。
 
 有活动连接时，退出确认跟随全部八种皮肤，默认聚焦取消，支持 Esc、Tab 与焦点恢复。原生关闭事件异步请求页面确认，一次性凭据防止重复确认；取消不触碰 SSH 会话，已提交的更新仍可正常关窗。页面不可用时保留原生确认回退。
 
-正式构建使用 Python 3.13 + PyInstaller 6.11.1：先运行 `extracted/release_key.py --check`，再执行 `extracted/rebuild_v217.py --base <正式v2.16 EXE> --output <已有目录>/ugreen-NAS-SSH-Client-v2.17.exe --signing-key <检查通过的原私钥路径>`。基底 SHA-256 固定为 `84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773`。仅替换 main、三项前端资产、图标与版本资源，严格保护其余 322 个归档条目的压缩字节、PYZ、非目标 PE 资源及启动代码。签名构建须来自已提交的干净源码，发布仍走 dev→main PR、GitHub Release 和 NAS/LAN 双源流程。
+正式构建使用 Python 3.13 + PyInstaller 6.11.1：先运行 `extracted/release_key.py --check`，再执行 `extracted/rebuild_v217.py --base <正式v2.16 EXE> --output <已有目录>/ugreen-NAS-SSH-Client-v2.17.exe --signing-key <检查通过的原私钥路径>`。基底 SHA-256 固定为 `84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773`。仅替换 main、五项前端资产（含设备信息与可复制提示）、图标与版本资源，严格保护其余 320 个归档条目的压缩字节、PYZ、非目标 PE 资源及启动代码。签名构建须来自已提交的干净源码，发布仍走 dev→main PR、GitHub Release 和 NAS/LAN 双源流程。
 
 `tests/focus_workspace_ui.cjs --app-version 2.17 --update-version 2.18 --output-dir <新证据目录>` 运行实际页面和 xterm 的 14 组工作台回归；可通过 `--public-root <最终EXE提取的public>` 验证包内资源。NAS 与窗口桥接使用隔离模拟，真实窗口及更新/回滚另行运行独立冻结验收。CI 额外下载并校验正式 v2.16，设置 `V216_TEST_BASE`，新构建测试使用临时密钥，不需要生产私钥。
 

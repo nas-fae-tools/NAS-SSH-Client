@@ -608,7 +608,7 @@ button, input, select, textarea { font-family: inherit; }
 .dev-row { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; font-size: 13px; line-height: 1.5; }
 .dev-row .k { color: var(--muted); width: 84px; flex-shrink: 0; }
 .dev-row .v { font-weight: 500; word-break: break-all; flex: 1; cursor: text; user-select: text; -webkit-user-select: text; }
-.dev-row .v[data-key="ups-hint"] { font-size: 12px; font-weight: 400; line-height: 1.6; color: var(--muted); word-break: normal; overflow-wrap: anywhere; }
+.dev-memory { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .dev-link { color: var(--primary); text-decoration: underline; cursor: pointer; user-select: text; -webkit-user-select: text; }
 .dev-link:hover { color: #1d4ed8; }
 .dev-bar { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 6px; }
@@ -758,6 +758,11 @@ button, input, select, textarea { font-family: inherit; }
 .toast.ok { border-left-color: var(--ok); }
 .toast .t-title { font-weight: 700; margin-bottom: 3px; }
 .toast .t-msg { color: var(--muted); line-height: 1.5; word-break: break-all; }
+.toast.copyable { width: 400px; max-width: calc(100vw - 36px); pointer-events: auto; }
+.toast.copyable .t-msg { white-space: pre-line; word-break: normal; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.toast .t-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.toast .t-actions .btn { min-height: 32px; }
+.toast .t-feedback { color: var(--muted); font-size: 12px; }
 /* v1.80：紧凑 toast（如「SFTP 未连接」轻提示，视觉小一号） */
 /* v1.83：单行轻提示（正文隐藏后收成小条） */
 .toast.compact { padding: 5px 10px; max-width: 220px; font-size: 12px; border-radius: 6px; }
@@ -1151,9 +1156,10 @@ body.focus-workspace {
 .focus-workspace .terminal-welcome h1 { font-size: 15px; font-weight: 500; margin: 0; }
 .focus-workspace .terminal-welcome p { font-size: 12px; opacity: .6; margin: 10px 0 20px; line-height: 1.8; }
 .focus-workspace .sftp-pane { max-width: min(55%, calc(100% - 270px)); background: var(--panel); }
-.focus-workspace .pane-tabs { min-height: 41px; padding: 0 15px; gap: 20px; background: var(--panel); border-bottom-color: var(--focus-line); }
-.focus-workspace .pane-tab { flex: 0 1 auto; padding: 11px 2px 9px; font-size: 12px; font-weight: 400; }
-.focus-workspace .pane-tab.active { color: var(--focus-accent); border-bottom-color: var(--focus-accent); }
+.focus-workspace .pane-tabs { min-height: 54px; padding: 6px 8px; gap: 6px; background: var(--focus-sidebar); border-bottom-color: var(--focus-line); }
+.focus-workspace .pane-tab { flex: 1 1 0; min-width: 0; min-height: 40px; padding: 9px 10px; font-size: 12px; font-weight: 500; border: 1px solid var(--focus-rule); border-radius: 6px; background: var(--panel); color: var(--text); }
+.focus-workspace .pane-tab:hover { background: var(--hover); border-color: var(--focus-accent); }
+.focus-workspace .pane-tab.active { color: var(--focus-accent); border-color: var(--focus-accent); background: var(--focus-soft); box-shadow: inset 0 -2px 0 var(--focus-accent); }
 .focus-workspace .inspector-context { padding: 10px 15px; border-bottom: 1px solid var(--focus-rule); background: var(--focus-sidebar); color: var(--muted); font: 11px/1.6 Consolas, "Microsoft YaHei", monospace; flex-shrink: 0; overflow-wrap: anywhere; }
 .focus-workspace .sftp-pane .pane-head { background: transparent; border-bottom: 0; padding: 13px 15px 8px; font-weight: 500; font-size: 12px; }
 .focus-workspace .sftp-pane .pane-head > .btn { margin-left: auto; }
@@ -1168,16 +1174,11 @@ body.focus-workspace {
 .focus-workspace .sftp-row .sz, .focus-workspace .sftp-row .mt { font-size: 11px; }
 .focus-workspace .sftp-foot { font-size: 11px; padding: 8px 15px; }
 .focus-workspace .device-info { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 10px; background: var(--focus-sidebar); }
-.focus-workspace .dev-card { border: 1px solid var(--focus-rule); border-radius: 7px; padding: 12px; margin: 0; background: var(--panel); flex-shrink: 0; order: 4; }
-.focus-workspace .dev-card:has([data-key="model"]) { order: 0; }
-.focus-workspace .dev-card:has([data-key="cpu"]) { order: 1; }
-.focus-workspace .dev-card:has(.dev-usage-label) { order: 2; }
-.focus-workspace .dev-card:nth-last-child(2) { order: 3; }
-.focus-workspace .dev-card:last-child { order: 5; }
+.focus-workspace .dev-card { border: 1px solid var(--focus-rule); border-radius: 7px; padding: 12px; margin: 0; background: var(--panel); flex-shrink: 0; }
+.focus-workspace .dev-memory { border-color: var(--focus-rule); }
 .focus-workspace .dev-row { gap: 10px; padding: 4px 0; font-size: 12px; }
 .focus-workspace .dev-row .k { width: 72px; }
 .focus-workspace .dev-row .v { font-weight: 400; word-break: normal; overflow-wrap: anywhere; }
-.focus-workspace .dev-row:has([data-key="ups-hint"]) { flex-direction: column; gap: 2px; }
 .focus-workspace .dev-row:has([data-key="model"]) .v { font-weight: 500; }
 .focus-workspace .dev-sub-title { color: var(--text); font-weight: 500; margin-bottom: 10px; }
 .focus-workspace .dev-bar { height: 4px; background: var(--hover); }

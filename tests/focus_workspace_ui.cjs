@@ -72,6 +72,7 @@ async function fixture(options = {}) {
     sftp_auto_connect: true, auto_update_check: true };
   let nextSession = 1;
   let failConnect = false;
+  let deviceOverrides = {};
   let uploadNumber = 0;
   const heldUploads = [];
   const update = { state: options.updateAvailable ? 'available' : 'idle', busy: false,
@@ -164,7 +165,7 @@ async function fixture(options = {}) {
         case 'GET /api/sessions': return fulfill(clone(sessions));
         case 'GET /api/update/status': return fulfill(clone(update));
         case 'POST /api/update/check': return fulfill(clone(update));
-        case 'GET /api/device/info': return fulfill(deviceFor(url.searchParams.get('sid')));
+        case 'GET /api/device/info': return fulfill({ ...deviceFor(url.searchParams.get('sid')), ...deviceOverrides });
         case 'GET /api/sftp/list': return fulfill({ path: url.searchParams.get('path'), items: entriesFor(url.searchParams.get('path')) });
         case 'GET /api/services': return fulfill({ services: [], notes: [] });
         case 'GET /api/smart': return fulfill({ disks: [], notes: ['隔离测试没有真实磁盘'] });
@@ -190,7 +191,7 @@ async function fixture(options = {}) {
           if (index >= 0) saved.splice(index, 1); return fulfill({});
         }
         case 'POST /api/sessions': {
-          if (failConnect) { failConnect = false; return route.fulfill({ json: { ok: false, message: 'Permission denied' } }); }
+          if (failConnect) { const message = failConnect; failConnect = false; return route.fulfill({ json: { ok: false, message } }); }
           const session = { ...entry.body, sid: 'fixture-new-' + nextSession++,
             name: entry.body.name || `${entry.body.username}@${entry.body.host}`, port: Number(entry.body.port),
             status: 'connected', lightMode: !!entry.body.light, sftpAvailable: !entry.body.light, sftpAuto: true };
@@ -237,7 +238,8 @@ async function fixture(options = {}) {
   if (!options.empty) await page.locator('.saved-item').first().waitFor();
   await page.waitForFunction(() => document.getElementById('theme-select')?.dataset.bound === '1');
   return { page, context, evidence, saved, sessions, update,
-    failNextConnect: () => { failConnect = true; },
+    failNextConnect: (message = 'Permission denied') => { failConnect = message; },
+    setDevice: values => { deviceOverrides = values; },
     writeTerminal: (sid, data) => terminalSockets.get(sid).send(Buffer.from(data)),
     bridges: () => page.evaluate(() => window.__uiBridgeCalls),
     close: async () => { await releaseUploads(); await context.close(); } };
@@ -581,6 +583,53 @@ async function main() {
       f.failNextConnect(); await page.locator('.saved-item').first().locator('.name').click();
       await visible(page, '#conn-modal');
       assert.equal(await page.inputValue('#f-host'), '192.0.2.22', 'Failed saved connection must load original values for correction');
+      assert.equal(await page.locator('.toast.copyable').count(), 0, 'Authentication failure must not suggest network settings');
+      await page.click('#conn-cancel');
+      f.failNextConnect('Connection closed');
+      await page.locator('.saved-item').first().locator('.name').click();
+      await visible(page, '.toast.copyable');
+      const customerCopy = await page.locator('.toast.copyable .t-msg').innerText();
+      assert.match(customerCopy, /您好[\s\S]*控制面板 → 终端机 → 高级设置[\s\S]*仅允许本地网络访问/);
+      assert.equal(customerCopy.includes('192.0.2.22'), false, 'Customer copy must exclude private connection details');
+      await page.evaluate(() => {
+        window.__copiedSupportText = [];
+        Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, writable: true,
+          value: async text => window.__copiedSupportText.push(text) });
+      });
+      await page.locator('.toast.copyable').getByRole('button', { name: '复制给客户' }).click();
+      await page.waitForFunction(() => document.querySelector('.t-feedback')?.textContent === '已复制');
+      assert.deepEqual(await page.evaluate(() => window.__copiedSupportText), [customerCopy]);
+      await page.waitForTimeout(12500);
+      assert.equal(await page.locator('.toast.copyable').isVisible(), true, 'Copyable advice must remain until explicitly closed');
+      await page.click('#conn-cancel');
+      await page.selectOption('#theme-select', 'carbonfox');
+      await page.waitForFunction(() => document.documentElement.dataset.theme === 'carbonfox');
+      await page.evaluate(() => Promise.all(document.getAnimations()
+        .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => {}))));
+      await page.screenshot({ path: path.join(output, 'customer-support-copy-carbonfox.png') });
+      await page.locator('.toast.copyable').getByRole('button', { name: '关闭排查建议' }).click();
+      await hidden(page, '.toast.copyable');
+      if (await page.locator('#conn-modal').isVisible()) await page.click('#conn-cancel');
+      await page.click('#btn-new'); await page.fill('#f-host', '192.0.2.99'); await page.fill('#f-user', 'fixture');
+      f.failNextConnect('Connection reset'); await page.click('#conn-submit');
+      await visible(page, '.toast.copyable');
+      assert.equal(await page.locator('.toast.copyable .t-msg').innerText(), customerCopy, 'New and saved connections share the same advice');
+      await page.evaluate(() => {
+        navigator.clipboard.writeText = async () => { throw new Error('Clipboard permission denied'); };
+        document.execCommand = command => {
+          if (command !== 'copy') throw new Error('Unexpected command');
+          window.__copiedSupportText.push(document.activeElement.value); return true;
+        };
+      });
+      await page.locator('.toast.copyable').getByRole('button', { name: '复制给客户' }).click();
+      await page.waitForFunction(() => document.querySelector('.t-feedback')?.textContent === '已复制');
+      assert.deepEqual(await page.evaluate(() => window.__copiedSupportText), [customerCopy, customerCopy], 'Clipboard fallback must copy identical plain text');
+      await page.evaluate(() => { document.execCommand = () => false; });
+      await page.locator('.toast.copyable').getByRole('button', { name: '复制给客户' }).click();
+      await page.waitForFunction(() => document.querySelector('.t-feedback')?.textContent.includes('复制失败'));
+      assert.equal(await page.locator('.toast.copyable .t-msg').evaluate(el => getComputedStyle(el).userSelect), 'text');
+      await page.locator('.toast.copyable').getByRole('button', { name: '关闭排查建议' }).click();
       await page.click('#conn-cancel');
       await page.locator('.saved-item').first().locator('.name').click();
       await waitUntil(() => f.sessions.length === 3, 'Saved record should establish a real frontend session');
@@ -638,6 +687,40 @@ async function main() {
       await visible(page, '#body-device'); await hidden(page, '#body-sftp'); await hidden(page, '#body-tool');
       await page.locator('#device-info .dev-card').first().waitFor();
       assert.match(await page.locator('#device-info').innerText(), /DXP8800 Plus/);
+      assert.match(await page.locator('.dev-resources').innerText(), /Intel Core i5[\s\S]*12 %[\s\S]*4.20 GB \/ 15.40 GB/);
+      assert.equal(await page.locator('.dev-ups').innerText(), 'UPS\n连接状态\n未连接');
+      const resourceBox = await page.locator('.dev-resources').boundingBox();
+      const upsBox = await page.locator('.dev-ups').boundingBox();
+      const storageBox = await page.locator('.dev-card').filter({ hasText: '存储空间' }).boundingBox();
+      assert.ok(resourceBox.y + resourceBox.height <= upsBox.y && upsBox.y + upsBox.height <= storageBox.y,
+        'CPU and memory must share a card, followed immediately by UPS then storage');
+      for (const state of [
+        { ups_available: false, expected: '未检测到 UPS 支持' },
+        { ups_detected_not_enabled: true, ups_brand: 'APC', ups_model: 'BX650', expected: '检测到 UPS（未启用）' },
+        { ups_connected: true, ups_source: 'usb', ups_brand: 'APC', ups_model: 'BX650', ups_battery: '85', ups_runtime_min: 75, expected: '约 1 小时 15 分钟' },
+      ]) {
+        const { expected, ...data } = state;
+        f.setDevice(data); await page.click('#device-refresh');
+        await page.waitForFunction(text => document.querySelector('.dev-ups').textContent.includes(text), expected);
+        assert.equal(await page.locator('[data-key="ups-hint"]').count(), 0);
+        if (data.ups_connected) assert.match(await page.locator('.dev-ups').innerText(), /USB 直连[\s\S]*APC[\s\S]*BX650[\s\S]*85 %/);
+      }
+      f.setDevice({}); await page.click('#device-refresh');
+      await page.waitForFunction(() => document.querySelector('[data-key="ups-status"]')?.textContent === '未连接');
+      for (const width of [900, 1400]) {
+        await page.setViewportSize({ width, height: 816 });
+        for (const tab of ['sftp', 'device', 'tool']) {
+          const target = page.locator('#tab-' + tab);
+          const bounds = await target.boundingBox();
+          assert.ok(bounds.width >= 60 && bounds.height >= 40, 'Inspector tabs need large click targets');
+          assert.equal(await target.evaluate(el => getComputedStyle(el).borderLeftWidth), '1px');
+          await target.click({ position: { x: 6, y: 6 } });
+          await visible(page, '#body-' + tab);
+          assert.equal(await target.getAttribute('aria-pressed'), 'true');
+          assert.equal(await page.locator('.pane-tab[aria-pressed="true"]').count(), 1);
+        }
+      }
+      await page.locator('#tab-device').focus(); await page.keyboard.press('Enter'); await visible(page, '#body-device');
       await page.click('#tab-tool'); await visible(page, '#body-tool'); await hidden(page, '#body-device');
       assert.equal(await page.locator('.tool-module-card').count(), 4);
       await page.locator('.tool-module-card[data-module="snapshot"]').click(); await visible(page, '#tool-back');

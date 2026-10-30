@@ -338,8 +338,10 @@ class DownloadHighlightTests(unittest.TestCase):
                                      for selectors, _ in self.forced))
         self.assertEqual(self.rule('.topbar .btn', exact=True), {
             'white-space': 'nowrap', 'padding': '6px 9px', 'font-size': '13px'})
+        # Customer-copy toast adds its own click target without changing existing buttons.
+        self.assertEqual(self.rule('.toast .t-actions .btn', exact=True), {'min-height': '32px'})
         buttons = [(selector, declarations) for selector, declarations in self.legacy_rules
-                   if 'btn' in selector or 'button' in selector]
+                   if ('btn' in selector or 'button' in selector) and selector != '.toast .t-actions .btn']
         self.assertEqual(len(buttons), 39)
         self.assertEqual(digest(buttons),
                          '9de890801d43aee85455c5d6dd4834e8da03c79c7a946752d22d72f65cf841c3')
