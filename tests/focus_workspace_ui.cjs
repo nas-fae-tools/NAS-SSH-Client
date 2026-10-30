@@ -712,7 +712,8 @@ async function main() {
         for (const tab of ['sftp', 'device', 'tool']) {
           const target = page.locator('#tab-' + tab);
           const bounds = await target.boundingBox();
-          assert.ok(bounds.width >= 60 && bounds.height >= 40, 'Inspector tabs need large click targets');
+          assert.ok(bounds.width >= 60 && bounds.width <= 96 && bounds.height >= 32 && bounds.height <= 36,
+            'Inspector tabs must stay compact while retaining usable click targets');
           assert.equal(await target.evaluate(el => getComputedStyle(el).borderLeftWidth), '1px');
           await target.click({ position: { x: 6, y: 6 } });
           await visible(page, '#body-' + tab);
