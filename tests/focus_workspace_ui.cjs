@@ -396,6 +396,69 @@ async function main() {
       await settledScreenshot(page, 'workspace-dark.png');
     });
 
+    await run('session-action-buttons-all-skins', async (f, scenario) => {
+      const { page, evidence } = f;
+      await selectSession(page);
+      const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(o => o.value));
+      scenario.themes = themes;
+      const row = page.locator('.session-item[data-sid="fixture-b"]');
+      const mutations = () => evidence.requests.filter(r => r.method === 'DELETE' || /\/(stop|reconnect)$/.test(r.path));
+      for (const theme of themes) {
+        await page.selectOption('#theme-select', theme);
+        for (const width of [180, 240, 280]) {
+          await page.locator('#sidebar').evaluate((el, value) => { el.style.width = value + 'px'; }, width);
+          const layout = await row.evaluate(el => {
+            const stop = el.querySelector('.stop'), close = el.querySelector('.close');
+            const a = stop.getBoundingClientRect(), b = close.getBoundingClientRect();
+            const icon = stop.querySelector('svg').getBoundingClientRect(), meta = el.querySelector('.meta').getBoundingClientRect();
+            const bounds = el.getBoundingClientRect();
+            return { stop: [a.width, a.height], close: [b.width, b.height], icon: [icon.width, icon.height], gap: b.x - a.right,
+              fits: b.right <= bounds.right && a.bottom <= bounds.bottom,
+              textClear: meta.right <= a.left || meta.bottom <= a.top,
+              overflow: el.scrollWidth > el.clientWidth + 1 };
+          });
+          assert.deepEqual(layout.stop, [28, 28]); assert.deepEqual(layout.close, [28, 28]);
+          assert.deepEqual(layout.icon, [15, 15]); assert.equal(layout.gap, 13);
+          assert.ok(layout.fits && layout.textClear && !layout.overflow, `${theme}/${width}: controls must not overlap text or escape the card`);
+          const before = mutations().length;
+          await row.locator('.session-action-divider').click();
+          assert.equal(mutations().length, before, 'Divider is inert');
+          assert.equal(await page.evaluate(() => window.__currentSid), 'fixture-a', 'Divider must not select a different session');
+        }
+        await row.locator('.close').hover();
+        await page.waitForFunction(() => {
+          const button = document.querySelector('.session-item[data-sid="fixture-b"] .close');
+          const probe = document.createElement('span'); probe.style.color = 'var(--danger)'; document.body.append(probe);
+          const expected = getComputedStyle(probe).color; probe.remove();
+          return button && getComputedStyle(button).color === expected;
+        });
+        const colors = await row.evaluate(el => {
+          const button = el.querySelector('.close');
+          const probe = document.createElement('span'); probe.style.color = 'var(--danger)'; el.append(probe);
+          const expected = getComputedStyle(probe).color; probe.remove();
+          return { expected, actual: getComputedStyle(button).color };
+        });
+        assert.equal(colors.actual, colors.expected, `${theme}: remove icon must use the skin's danger color`);
+        await page.mouse.move(850, 500);
+        await page.locator('#session-list').screenshot({ path: path.join(output, `session-actions-${theme}.png`) });
+      }
+      await row.locator('.stop').click({ position: { x: 2, y: 2 } });
+      await row.locator('.reconn').waitFor();
+      assert.equal(mutations().filter(r => r.path === '/api/sessions/fixture-b/stop').length, 1);
+      assert.equal(mutations().filter(r => r.method === 'DELETE').length, 0);
+      assert.equal(await page.evaluate(() => window.__currentSid), 'fixture-a');
+      await row.locator('.reconn').focus(); await page.keyboard.press('Enter');
+      await row.locator('.stop').waitFor();
+      assert.equal(mutations().filter(r => r.path === '/api/sessions/fixture-b/reconnect').length, 1);
+      await row.locator('.stop').focus(); await page.keyboard.press('Tab');
+      assert.equal(await row.locator('.close').evaluate(el => el === document.activeElement), true);
+      const savedCount = await page.locator('.saved-item').count();
+      await page.keyboard.press('Enter'); await row.waitFor({ state: 'detached' });
+      assert.equal(mutations().filter(r => r.method === 'DELETE').length, 1);
+      assert.equal(await page.locator('.saved-item').count(), savedCount, 'Removing a session must preserve saved connections');
+      await page.locator('.session-item[data-sid="fixture-a"] .stop').waitFor();
+    });
+
     await run('workspace-context-collapse-and-desktop-sizes', async f => {
       const { page, evidence } = f;
       assert.equal(await page.locator('#btn-new').count(), 1);
@@ -411,7 +474,7 @@ async function main() {
       await page.waitForFunction(() => document.getElementById('workspace-name').textContent.includes('工作 NAS'));
       assert.match(await page.locator('#workspace-host').innerText(), /root@192\.0\.2\.22:22/);
       await page.waitForFunction(() => document.getElementById('workspace-status').textContent.includes('已连接'));
-      assert.match(await page.locator('#inspector-context').innerText(), /工作 NAS|192\.0\.2\.22/);
+      assert.equal(await page.locator('#inspector-context').count(), 0);
       const terminalBefore = await page.locator('#terminal-pane').boundingBox();
       await waitUntil(() => terminalCols(evidence) > 0, 'Terminal must report actual xterm columns');
       const originalCols = terminalCols(evidence);
@@ -714,7 +777,6 @@ async function main() {
           const bounds = await target.boundingBox();
           assert.ok(bounds.width >= 60 && bounds.width <= 96 && bounds.height >= 32 && bounds.height <= 36,
             'Inspector tabs must stay compact while retaining usable click targets');
-          assert.equal(await target.evaluate(el => getComputedStyle(el).borderLeftWidth), '1px');
           await target.click({ position: { x: 6, y: 6 } });
           await visible(page, '#body-' + tab);
           assert.equal(await target.getAttribute('aria-pressed'), 'true');
@@ -742,6 +804,63 @@ async function main() {
       await page.locator('#smart-check:not([disabled])').waitFor(); await page.click('#smart-cancel');
       await visible(page, '#body-device'); await hidden(page, '#body-tool');
       await settledScreenshot(page, 'device-workspace.png');
+    });
+
+    await run('rounded-tabs-themes-and-motion', async (f, scenario) => {
+      const { page } = f;
+      await selectSession(page);
+      const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(o => o.value));
+      scenario.themes = themes;
+      for (const width of [900, 1400]) {
+        await page.setViewportSize({ width, height: 816 });
+        for (const theme of themes) {
+          await page.selectOption('#theme-select', theme);
+          for (const tab of ['sftp', 'device', 'tool']) {
+            await page.click('#tab-' + tab);
+            await page.waitForFunction(() => !document.querySelector('#sftp-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
+            const geometry = await page.evaluate(key => {
+              const selected = document.getElementById('tab-' + key);
+              const indicator = document.querySelector('.pane-tab-indicator');
+              const body = document.getElementById('body-' + key);
+              const a = selected.getBoundingClientRect(), b = indicator.getBoundingClientRect(), c = body.getBoundingClientRect();
+              return { x: a.x - b.x, width: a.width - b.width, seam: c.y - b.bottom,
+                fill: getComputedStyle(indicator).backgroundColor, bodyFill: getComputedStyle(body).backgroundColor,
+                hoveredFill: getComputedStyle(selected).backgroundColor,
+                visiblePanels: [...document.querySelectorAll('.pane-tab-body')].filter(p => !p.hidden).length };
+            }, tab);
+            assert.ok(Math.abs(geometry.x) < 1 && Math.abs(geometry.width) < 1 && Math.abs(geometry.seam) < 1,
+              `${theme}/${width}/${tab}: selected shape must align with the button and join the body`);
+            assert.equal(geometry.fill, geometry.bodyFill, `${theme}: shared surface must follow the skin`);
+            assert.equal(geometry.hoveredFill, 'rgba(0, 0, 0, 0)', `${theme}: hover must not cover the moving shape`);
+            assert.equal(geometry.visiblePanels, 1);
+          }
+          if (width === 1400) {
+            await page.click('#tab-device');
+            await page.waitForFunction(() => document.querySelector('#device-info').textContent.includes('DXP8800 Plus'));
+            await page.waitForFunction(() => !document.querySelector('#sftp-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
+            await page.locator('#sftp-pane').screenshot({ path: path.join(output, `rounded-tabs-${theme}.png`) });
+          }
+        }
+      }
+      await page.click('#tab-sftp');
+      await page.fill('#sftp-path', '/volume1'); await page.click('#sftp-goto');
+      await page.waitForFunction(() => document.querySelector('#sftp-list').textContent.includes('backup.log'));
+      await page.locator('.sftp-row').filter({ hasText: 'backup.log' }).click();
+      await page.evaluate(() => {
+        window.__tabsOriginalList = document.getElementById('sftp-list');
+        ['device', 'tool', 'device', 'sftp'].forEach(key => document.getElementById('tab-' + key).click());
+      });
+      await visible(page, '#body-sftp');
+      assert.equal(await page.inputValue('#sftp-path'), '/volume1');
+      assert.match(await page.locator('.sftp-row.selected').innerText(), /backup.log/);
+      assert.equal(await page.evaluate(() => window.__tabsOriginalList === document.getElementById('sftp-list')), true);
+      await page.locator('#tab-sftp').focus(); await page.keyboard.press('ArrowRight'); await visible(page, '#body-device');
+      await page.keyboard.press('End'); await visible(page, '#body-tool');
+      await page.keyboard.press('Home'); await visible(page, '#body-sftp');
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await page.click('#tab-device');
+      assert.equal(await page.locator('#sftp-pane').evaluate(p => p.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length), 0);
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
     });
 
     await run('settings-cancel-save-themes-layout-font', async f => {
@@ -843,6 +962,11 @@ async function main() {
       await settledScreenshot(page, 'focus-workspace-tools-carbonfox.png');
       await page.click('#tab-device');
       await settledScreenshot(page, 'focus-workspace-device-carbonfox.png');
+      await page.locator('#sftp-pane').screenshot({ path: path.join(output, 'connected-tabs-device-carbonfox.png') });
+      await page.click('#tab-tool');
+      await page.locator('#sftp-pane').screenshot({ path: path.join(output, 'connected-tabs-tools-carbonfox.png') });
+      await page.click('#tab-sftp');
+      await page.locator('#sftp-pane').screenshot({ path: path.join(output, 'connected-tabs-files-carbonfox.png') });
     }, { previewDefaults: true });
 
     await run('exit-confirmation-themes-cancel-and-single-confirm', async f => {

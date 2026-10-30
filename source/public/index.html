@@ -88,12 +88,12 @@
         <div class="pane-resizer" id="pane-resizer" title="左右拖动调整宽度"></div>
 
         <section class="pane sftp-pane" id="sftp-pane">
-          <div class="pane-tabs">
+          <div class="pane-tabs" role="group" aria-label="详情功能">
+            <span class="pane-tab-indicator" aria-hidden="true"></span>
             <button class="pane-tab active" id="tab-sftp" data-tab="sftp">文件</button>
             <button class="pane-tab" id="tab-device" data-tab="device">设备</button>
             <button class="pane-tab" id="tab-tool" data-tab="tool">工具</button>
           </div>
-          <div class="inspector-context" id="inspector-context">尚未选择设备</div>
 
           <!-- 文件传输 -->
           <div class="pane-tab-body" id="body-sftp">

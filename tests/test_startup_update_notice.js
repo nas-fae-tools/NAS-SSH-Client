@@ -305,7 +305,6 @@ test('真实 init 初始化工作台空状态，保留启动只读边界', async
   assert.equal(h.get('workspace-name').textContent, '专注工作台');
   assert.equal(h.get('workspace-host').textContent, '选择设备，开始 SSH 会话');
   assert.equal(h.get('workspace-status').textContent, '未选择会话');
-  assert.equal(h.get('inspector-context').textContent, '尚未选择设备');
   assert.equal(h.workspaceDot().className, 'dot dot-gray');
   assert.equal(h.get('terminal-welcome').hidden, false);
   assert.equal(h.body.classList.contains('focus-workspace'), true);
@@ -322,7 +321,6 @@ test('真实工作台上下文同步当前会话，并在清除会话后恢复�
   }; current = 'fixture-session'; renderWorkspaceContext();`);
   assert.equal(h.get('workspace-name').textContent, '本地测试设备');
   assert.equal(h.get('workspace-host').textContent, 'fixture@127.0.0.1:2222');
-  assert.equal(h.get('inspector-context').textContent, '本地测试设备 · 127.0.0.1');
   assert.equal(h.get('terminal-welcome').hidden, true);
   for (const [status, text, dot] of [
     ['connected', '已连接', 'dot-green'], ['connecting', '连接中…', 'dot-amber'],
