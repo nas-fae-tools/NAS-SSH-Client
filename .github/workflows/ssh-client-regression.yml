@@ -111,7 +111,7 @@ jobs:
         id: workspace-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          node tests/focus_workspace_ui.cjs --app-version 2.17 --update-version 2.18 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
+          node tests/focus_workspace_ui.cjs --app-version 2.18 --update-version 2.19 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
             Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/workspace-tests.log"
           $testExitCode = $LASTEXITCODE
           if ($testExitCode -eq 0) {

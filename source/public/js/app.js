@@ -238,9 +238,14 @@
   (function initPaneTabs() {
     const tabs = document.querySelectorAll(".pane-tab");
     tabs.forEach((t) => {
+      t.setAttribute("aria-pressed", String(t.classList.contains("active")));
+      t.setAttribute("aria-controls", "body-" + t.dataset.tab);
       t.addEventListener("click", () => {
         const target = t.dataset.tab;
-        tabs.forEach((x) => x.classList.toggle("active", x === t));
+        tabs.forEach((x) => {
+          x.classList.toggle("active", x === t);
+          x.setAttribute("aria-pressed", String(x === t));
+        });
         document.getElementById("body-sftp").hidden = target !== "sftp";
         document.getElementById("body-device").hidden = target !== "device";
         document.getElementById("body-tool").hidden = target !== "tool";
@@ -462,7 +467,7 @@
       Status.dismiss("连接中"); // v1.80：失败即关过程提示
       Status.toast("连接失败", displayMsg, "err");
       if (!/(账号或密码错误|当前账号为普通用户)/.test(displayMsg) && /Connection closed|仅允许本地网络访问|Connection lost|Connection reset|Broken pipe/i.test(e.message)) {
-        Status.toast("排查建议", "请检查目标 NAS：控制面板 → 终端机 → 高级设置 → 「仅允许本地网络访问」是否关闭（公网/非本地网段 SSH 会被直接断开）。", "warn", 12000);
+        Status.sshAccessHint();
       }
     } finally {
       btn.disabled = false; btn.textContent = "连接";
@@ -1306,7 +1311,7 @@
       const displayMsg = friendlyConnError(e.message);
       Status.toast("连接失败", "已为你载入原配置，可修改后重连：" + displayMsg, "err");
       if (!/(账号或密码错误|当前账号为普通用户)/.test(displayMsg) && /Connection closed|仅允许本地网络访问|Connection lost|Connection reset|Broken pipe/i.test(e.message)) {
-        Status.toast("排查建议", "请检查目标 NAS：控制面板 → 终端机 → 高级设置 → 「仅允许本地网络访问」是否关闭（公网/非本地网段 SSH 会被直接断开）。", "warn", 12000);
+        Status.sshAccessHint();
       }
       editSaved(c, "连接失败：" + displayMsg + "（IP/端口/账号密码可能已变更）");
     }
