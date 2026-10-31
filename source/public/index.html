@@ -4,10 +4,35 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NAS SSH 客户端 · 小王爷开发</title>
+  <script id="runtime-compat-check">
+    // 保持 ES5 语法：旧 IE 内核也能展示恢复说明，不能依赖主应用脚本成功解析。
+    (function () {
+      var supported = false;
+      try {
+        supported = !document.documentMode && !!window.fetch && !!window.Promise &&
+          !!window.CSS && !!CSS.supports && CSS.supports('selector(:is(body))');
+        if (supported) new Function('var a = {}; return a?.value ?? null;');
+      } catch (error) { supported = false; }
+      if (!supported) document.documentElement.className += ' runtime-incompatible';
+    })();
+  </script>
+  <style>
+    #runtime-compat { display: none; }
+    html.runtime-incompatible body > :not(#runtime-compat) { display: none !important; }
+    html.runtime-incompatible #runtime-compat { display: block; position: fixed; top: 30px; left: 30px; right: 30px; bottom: 30px; padding: 28px; overflow: auto; border: 1px solid #cbd5e1; background: #ffffff; color: #1f2933; font: 14px/1.8 "Microsoft YaHei", "Segoe UI", sans-serif; }
+    #runtime-compat a { color: #1d4ed8; text-decoration: underline; }
+  </style>
   <link rel="stylesheet" href="/static/vendor/xterm/xterm.css" />
   <link rel="stylesheet" href="/static/css/style.css" />
 </head>
 <body class="focus-workspace">
+  <div id="runtime-compat" role="alert">
+    <h1 style="font-size:20px;line-height:1.5">当前网页内核无法正常显示工作台</h1>
+    <p>程序需要 Microsoft Edge WebView2 Runtime。请安装或修复运行库，然后关闭并重新打开本程序。</p>
+    <p><a href="https://developer.microsoft.com/microsoft-edge/webview2/" target="_blank" rel="noopener noreferrer">打开微软官方 WebView2 下载页面</a>，选择 Evergreen（常青版）运行库。</p>
+    <p>已经安装 Edge 浏览器，也可能仍缺少 WebView2 运行库。临时使用时，请在新版 Edge 或 Chrome 中打开本地服务页面。</p>
+    <p>若运行库已安装仍出现本页，请将程序启动日志中的“窗口渲染内核”和“渲染环境”提供给维护人员。</p>
+  </div>
   <!-- 自定义标题栏（frameless 无边框窗口，深色模式完全由 CSS 控制） -->
   <div class="titlebar pywebview-drag-region" id="titlebar">
     <div class="titlebar-drag" id="titlebar-drag">
@@ -172,7 +197,7 @@
       </div>
       <div class="modal-body">
         <p>是否将「<strong id="save-name"></strong>」的连接信息保存到本机？</p>
-        <p class="muted">含密码 / 私钥等敏感信息，仅保存在本机 %APPDATA% 配置文件中，不会上传到任何地方。</p>
+        <p class="muted">含密码等敏感信息，仅加密保存在本机 %APPDATA% 配置文件中，不会上传到任何地方。</p>
       </div>
       <div class="modal-foot">
         <button class="btn" id="save-cancel">取消</button>
@@ -218,7 +243,7 @@
         <label class="fld">
           <span>密码</span>
           <div class="pwd-wrap">
-            <input type="password" id="f-pass" placeholder="留空则使用下方私钥" />
+            <input type="password" id="f-pass" placeholder="请输入密码，自动忽略首尾空白" />
             <button type="button" class="pwd-toggle" id="f-pass-toggle" title="显示密码">👁</button>
           </div>
         </label>
@@ -229,14 +254,6 @@
         <label class="fld fld-check">
           <input type="checkbox" id="f-light" />
           <span>轻量连接（仅终端）——测速服务器等菜单型设备勾选：跳过 SFTP/预检，秒连</span>
-        </label>
-        <label class="fld">
-          <span>私钥（可选，PEM 文本）</span>
-          <textarea id="f-key" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY----- ..."></textarea>
-        </label>
-        <label class="fld">
-          <span>私钥口令（可选）</span>
-          <input type="password" id="f-keypass" placeholder="若私钥有口令" />
         </label>
       </div>
       <div class="modal-foot">

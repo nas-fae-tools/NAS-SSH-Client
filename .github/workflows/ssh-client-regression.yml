@@ -93,7 +93,7 @@ jobs:
         id: node-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          node --test tests/test_startup_update_notice.js 2>&1 |
+          node --test tests/test_startup_update_notice.js tests/test_reconnect_race.js 2>&1 |
             Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/node-tests.log"
           $testExitCode = $LASTEXITCODE
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
@@ -107,19 +107,19 @@ jobs:
           $testExitCode = $LASTEXITCODE
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
           exit $testExitCode
-      - name: 工作台完整浏览器回归（16 个场景）
+      - name: 工作台完整浏览器回归（19 个场景）
         id: workspace-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          node tests/focus_workspace_ui.cjs --app-version 2.19 --update-version 2.20 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
+          node tests/focus_workspace_ui.cjs --app-version 2.20 --update-version 2.21 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
             Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/workspace-tests.log"
           $testExitCode = $LASTEXITCODE
           if ($testExitCode -eq 0) {
             $workspaceReport = Get-Content -Raw -LiteralPath "$env:REGRESSION_OUTPUT_DIR/workspace/focus-workspace-qa.json" | ConvertFrom-Json
-            if ($workspaceReport.passed -ne $true -or $workspaceReport.scenarios.Count -ne 16 -or
+            if ($workspaceReport.passed -ne $true -or $workspaceReport.scenarios.Count -ne 19 -or
                 @($workspaceReport.scenarios | Where-Object { $_.passed -ne $true }).Count -ne 0 -or
                 @($workspaceReport.failures).Count -ne 0) {
-              throw '工作台回归报告必须包含全部 16 个成功场景且无失败'
+              throw '工作台回归报告必须包含全部 19 个成功场景且无失败'
             }
           }
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT

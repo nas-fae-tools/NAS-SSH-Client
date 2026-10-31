@@ -318,15 +318,15 @@ class DownloadHighlightTests(unittest.TestCase):
                              for selector, _ in self.forced))
 
     def test_reviewed_eight_theme_variable_snapshot(self):
-        # 用户授权替换六款主题后的已审查快照：八个根规则及一个语义状态变量块。
+        # 八个根规则、旧 WebView2 的语义状态实色回退及支持混色时的增强块。
         # dark/light 与 git HEAD 的逐项比较由 test_ui_themes 单独锁定。
         themes = [(selector, {name: value for name, value in declarations.items()
                               if name.startswith('--')})
                   for selector, declarations in self.legacy_rules
                   if any(name.startswith('--') for name in declarations)]
-        self.assertEqual(len(themes), 9)
+        self.assertEqual(len(themes), 10)
         self.assertEqual(digest(themes),
-                         '76bff5809b6ed1847c53e9e3a81d3efb2fa66c7b996d168d229b75dcfdadb6ad')
+                         '6e5a500055a3c3b0e2de23fc2e33f3856ad1aa8f3568c70a16700fad9c9a90ba')
 
     def test_reviewed_other_button_rule_snapshot(self):
         # v2.16 保留字体继承，移除统一 14px 覆盖，顶栏回到 13px。

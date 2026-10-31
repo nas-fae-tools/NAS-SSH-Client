@@ -200,8 +200,6 @@
     set("f-port", "22");
     set("f-user", "");
     set("f-pass", "");
-    set("f-key", "");
-    set("f-keypass", "");
     resetPwdToggle();
     const parseR = document.getElementById("f-parse-result");
     if (parseR) { parseR.textContent = ""; parseR.className = "parse-result"; }
@@ -408,15 +406,16 @@
   });
 
   document.getElementById("conn-submit").addEventListener("click", async () => {
+    const previousSaved = editingSavedKey && savedConns.find((x) => `${x.host}:${x.port}:${x.username}` === editingSavedKey);
     const payload = {
+      // 保留旧连接的私钥认证，新的连接表单仅提供账号密码。
+      ...(previousSaved ? { privateKey: previousSaved.privateKey, passphrase: previousSaved.passphrase } : {}),
       name: document.getElementById("f-name").value.trim(),
       connStr: document.getElementById("f-conn").value.trim(),
       host: document.getElementById("f-host").value.trim(),
       port: document.getElementById("f-port").value.trim(),
       username: document.getElementById("f-user").value.trim(),
-      password: document.getElementById("f-pass").value,
-      privateKey: document.getElementById("f-key").value.trim() || null,
-      passphrase: document.getElementById("f-keypass").value.trim() || null,
+      password: document.getElementById("f-pass").value.trim(),
       autoSudo: document.getElementById("f-auto-sudo").checked,
       light: document.getElementById("f-light").checked,
     };
@@ -464,13 +463,12 @@
         const idx = savedConns.findIndex((x) => `${x.host}:${x.port}:${x.username}` === editingKey);
         if (idx >= 0) {
           const updated = {
+            ...savedConns[idx],
             name: payload.name || `${payload.username}@${payload.host}`,
             host: payload.host,
             port: parseInt(payload.port, 10),
             username: payload.username,
             password: payload.password,
-            privateKey: payload.privateKey,
-            passphrase: payload.passphrase,
             autoSudo: payload.autoSudo,
             light: payload.light,
           };
@@ -485,8 +483,6 @@
           port: parseInt(payload.port, 10),
           username: payload.username,
           password: payload.password,
-          privateKey: payload.privateKey,
-          passphrase: payload.passphrase,
           autoSudo: payload.autoSudo,
           light: payload.light,
         });
@@ -980,7 +976,7 @@
       const host = ov.querySelector("#ec-host").value.trim();
       const port = parseInt(ov.querySelector("#ec-port").value, 10);
       const username = ov.querySelector("#ec-user").value.trim();
-      const password = ov.querySelector("#ec-pass").value;
+      const password = ov.querySelector("#ec-pass").value.trim();
       if (!host) { Status.toast("缺少主机", "请填写主机 / IP / 域名", "err"); return; }
       if (!(port >= 1 && port <= 65535)) { Status.toast("端口无效", "端口需为 1-65535 的数字", "err"); return; }
       if (!username) { Status.toast("缺少用户名", "请填写用户名", "err"); return; }
@@ -1113,6 +1109,8 @@
       render();
       const resp = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/reconnect", { method: "POST" });
       const j = await resp.json();
+      // 用户可能已在等待响应时移除会话，迟到结果不能恢复终端或改写新状态。
+      if (sessions[sid] !== s) return;
       if (!j.ok) throw new Error(j.message);
       sessions[sid].status = j.data.status;
       // v1.70：重连后以后端实际状态为准（重连会重新按会话创建时的 sftp_auto 快照决定是否建 SFTP 通道）
@@ -1129,6 +1127,7 @@
       render();
       Status.toast("已重连", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
     } catch (e) {
+      if (sessions[sid] !== s) return;
       sessions[sid].status = "error";
       sessions[sid].last_error = e.message;
       render();
@@ -1297,8 +1296,8 @@
       connStr: "",
       host: c.host,
       port: c.port,
-      username: c.username,
-      password: c.password || "",
+      username: (c.username || "").trim(),
+      password: (c.password || "").trim(),
       privateKey: c.privateKey || null,
       passphrase: c.passphrase || null,
       autoSudo: c.autoSudo,
@@ -1356,8 +1355,6 @@
     document.getElementById("f-pass").value = c.password || "";
     resetPwdToggle();
     setPwdToggleVisible(false);  // 编辑已保存连接时不允许显示密码，防止他人直接查看
-    document.getElementById("f-key").value = c.privateKey || "";
-    document.getElementById("f-keypass").value = c.passphrase || "";
     document.getElementById("f-auto-sudo").checked = !!c.autoSudo;
     document.getElementById("f-light").checked = !!c.light;
     document.getElementById("f-save").checked = false;
