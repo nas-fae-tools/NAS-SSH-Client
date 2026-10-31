@@ -62,7 +62,7 @@ let browser;
 async function fixture(options = {}) {
   const evidence = { requests: [], sockets: [], inputs: [], resizes: [], pageErrors: [], violations: [], downloads: 0 };
   const terminalSockets = new Map();
-  const saved = clone(options.empty ? [] : initialSaved);
+  const saved = clone(options.savedRecords || (options.empty ? [] : initialSaved));
   const sessions = clone(options.empty ? [] : initialSessions);
   if (options.manySessions) {
     sessions[0].name = '生产环境与备份同步专用连接（用于检查长名称显示和切换）';
@@ -211,12 +211,14 @@ async function fixture(options = {}) {
           }));
         case 'POST /api/sftp/upload/cancel': await releaseUploads(); return fulfill({ cancelled: true });
       }
-      const sessionRoute = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(stop|reconnect|sftp-enable|sftp-stop))?$/);
+      const sessionRoute = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(stop|reconnect|sftp-enable|sftp-stop|conn-info|edit-info))?$/);
       if (sessionRoute) {
         const session = sessions.find(value => value.sid === decodeURIComponent(sessionRoute[1]));
         assert.ok(session, 'Session action must address an existing session');
+        if (method === 'GET' && sessionRoute[2] === 'conn-info') return fulfill(clone(session));
         if (method === 'DELETE' && !sessionRoute[2]) { sessions.splice(sessions.indexOf(session), 1); return fulfill({}); }
         if (method === 'POST' && sessionRoute[2]) {
+          if (sessionRoute[2] === 'edit-info') Object.assign(session, entry.body);
           if (sessionRoute[2] === 'stop') session.status = 'closed';
           if (sessionRoute[2] === 'reconnect') session.status = 'connected';
           if (sessionRoute[2] === 'sftp-enable') session.sftpAvailable = true;
@@ -502,6 +504,8 @@ async function main() {
       assert.equal(await page.evaluate(() => window.__currentSid), 'fixture-a');
       await row.locator('.reconn').focus(); await page.keyboard.press('Enter');
       await row.locator('.stop').waitFor();
+      // The stop button also exists while connecting; wait for the final row before testing focus.
+      await page.waitForFunction(() => document.querySelector('.session-item[data-sid="fixture-b"] .sub')?.textContent.includes('已连接'));
       assert.equal(mutations().filter(r => r.path === '/api/sessions/fixture-b/reconnect').length, 1);
       await row.locator('.stop').focus(); await page.keyboard.press('Tab');
       assert.equal(await row.locator('.close').evaluate(el => el === document.activeElement), true);
@@ -693,6 +697,59 @@ async function main() {
       assert.equal(await page.inputValue('#f-name'), ''); assert.equal(await page.inputValue('#f-pass'), '');
       await visible(page, '#f-pass-toggle'); await page.click('#conn-cancel'); await hidden(page, '#conn-modal');
     });
+
+    await run('credential-whitespace-and-password-only-dialog', async f => {
+      const { page, evidence, saved } = f;
+      const creates = () => evidence.requests.filter(value => value.method === 'POST' && value.path === '/api/sessions');
+      // Legacy saved credentials must still connect and survive edits after removing key inputs.
+      await page.locator('.saved-item').first().locator('.name').click();
+      await waitUntil(() => creates().length === 1, 'Saved connection must submit');
+      assert.equal(creates()[0].body.username, 'fixture user');
+      assert.equal(creates()[0].body.password, 'fixture  password');
+      assert.equal(creates()[0].body.passphrase, ' fixture phrase ');
+      await page.locator('.saved-item').first().hover();
+      await page.locator('.saved-item').first().locator('.edit').click();
+      await visible(page, '#conn-modal');
+      assert.equal(await page.locator('#f-key, #f-keypass').count(), 0);
+      assert.equal((await page.locator('#conn-modal').innerText()).includes('私钥'), false);
+      await page.fill('#f-user', '  edited user  '); await page.fill('#f-pass', '  edited  password  ');
+      await page.click('#conn-submit'); await hidden(page, '#conn-modal');
+      await waitUntil(() => saved[0].username === 'edited user', 'Saved edit must persist normalized account');
+      assert.equal(saved[0].password, 'edited  password');
+      assert.equal(saved[0].privateKey, 'fixture-key');
+      assert.equal(saved[0].passphrase, ' fixture phrase ');
+      assert.equal(creates()[1].body.privateKey, 'fixture-key');
+      // A fresh connection must not inherit private-key fields from the edited record.
+      await page.click('#btn-new'); await page.fill('#f-host', '192.0.2.81');
+      await page.fill('#f-user', '  fresh user  '); await page.fill('#f-pass', '  fresh  password  ');
+      await page.check('#f-save'); await page.click('#conn-submit');
+      await visible(page, '#save-modal'); await page.click('#save-confirm'); await hidden(page, '#save-modal');
+      await waitUntil(() => saved.length === 2, 'New saved connection must persist');
+      assert.equal(creates()[2].body.username, 'fresh user');
+      assert.equal(creates()[2].body.password, 'fresh  password');
+      assert.equal('privateKey' in creates()[2].body || 'passphrase' in creates()[2].body, false);
+      assert.equal(saved[1].password, 'fresh  password');
+      await page.locator('.session-item[data-sid="fixture-new-3"]').click({ button: 'right' });
+      await page.locator('.ctx-item[data-act="editinfo"]').click();
+      await visible(page, '#ec-pass');
+      await page.fill('#ec-user', '  temporary user  '); await page.fill('#ec-pass', '  temporary  password  ');
+      await page.click('#ec-submit'); await hidden(page, '#ec-pass');
+      const edited = evidence.requests.find(value => value.path === '/api/sessions/fixture-new-3/edit-info');
+      assert.equal(edited.body.username, 'temporary user');
+      assert.equal(edited.body.password, 'temporary  password');
+      assert.equal(saved[1].password, 'fresh  password', 'Temporary edit must not change history');
+      const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(option => option.value));
+      for (const theme of themes) {
+        await page.selectOption('#theme-select', theme); await page.click('#btn-new');
+        await visible(page, '#conn-modal');
+        assert.equal(await page.locator('#f-key, #f-keypass').count(), 0);
+        const submit = await page.locator('#conn-submit').boundingBox();
+        assert.ok(submit && submit.y >= 0 && submit.y + submit.height <= 816, `${theme}: connect action remains visible`);
+        await page.locator('#conn-modal .modal').screenshot({ path: path.join(output, `connection-dialog-${theme}.png`) });
+        await page.click('#conn-cancel');
+      }
+    }, { savedRecords: [{ name: '旧连接', host: '192.0.2.80', port: 22,
+      username: '  fixture user  ', password: '  fixture  password  ', privateKey: 'fixture-key', passphrase: ' fixture phrase ' }] });
 
     await run('saved-connect-failure-and-light-mode', async f => {
       const { page, evidence } = f;

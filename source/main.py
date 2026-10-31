@@ -1110,10 +1110,21 @@ def get_session(sid: str):
 _SECRET_FIELDS = ("password", "privateKey", "passphrase")
 
 
-def _encrypt_conn(conn: dict) -> dict:
+def _normalize_conn_credentials(conn: dict) -> dict:
+    """只清理账号和密码首尾空白；保留内部空格及历史私钥凭据。"""
     if not isinstance(conn, dict):
         return conn
     out = dict(conn)
+    for key in ("username", "password"):
+        if isinstance(out.get(key), str):
+            out[key] = out[key].strip()
+    return out
+
+
+def _encrypt_conn(conn: dict) -> dict:
+    if not isinstance(conn, dict):
+        return conn
+    out = _normalize_conn_credentials(conn)
     for k in _SECRET_FIELDS:
         if k in out and out[k] not in (None, ""):
             out[k] = encrypt_secret(out[k])
@@ -1127,7 +1138,7 @@ def _decrypt_conn(conn: dict) -> dict:
     for k in _SECRET_FIELDS:
         if k in out and out[k] not in (None, ""):
             out[k] = decrypt_secret(out[k])
-    return out
+    return _normalize_conn_credentials(out)
 
 
 def load_saved_conns() -> list[dict]:
@@ -1162,6 +1173,7 @@ async def api_saved_save(request: web.Request) -> web.Response:
     conn = body.get("conn")
     if not isinstance(conn, dict):
         return json_err("缺少连接对象")
+    conn = _normalize_conn_credentials(conn)
     if not conn.get("host") or not conn.get("username"):
         return json_err("连接信息不完整")
     data = load_saved_conns()
@@ -1205,6 +1217,7 @@ async def api_saved_replace(request: web.Request) -> web.Response:
     # 仅保留结构合法的条目，避免写入脏数据
     clean = []
     for x in conns:
+        x = _normalize_conn_credentials(x)
         if isinstance(x, dict) and x.get("host") and x.get("username"):
             clean.append(x)
     save_saved_conns(clean)
@@ -1259,7 +1272,7 @@ async def api_session_create(request: web.Request) -> web.Response:
     host = (body.get("host") or "").strip()
     port_raw = body.get("port")
     username = (body.get("username") or "").strip()
-    password = body.get("password") or None
+    password = (body.get("password") or "").strip() or None
     private_key = body.get("privateKey") or None
     passphrase = body.get("passphrase") or None
     auto_sudo = bool(body.get("autoSudo"))
@@ -1470,8 +1483,8 @@ async def api_session_edit_info(request: web.Request) -> web.Response:
         return json_err("端口需在 1-65535 之间")
     if not username:
         return json_err("请填写用户名")
-    password = body.get("password")
-    if password is None or password == "":
+    password = (body.get("password") or "").strip()
+    if not password:
         password = session.password   # 留空 = 沿用原密码
     new, err = await manager.edit_and_reconnect(sid, host, port, username, password)
     if err:

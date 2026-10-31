@@ -197,7 +197,7 @@
       </div>
       <div class="modal-body">
         <p>是否将「<strong id="save-name"></strong>」的连接信息保存到本机？</p>
-        <p class="muted">含密码 / 私钥等敏感信息，仅保存在本机 %APPDATA% 配置文件中，不会上传到任何地方。</p>
+        <p class="muted">含密码等敏感信息，仅加密保存在本机 %APPDATA% 配置文件中，不会上传到任何地方。</p>
       </div>
       <div class="modal-foot">
         <button class="btn" id="save-cancel">取消</button>
@@ -243,7 +243,7 @@
         <label class="fld">
           <span>密码</span>
           <div class="pwd-wrap">
-            <input type="password" id="f-pass" placeholder="留空则使用下方私钥" />
+            <input type="password" id="f-pass" placeholder="请输入密码，自动忽略首尾空白" />
             <button type="button" class="pwd-toggle" id="f-pass-toggle" title="显示密码">👁</button>
           </div>
         </label>
@@ -254,14 +254,6 @@
         <label class="fld fld-check">
           <input type="checkbox" id="f-light" />
           <span>轻量连接（仅终端）——测速服务器等菜单型设备勾选：跳过 SFTP/预检，秒连</span>
-        </label>
-        <label class="fld">
-          <span>私钥（可选，PEM 文本）</span>
-          <textarea id="f-key" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY----- ..."></textarea>
-        </label>
-        <label class="fld">
-          <span>私钥口令（可选）</span>
-          <input type="password" id="f-keypass" placeholder="若私钥有口令" />
         </label>
       </div>
       <div class="modal-foot">
