@@ -12,6 +12,7 @@ const { values: args } = parseArgs({ options: {
   'scenario': { type: 'string' },
   'playwright-module': { type: 'string' }, 'browser-executable': { type: 'string' },
   'app-version': { type: 'string' }, 'update-version': { type: 'string' },
+  'device-scale-factor': { type: 'string' },
 } });
 const root = path.resolve(args['public-root'] || path.join(__dirname, '../source/public'));
 const output = path.resolve(args['output-dir'] || process.env.REGRESSION_OUTPUT_DIR ||
@@ -61,7 +62,7 @@ let browser;
 async function fixture(options = {}) {
   const evidence = { requests: [], sockets: [], inputs: [], resizes: [], pageErrors: [], violations: [], downloads: 0 };
   const terminalSockets = new Map();
-  const saved = clone(options.empty ? [] : initialSaved);
+  const saved = clone(options.savedRecords || (options.empty ? [] : initialSaved));
   const sessions = clone(options.empty ? [] : initialSessions);
   if (options.manySessions) {
     sessions[0].name = '生产环境与备份同步专用连接（用于检查长名称显示和切换）';
@@ -81,8 +82,12 @@ async function fixture(options = {}) {
     message: options.updateAvailable ? '发现新版本' : '已经是最新版本',
     notes: options.updateAvailable ? '工作台界面测试说明' : '', blockers: [], progress: 0 };
   const context = await browser.newContext({ viewport: { width: 1400, height: 816 }, locale: 'zh-CN',
+    deviceScaleFactor: Number(args['device-scale-factor'] || 1),
     offline: true, serviceWorkers: 'block', acceptDownloads: false });
   const page = await context.newPage();
+  if (options.legacyRenderer) await context.addInitScript(() => {
+    Object.defineProperty(document, 'documentMode', { value: 11 });
+  });
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => evidence.pageErrors.push(error.stack || error.message));
   page.on('download', async download => { evidence.downloads++; await download.cancel(); });
@@ -206,12 +211,14 @@ async function fixture(options = {}) {
           }));
         case 'POST /api/sftp/upload/cancel': await releaseUploads(); return fulfill({ cancelled: true });
       }
-      const sessionRoute = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(stop|reconnect|sftp-enable|sftp-stop))?$/);
+      const sessionRoute = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(stop|reconnect|sftp-enable|sftp-stop|conn-info|edit-info))?$/);
       if (sessionRoute) {
         const session = sessions.find(value => value.sid === decodeURIComponent(sessionRoute[1]));
         assert.ok(session, 'Session action must address an existing session');
+        if (method === 'GET' && sessionRoute[2] === 'conn-info') return fulfill(clone(session));
         if (method === 'DELETE' && !sessionRoute[2]) { sessions.splice(sessions.indexOf(session), 1); return fulfill({}); }
         if (method === 'POST' && sessionRoute[2]) {
+          if (sessionRoute[2] === 'edit-info') Object.assign(session, entry.body);
           if (sessionRoute[2] === 'stop') session.status = 'closed';
           if (sessionRoute[2] === 'reconnect') session.status = 'connected';
           if (sessionRoute[2] === 'sftp-enable') session.sftpAvailable = true;
@@ -229,13 +236,19 @@ async function fixture(options = {}) {
       evidence.violations.push('Missing asset: ' + relative); return route.abort('blockedbyclient');
     }
     let content = fs.readFileSync(filename);
+    if (relative === 'css/style.css' && options.legacyCss) {
+      // 模拟旧 WebView2 不支持混色/容器查询，实际应用与颜色回退代码均不替换。
+      content = Buffer.from(content.toString('utf8')
+        .replaceAll('@supports (color: color-mix(in srgb, red, blue))', '@supports (color: unsupported-color)')
+        .replace(/@container\s*\([^)]*\)/g, '@media not all'));
+    }
     if (relative === 'index.html') content = Buffer.from(content.toString('utf8').replace('__THEME__', 'dark')
       .replace('__SETTINGS__', JSON.stringify(settings).replaceAll('&', '&amp;').replaceAll('"', '&quot;')));
     return route.fulfill({ body: content, contentType: { '.html': 'text/html; charset=utf-8',
       '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }[path.extname(filename)] || 'application/octet-stream' });
   });
   await page.goto(origin + '/', { waitUntil: 'load' });
-  if (!options.empty) await page.locator('.saved-item').first().waitFor();
+  if (!options.empty && !options.legacyRenderer) await page.locator('.saved-item').first().waitFor();
   await page.waitForFunction(() => document.getElementById('theme-select')?.dataset.bound === '1');
   return { page, context, evidence, saved, sessions, update,
     failNextConnect: (message = 'Permission denied') => { failConnect = message; },
@@ -373,6 +386,48 @@ async function main() {
       '--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   report.browserVersion = browser.version();
   try {
+    await run('legacy-renderer-recovery', async ({ page }) => {
+      await visible(page, '#runtime-compat');
+      await hidden(page, '.topbar');
+      assert.match(await page.locator('#runtime-compat').innerText(), /WebView2/);
+      assert.equal(await page.locator('#runtime-compat a').getAttribute('href'),
+        'https://developer.microsoft.com/microsoft-edge/webview2/');
+      await page.screenshot({ path: path.join(output, 'runtime-recovery.png') });
+    }, { legacyRenderer: true });
+    await run('legacy-css-theme-fallback', async ({ page }, scenario) => {
+      await hidden(page, '#runtime-compat');
+      await selectSession(page);
+      const themes = ['light', 'dark', 'carbonfox', 'kanagawa', 'rosepine', 'obsidian', 'edge', 'porcelain'];
+      for (const theme of themes) {
+        await page.selectOption('#theme-select', theme);
+        await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+        await page.evaluate(() => {
+          getComputedStyle(document.body).color;
+          return Promise.all(document.getAnimations()
+            .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+            .map(animation => animation.finished.catch(() => {})));
+        });
+        const styles = await page.evaluate(() => {
+          const sidebar = getComputedStyle(document.getElementById('sidebar'));
+          const action = getComputedStyle(document.querySelector('.session-actions button'));
+          const probe = document.createElement('span'); probe.style.backgroundColor = 'var(--panel)';
+          document.body.append(probe); const panel = getComputedStyle(probe).backgroundColor; probe.remove();
+          return { sidebar: sidebar.backgroundColor, panel,
+            actionBackground: action.backgroundColor, border: action.borderTopWidth,
+            width: action.width, height: action.height, font: getComputedStyle(document.querySelector('.session-item .name')).fontSize };
+        });
+        assert.notEqual(styles.sidebar, 'rgba(0, 0, 0, 0)', `${theme}: sidebar must remain opaque`);
+        assert.notEqual(styles.actionBackground, 'rgba(0, 0, 0, 0)', `${theme}: action background must remain opaque`);
+        assert.equal(styles.sidebar, styles.panel, `${theme}: fallback follows the actual skin panel color`);
+        assert.equal(styles.actionBackground, styles.panel, `${theme}: action follows the actual skin panel color`);
+        assert.equal(styles.border, '1px');
+        assert.equal(styles.width, '28px'); assert.equal(styles.height, '28px');
+        assert.equal(styles.font, '13px');
+      }
+      scenario.themes = themes;
+      scenario.deviceScaleFactor = await page.evaluate(() => devicePixelRatio);
+      await page.screenshot({ path: path.join(output, 'legacy-css-fallback.png') });
+    }, { legacyCss: true });
     await run('sessions-terminal-reconnect', async f => {
       const { page, evidence } = f;
       await selectSession(page);
@@ -449,6 +504,8 @@ async function main() {
       assert.equal(await page.evaluate(() => window.__currentSid), 'fixture-a');
       await row.locator('.reconn').focus(); await page.keyboard.press('Enter');
       await row.locator('.stop').waitFor();
+      // The stop button also exists while connecting; wait for the final row before testing focus.
+      await page.waitForFunction(() => document.querySelector('.session-item[data-sid="fixture-b"] .sub')?.textContent.includes('已连接'));
       assert.equal(mutations().filter(r => r.path === '/api/sessions/fixture-b/reconnect').length, 1);
       await row.locator('.stop').focus(); await page.keyboard.press('Tab');
       assert.equal(await row.locator('.close').evaluate(el => el === document.activeElement), true);
@@ -640,6 +697,59 @@ async function main() {
       assert.equal(await page.inputValue('#f-name'), ''); assert.equal(await page.inputValue('#f-pass'), '');
       await visible(page, '#f-pass-toggle'); await page.click('#conn-cancel'); await hidden(page, '#conn-modal');
     });
+
+    await run('credential-whitespace-and-password-only-dialog', async f => {
+      const { page, evidence, saved } = f;
+      const creates = () => evidence.requests.filter(value => value.method === 'POST' && value.path === '/api/sessions');
+      // Legacy saved credentials must still connect and survive edits after removing key inputs.
+      await page.locator('.saved-item').first().locator('.name').click();
+      await waitUntil(() => creates().length === 1, 'Saved connection must submit');
+      assert.equal(creates()[0].body.username, 'fixture user');
+      assert.equal(creates()[0].body.password, 'fixture  password');
+      assert.equal(creates()[0].body.passphrase, ' fixture phrase ');
+      await page.locator('.saved-item').first().hover();
+      await page.locator('.saved-item').first().locator('.edit').click();
+      await visible(page, '#conn-modal');
+      assert.equal(await page.locator('#f-key, #f-keypass').count(), 0);
+      assert.equal((await page.locator('#conn-modal').innerText()).includes('私钥'), false);
+      await page.fill('#f-user', '  edited user  '); await page.fill('#f-pass', '  edited  password  ');
+      await page.click('#conn-submit'); await hidden(page, '#conn-modal');
+      await waitUntil(() => saved[0].username === 'edited user', 'Saved edit must persist normalized account');
+      assert.equal(saved[0].password, 'edited  password');
+      assert.equal(saved[0].privateKey, 'fixture-key');
+      assert.equal(saved[0].passphrase, ' fixture phrase ');
+      assert.equal(creates()[1].body.privateKey, 'fixture-key');
+      // A fresh connection must not inherit private-key fields from the edited record.
+      await page.click('#btn-new'); await page.fill('#f-host', '192.0.2.81');
+      await page.fill('#f-user', '  fresh user  '); await page.fill('#f-pass', '  fresh  password  ');
+      await page.check('#f-save'); await page.click('#conn-submit');
+      await visible(page, '#save-modal'); await page.click('#save-confirm'); await hidden(page, '#save-modal');
+      await waitUntil(() => saved.length === 2, 'New saved connection must persist');
+      assert.equal(creates()[2].body.username, 'fresh user');
+      assert.equal(creates()[2].body.password, 'fresh  password');
+      assert.equal('privateKey' in creates()[2].body || 'passphrase' in creates()[2].body, false);
+      assert.equal(saved[1].password, 'fresh  password');
+      await page.locator('.session-item[data-sid="fixture-new-3"]').click({ button: 'right' });
+      await page.locator('.ctx-item[data-act="editinfo"]').click();
+      await visible(page, '#ec-pass');
+      await page.fill('#ec-user', '  temporary user  '); await page.fill('#ec-pass', '  temporary  password  ');
+      await page.click('#ec-submit'); await hidden(page, '#ec-pass');
+      const edited = evidence.requests.find(value => value.path === '/api/sessions/fixture-new-3/edit-info');
+      assert.equal(edited.body.username, 'temporary user');
+      assert.equal(edited.body.password, 'temporary  password');
+      assert.equal(saved[1].password, 'fresh  password', 'Temporary edit must not change history');
+      const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(option => option.value));
+      for (const theme of themes) {
+        await page.selectOption('#theme-select', theme); await page.click('#btn-new');
+        await visible(page, '#conn-modal');
+        assert.equal(await page.locator('#f-key, #f-keypass').count(), 0);
+        const submit = await page.locator('#conn-submit').boundingBox();
+        assert.ok(submit && submit.y >= 0 && submit.y + submit.height <= 816, `${theme}: connect action remains visible`);
+        await page.locator('#conn-modal .modal').screenshot({ path: path.join(output, `connection-dialog-${theme}.png`) });
+        await page.click('#conn-cancel');
+      }
+    }, { savedRecords: [{ name: '旧连接', host: '192.0.2.80', port: 22,
+      username: '  fixture user  ', password: '  fixture  password  ', privateKey: 'fixture-key', passphrase: ' fixture phrase ' }] });
 
     await run('saved-connect-failure-and-light-mode', async f => {
       const { page, evidence } = f;
