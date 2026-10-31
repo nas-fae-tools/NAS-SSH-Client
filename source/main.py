@@ -281,6 +281,59 @@ def alert(title: str, message: str) -> None:
         print(f"[ALERT] {title}: {message}", file=sys.stderr)
 
 
+def _prepare_window_renderer():
+    """Win10 缺运行库时 pywebview 仍可能返回 MSHTML；创建窗口前核验实际内核。"""
+    if sys.platform != "win32":
+        return None
+    from webview.guilib import initialize
+
+    engine = initialize("edgechromium")
+    renderer = getattr(engine, "renderer", "unknown")
+    boot_log(f"窗口渲染内核：{renderer}")
+    if renderer != "edgechromium":
+        raise RuntimeError("未能启用 Microsoft Edge WebView2，已阻止使用不兼容的旧版 IE 内核")
+    return "edgechromium"
+
+
+def _open_compatible_browser(url):
+    """临时浏览器模式优先 Edge/Chrome，避免 Win10 默认浏览器仍是 IE。"""
+    if sys.platform == "win32":
+        import subprocess
+
+        roots = [os.environ.get(name) for name in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
+        for vendor, executable in (("Microsoft/Edge", "msedge.exe"), ("Google/Chrome", "chrome.exe")):
+            for root in roots:
+                if not root:
+                    continue
+                path = Path(root) / vendor / "Application" / executable
+                if not path.is_file():
+                    continue
+                try:
+                    subprocess.Popen([str(path), "--new-window", url])
+                    boot_log(f"临时浏览器模式：{executable}")
+                    return True
+                except OSError:
+                    continue
+    return webbrowser.open(url)
+
+
+def _log_renderer_diagnostics(*_):
+    """记录渲染环境，排查客户机器时可区分旧运行库、DPI 和样式能力。"""
+    try:
+        info = webview.windows[0].evaluate_js("""(function () {
+          var supports = function (property, value) {
+            return !!(window.CSS && CSS.supports && CSS.supports(property, value));
+          };
+          return {userAgent: navigator.userAgent, devicePixelRatio: window.devicePixelRatio || 1,
+            viewport: [window.innerWidth, window.innerHeight],
+            colorMix: supports('color', 'color-mix(in srgb, red, blue)'),
+            containerQueries: supports('container-type', 'inline-size')};
+        })()""")
+        boot_log("渲染环境：" + json.dumps(info, ensure_ascii=False))
+    except Exception as exc:
+        boot_log(f"渲染环境诊断不可用：{exc}")
+
+
 # ---------------------------------------------------------------------------
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
@@ -2704,6 +2757,7 @@ def main() -> None:
         # 4) 以原生独立窗口方式打开 UI（不再使用浏览器）
         try:
             boot_log(f"服务就绪，准备打开独立窗口：{SERVER_URL}")
+            native_renderer = _prepare_window_renderer()
             win_cfg = SETTINGS.get("window", {})
             # 读取保存的窗口尺寸；异常值（缺失/0/过小）回退默认，避免窗口打不开或全屏最小
             try:
@@ -2862,6 +2916,7 @@ def main() -> None:
                 # frameless 无边框窗口默认不响应任务栏图标点击，安装 WndProc 子类化钩子实现最小化/还原
                 try:
                     window.events.loaded += _apply_window_icon
+                    window.events.loaded += _log_renderer_diagnostics
                     window.events.closed += _release_window_icons
                     window.events.loaded += _install_taskbar_minimize_hook
                     window.events.loaded += lambda *_: _clamp_window_into_workarea()
@@ -2888,22 +2943,27 @@ def main() -> None:
             except Exception:  # noqa: BLE001
                 pass
             boot_log("调用 webview.start() 打开窗口")
-            webview.start(debug=False)
+            webview.start(gui=native_renderer, debug=False)
             boot_log("窗口已关闭，准备退出")
         except Exception as e:  # noqa: BLE001
             # WebView2 不可用时（如缺失运行时/无桌面环境）退回浏览器，保证可用
             import traceback
             log_path = BOOT_LOG
             try:
-                with open(log_path, "w", encoding="utf-8") as f:
+                with open(log_path, "a", encoding="utf-8") as f:
                     f.write("NAS-SSH-Client WebView 启动回退：\n")
                     f.write(traceback.format_exc())
             except Exception:  # noqa: BLE001
                 pass
             boot_log(f"WebView2 不可用，回退浏览器：{e}")
             alert("NAS SSH 客户端 - 窗口模式不可用",
-                  f"无法以独立窗口启动（{e}）。\n将改用浏览器打开，请检查是否已安装 Microsoft Edge WebView2 运行时。")
-            webbrowser.open(SERVER_URL)
+                  f"无法启用独立窗口（{e}）。\n\n"
+                  "将优先使用已安装的 Microsoft Edge / Chrome 临时打开。\n"
+                  "请安装或修复 Microsoft Edge WebView2 Runtime，然后重新启动本程序。\n"
+                  "注意：安装 Edge 浏览器不等于已安装 WebView2 运行库。\n"
+                  "微软官方下载：https://developer.microsoft.com/microsoft-edge/webview2/\n"
+                  f"诊断日志：{BOOT_LOG}")
+            _open_compatible_browser(SERVER_URL)
             try:
                 while _server_stop is not None and not _server_stop.is_set():
                     time.sleep(1)

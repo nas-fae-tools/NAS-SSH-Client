@@ -12,6 +12,7 @@ const { values: args } = parseArgs({ options: {
   'scenario': { type: 'string' },
   'playwright-module': { type: 'string' }, 'browser-executable': { type: 'string' },
   'app-version': { type: 'string' }, 'update-version': { type: 'string' },
+  'device-scale-factor': { type: 'string' },
 } });
 const root = path.resolve(args['public-root'] || path.join(__dirname, '../source/public'));
 const output = path.resolve(args['output-dir'] || process.env.REGRESSION_OUTPUT_DIR ||
@@ -81,8 +82,12 @@ async function fixture(options = {}) {
     message: options.updateAvailable ? '发现新版本' : '已经是最新版本',
     notes: options.updateAvailable ? '工作台界面测试说明' : '', blockers: [], progress: 0 };
   const context = await browser.newContext({ viewport: { width: 1400, height: 816 }, locale: 'zh-CN',
+    deviceScaleFactor: Number(args['device-scale-factor'] || 1),
     offline: true, serviceWorkers: 'block', acceptDownloads: false });
   const page = await context.newPage();
+  if (options.legacyRenderer) await context.addInitScript(() => {
+    Object.defineProperty(document, 'documentMode', { value: 11 });
+  });
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => evidence.pageErrors.push(error.stack || error.message));
   page.on('download', async download => { evidence.downloads++; await download.cancel(); });
@@ -229,13 +234,19 @@ async function fixture(options = {}) {
       evidence.violations.push('Missing asset: ' + relative); return route.abort('blockedbyclient');
     }
     let content = fs.readFileSync(filename);
+    if (relative === 'css/style.css' && options.legacyCss) {
+      // 模拟旧 WebView2 不支持混色/容器查询，实际应用与颜色回退代码均不替换。
+      content = Buffer.from(content.toString('utf8')
+        .replaceAll('@supports (color: color-mix(in srgb, red, blue))', '@supports (color: unsupported-color)')
+        .replace(/@container\s*\([^)]*\)/g, '@media not all'));
+    }
     if (relative === 'index.html') content = Buffer.from(content.toString('utf8').replace('__THEME__', 'dark')
       .replace('__SETTINGS__', JSON.stringify(settings).replaceAll('&', '&amp;').replaceAll('"', '&quot;')));
     return route.fulfill({ body: content, contentType: { '.html': 'text/html; charset=utf-8',
       '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8' }[path.extname(filename)] || 'application/octet-stream' });
   });
   await page.goto(origin + '/', { waitUntil: 'load' });
-  if (!options.empty) await page.locator('.saved-item').first().waitFor();
+  if (!options.empty && !options.legacyRenderer) await page.locator('.saved-item').first().waitFor();
   await page.waitForFunction(() => document.getElementById('theme-select')?.dataset.bound === '1');
   return { page, context, evidence, saved, sessions, update,
     failNextConnect: (message = 'Permission denied') => { failConnect = message; },
@@ -373,6 +384,48 @@ async function main() {
       '--disable-quic', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
   report.browserVersion = browser.version();
   try {
+    await run('legacy-renderer-recovery', async ({ page }) => {
+      await visible(page, '#runtime-compat');
+      await hidden(page, '.topbar');
+      assert.match(await page.locator('#runtime-compat').innerText(), /WebView2/);
+      assert.equal(await page.locator('#runtime-compat a').getAttribute('href'),
+        'https://developer.microsoft.com/microsoft-edge/webview2/');
+      await page.screenshot({ path: path.join(output, 'runtime-recovery.png') });
+    }, { legacyRenderer: true });
+    await run('legacy-css-theme-fallback', async ({ page }, scenario) => {
+      await hidden(page, '#runtime-compat');
+      await selectSession(page);
+      const themes = ['light', 'dark', 'carbonfox', 'kanagawa', 'rosepine', 'obsidian', 'edge', 'porcelain'];
+      for (const theme of themes) {
+        await page.selectOption('#theme-select', theme);
+        await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+        await page.evaluate(() => {
+          getComputedStyle(document.body).color;
+          return Promise.all(document.getAnimations()
+            .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+            .map(animation => animation.finished.catch(() => {})));
+        });
+        const styles = await page.evaluate(() => {
+          const sidebar = getComputedStyle(document.getElementById('sidebar'));
+          const action = getComputedStyle(document.querySelector('.session-actions button'));
+          const probe = document.createElement('span'); probe.style.backgroundColor = 'var(--panel)';
+          document.body.append(probe); const panel = getComputedStyle(probe).backgroundColor; probe.remove();
+          return { sidebar: sidebar.backgroundColor, panel,
+            actionBackground: action.backgroundColor, border: action.borderTopWidth,
+            width: action.width, height: action.height, font: getComputedStyle(document.querySelector('.session-item .name')).fontSize };
+        });
+        assert.notEqual(styles.sidebar, 'rgba(0, 0, 0, 0)', `${theme}: sidebar must remain opaque`);
+        assert.notEqual(styles.actionBackground, 'rgba(0, 0, 0, 0)', `${theme}: action background must remain opaque`);
+        assert.equal(styles.sidebar, styles.panel, `${theme}: fallback follows the actual skin panel color`);
+        assert.equal(styles.actionBackground, styles.panel, `${theme}: action follows the actual skin panel color`);
+        assert.equal(styles.border, '1px');
+        assert.equal(styles.width, '28px'); assert.equal(styles.height, '28px');
+        assert.equal(styles.font, '13px');
+      }
+      scenario.themes = themes;
+      scenario.deviceScaleFactor = await page.evaluate(() => devicePixelRatio);
+      await page.screenshot({ path: path.join(output, 'legacy-css-fallback.png') });
+    }, { legacyCss: true });
     await run('sessions-terminal-reconnect', async f => {
       const { page, evidence } = f;
       await selectSession(page);

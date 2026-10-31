@@ -1113,6 +1113,8 @@
       render();
       const resp = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/reconnect", { method: "POST" });
       const j = await resp.json();
+      // 用户可能已在等待响应时移除会话，迟到结果不能恢复终端或改写新状态。
+      if (sessions[sid] !== s) return;
       if (!j.ok) throw new Error(j.message);
       sessions[sid].status = j.data.status;
       // v1.70：重连后以后端实际状态为准（重连会重新按会话创建时的 sftp_auto 快照决定是否建 SFTP 通道）
@@ -1129,6 +1131,7 @@
       render();
       Status.toast("已重连", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
     } catch (e) {
+      if (sessions[sid] !== s) return;
       sessions[sid].status = "error";
       sessions[sid].last_error = e.message;
       render();

@@ -972,9 +972,16 @@ button, input, select, textarea { font-family: inherit; }
 
 /* 新皮肤的语义状态同样使用主题变量，避免落回共享的蓝灰或浅色告警底。 */
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"]) {
-  --ok-bg: color-mix(in srgb, var(--ok) 12%, var(--panel-solid));
-  --warn-bg: color-mix(in srgb, var(--warn) 12%, var(--panel-solid));
-  --danger-bg: color-mix(in srgb, var(--danger) 12%, var(--panel-solid));
+  --ok-bg: var(--hover);
+  --warn-bg: var(--hover);
+  --danger-bg: var(--hover);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"]) {
+    --ok-bg: color-mix(in srgb, var(--ok) 12%, var(--panel-solid));
+    --warn-bg: color-mix(in srgb, var(--warn) 12%, var(--panel-solid));
+    --danger-bg: color-mix(in srgb, var(--danger) 12%, var(--panel-solid));
+  }
 }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"]) :is(.titlebar-badge, .titlebar-ver, .tool-info, .sftp-progress, .srv-tag) {
   background: var(--panel-2); color: var(--muted); border-color: var(--border);
@@ -1076,11 +1083,19 @@ select.theme-select { max-width: 100%; }
 /* 专注工作台：复用现有会话与面板，只调整信息层次及控件布局。 */
 body.focus-workspace {
   --focus-accent: var(--ok);
-  --focus-soft: color-mix(in srgb, var(--focus-accent) 12%, var(--panel));
-  --focus-sidebar: color-mix(in srgb, var(--panel) 95%, var(--muted));
-  --focus-line: color-mix(in srgb, var(--border) 82%, var(--text));
-  --focus-rule: color-mix(in srgb, var(--border) 90%, var(--text));
+  --focus-soft: var(--sel-bg);
+  --focus-sidebar: var(--panel);
+  --focus-line: var(--border);
+  --focus-rule: var(--border);
   font-size: 13px;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  body.focus-workspace {
+    --focus-soft: color-mix(in srgb, var(--focus-accent) 12%, var(--panel));
+    --focus-sidebar: color-mix(in srgb, var(--panel) 95%, var(--muted));
+    --focus-line: color-mix(in srgb, var(--border) 82%, var(--text));
+    --focus-rule: color-mix(in srgb, var(--border) 90%, var(--text));
+  }
 }
 .focus-workspace .titlebar { height: 44px; flex-basis: 44px; background: var(--panel); border-bottom-color: var(--focus-rule); }
 .focus-workspace .titlebar-drag { font-size: 13px; font-weight: 500; gap: 10px; padding-left: 17px; }
@@ -1104,7 +1119,7 @@ body.focus-workspace {
 .focus-workspace .saved-list-resizer::after { height: 1px; opacity: 1; background: var(--focus-line); }
 .focus-workspace :is(.saved-item, .session-item) { border: 1px solid var(--focus-rule); background: var(--panel); padding: 11px 8px; gap: 8px; margin-bottom: 7px; border-radius: 7px; }
 .focus-workspace :is(.saved-item, .session-item):hover { border-color: var(--focus-line); background: var(--hover); }
-.focus-workspace :is(.saved-item, .session-item).active { border-color: color-mix(in srgb, var(--focus-accent) 55%, var(--border)); background: var(--focus-soft); box-shadow: inset 2px 0 var(--focus-accent); }
+.focus-workspace :is(.saved-item, .session-item).active { border-color: var(--focus-accent); background: var(--focus-soft); box-shadow: inset 2px 0 var(--focus-accent); }
 .focus-workspace :is(.saved-item, .session-item).drag-over { border-color: var(--focus-accent); box-shadow: 0 0 0 2px var(--focus-soft); }
 .focus-workspace :is(.saved-item, .session-item) .name { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; line-height: 1.5; }
 .focus-workspace :is(.saved-item, .session-item) .sub { font-family: Consolas, "Microsoft YaHei", monospace; font-size: 11px; line-height: 1.5; margin-top: 4px; }
@@ -1116,7 +1131,7 @@ body.focus-workspace {
 .focus-workspace .session-item .session-actions .close { color: var(--danger); }
 .focus-workspace .session-item .session-actions .stop:hover { background: var(--hover); border-color: var(--focus-line); color: var(--text); }
 .focus-workspace .session-item .session-actions .reconn:hover { background: var(--focus-soft); border-color: var(--focus-accent); color: var(--focus-accent); }
-.focus-workspace .session-item .session-actions .close:hover { background: color-mix(in srgb, var(--danger) 12%, var(--panel)); border-color: var(--danger); color: var(--danger); }
+.focus-workspace .session-item .session-actions .close:hover { background: var(--hover); border-color: var(--danger); color: var(--danger); }
 .focus-workspace .session-actions svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .focus-workspace .session-actions .stop svg { fill: currentColor; stroke: none; }
 .focus-workspace .session-action-divider { width: 13px; height: 20px; flex-shrink: 0; background: linear-gradient(to right, transparent 6px, var(--focus-rule) 6px, var(--focus-rule) 7px, transparent 7px); }
@@ -1154,7 +1169,12 @@ body.focus-workspace {
 .focus-workspace #term-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .focus-workspace .terminal-pane .hint { margin-left: auto; white-space: nowrap; font-size: 11px; color: inherit; }
 .focus-workspace .term-wrap { padding: 5px 13px 10px; }
-.focus-workspace .terminal-status { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 14px; border-top: 1px solid color-mix(in srgb, var(--term-fg) 14%, var(--term-bg)); background: var(--term-bg); color: var(--term-fg); font-size: 11px; }
+.focus-workspace .terminal-status { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--term-bg); color: var(--term-fg); font-size: 11px; }
+@supports (color: color-mix(in srgb, red, blue)) {
+  .focus-workspace :is(.saved-item, .session-item).active { border-color: color-mix(in srgb, var(--focus-accent) 55%, var(--border)); }
+  .focus-workspace .session-item .session-actions .close:hover { background: color-mix(in srgb, var(--danger) 12%, var(--panel)); }
+  .focus-workspace .terminal-status { border-top-color: color-mix(in srgb, var(--term-fg) 14%, var(--term-bg)); }
+}
 .focus-workspace .terminal-status > span { opacity: .6; }
 .focus-workspace .terminal-welcome { position: absolute; inset: 80px 15px 35px; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: var(--term-bg); color: var(--term-fg); }
 .focus-workspace .terminal-welcome[hidden] { display: none; }
