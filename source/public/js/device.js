@@ -3,6 +3,8 @@ const DeviceInfo = (() => {
   let sid = null;
   let sessionStatus = null; // connected / closed / error / stopped / connecting ...
   let refreshTimer = null;
+  let refreshRequest = null;
+  let refreshGeneration = 0;
   const lastGoodData = {}; // sid -> 最后一次正常内容，断开后按会话保留
   const lastGoodTime = {}; // sid -> 最后一次正常内容的时间戳（提示条展示用）
   const failCount = {};    // sid -> 连续刷新失败次数（≥2 判定断连，防瞬时卡顿误报）
@@ -25,7 +27,7 @@ const DeviceInfo = (() => {
     }
     const t = sid && lastGoodTime[sid]
       ? new Date(lastGoodTime[sid]).toLocaleTimeString("zh-CN", { hour12: false }) : "";
-    b.textContent = "⚠ 连接已断开：以下为最后一次数据" + (t ? "（" + t + "）" : "") + "，请重新连接会话";
+    b.textContent = "⚠ 数据暂未更新：以下为最后一次数据" + (t ? "（" + t + "）" : "") + "，请检查连接或重新刷新";
   }
   function showBanner() {
     bannerActive = true;
@@ -278,6 +280,14 @@ const DeviceInfo = (() => {
     showCopyTip(getFieldLabel(target));
   });
 
+  function cancelRefresh(targetSid) {
+    if (refreshRequest && (!targetSid || refreshRequest.sid === targetSid)) {
+      refreshGeneration++;
+      refreshRequest.controller.abort();
+      refreshRequest = null;
+    }
+  }
+
   async function refresh() {
     if (!sid) {
       box.innerHTML = '<div class="device-empty">请先在左侧选择一个已连接的会话。</div>';
@@ -292,16 +302,31 @@ const DeviceInfo = (() => {
     // 每次刷新在后端是一次 SSH 采集，后台空转轮询白白占用链路与 NAS 负载
     const panel = document.getElementById("body-device");
     if (document.hidden || (panel && panel.hidden)) return;
+    if (refreshRequest) return;
+    const requestSid = sid, generation = refreshGeneration;
+    const controller = new AbortController();
+    const request = { sid: requestSid, controller };
+    refreshRequest = request;
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 40000);
     try {
-      const r = await fetch("/api/device/info?sid=" + encodeURIComponent(sid));
+      const r = await fetch("/api/device/info?sid=" + encodeURIComponent(requestSid), { signal: controller.signal });
       const j = await r.json();
+      if (sid !== requestSid || generation !== refreshGeneration) return;
       if (!j.ok) throw new Error(j.message || "获取失败");
-      lastGoodData[sid] = j.data || {};
-      lastGoodTime[sid] = Date.now();
-      failCount[sid] = 0;
+      if (j.data && j.data.lightMode) {
+        hideBanner();
+        box.innerHTML = '<div class="device-empty">轻量连接仅提供终端，不采集设备信息。</div>';
+        stopAutoRefresh();
+        return;
+      }
+      lastGoodData[requestSid] = j.data || {};
+      lastGoodTime[requestSid] = Date.now();
+      failCount[requestSid] = 0;
       hideBanner(); // v1.74：刷新恢复成功，撤掉断连提示
-      render(lastGoodData[sid]);
+      render(lastGoodData[requestSid]);
     } catch (e) {
+      if (sid !== requestSid || generation !== refreshGeneration || (controller.signal.aborted && !timedOut)) return;
       // 获取失败时保留最后一次正常内容，不覆盖成错误提示
       // （多数失败发生在 SSH 刚断开时，用户希望看到之前的硬件信息）
       console.warn("[DeviceInfo] refresh failed:", e.message);
@@ -309,6 +334,10 @@ const DeviceInfo = (() => {
       // 避免「面板看着正常、实际数据早就不更新了」的静默假象
       failCount[sid] = (failCount[sid] || 0) + 1;
       if (failCount[sid] >= 2 && lastGoodData[sid]) showBanner();
+      if (!lastGoodData[sid]) box.innerHTML = '<div class="device-empty">设备信息刷新失败，请检查连接后点击刷新重试。</div>';
+    } finally {
+      clearTimeout(timeout);
+      if (refreshRequest === request) refreshRequest = null;
     }
   }
 
@@ -332,14 +361,22 @@ const DeviceInfo = (() => {
   }
 
   function setSid(s, status) {
+    if (sid !== s) {
+      cancelRefresh();
+      hideBanner();
+      box.innerHTML = '<div class="device-empty">正在读取设备信息…</div>';
+    }
     sid = s;
     if (status !== undefined) sessionStatus = status;
     if (!document.getElementById("body-device").hidden) {
       // 若当前会话已断开，保留该会话最后一次正常内容并停止自动刷新
       if (sessionStatus && sessionStatus !== "connected" && sessionStatus !== "init") {
+        cancelRefresh();
         if (sid && lastGoodData[sid]) {
           render(lastGoodData[sid]);
           showBanner(); // v1.74：切回断开会话时同步展示提示条
+        } else {
+          box.innerHTML = '<div class="device-empty">当前会话未连接，重新连接后可刷新设备信息。</div>';
         }
         stopAutoRefresh();
         return;
@@ -352,10 +389,13 @@ const DeviceInfo = (() => {
   function setSessionStatus(status) {
     sessionStatus = status;
     if (status !== "connected" && status !== "init") {
+      cancelRefresh();
       // 断开时若已有正常数据，确保面板保留显示（而不是空白/错误提示）
       if (sid && lastGoodData[sid] && !document.getElementById("body-device").hidden) {
         render(lastGoodData[sid]);
         showBanner(); // v1.74：明确告知数据已冻结
+      } else if (!lastGoodData[sid]) {
+        box.innerHTML = '<div class="device-empty">当前会话未连接，重新连接后可刷新设备信息。</div>';
       }
       stopAutoRefresh();
     } else if (sid && !document.getElementById("body-device").hidden) {
@@ -381,6 +421,7 @@ const DeviceInfo = (() => {
       refresh();
       startAutoRefresh();
     } else {
+      cancelRefresh();
       stopAutoRefresh();
     }
   }
@@ -390,6 +431,7 @@ const DeviceInfo = (() => {
   // 页面可见性变化时暂停/恢复刷新，避免后台无意义请求
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
+      cancelRefresh();
       stopAutoRefresh();
     } else {
       onVisible();
@@ -399,11 +441,14 @@ const DeviceInfo = (() => {
   // 供后端 WebSocket 推送的实时数据直接渲染（无需重新 fetch）
   function renderData(pushSid, data) {
     // 只渲染当前正在查看的会话，避免其他会话的推送覆盖面板
-    if (!sid || pushSid !== sid) return;
+    if (!sid || pushSid !== sid || (sessionStatus && sessionStatus !== "connected" && sessionStatus !== "init")) return;
     const d = data || {};
     lastGoodData[sid] = d;
+    lastGoodTime[sid] = Date.now();
+    failCount[sid] = 0;
+    hideBanner();
     render(d);
   }
 
-  return { refresh, setSid, setSessionStatus, onVisible, startAutoRefresh, stopAutoRefresh, renderData };
+  return { refresh, cancelRefresh, setSid, setSessionStatus, onVisible, startAutoRefresh, stopAutoRefresh, renderData };
 })();

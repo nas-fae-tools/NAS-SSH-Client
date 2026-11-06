@@ -170,6 +170,7 @@
   window.addEventListener("termstatus", (ev) => {
     const { sid, status } = ev.detail || {};
     if (!sid || !sessions[sid]) return;
+    if (sessions[sid].stopRequested) return;
     sessions[sid].status = status;
     // 当前正在查看的会话断开时，通知设备信息面板停止刷新并保留最后内容
     if (sid === current) {
@@ -267,13 +268,8 @@
             duration: 180, easing: "cubic-bezier(.2, .75, .2, 1)"
           });
         }
-        if (target === "device") {
-          try { DeviceInfo.onVisible(); } catch (e) {}
-        } else if (target === "tool") {
-          try { DeviceInfo.stopAutoRefresh(); } catch (e) {}
-          try { TermMgr.refitAll(); } catch (e) {}
-        } else {
-          try { DeviceInfo.stopAutoRefresh(); } catch (e) {}
+        try { DeviceInfo.onVisible(); } catch (e) {}
+        if (target !== "device") {
           try { TermMgr.refitAll(); } catch (e) {}
         }
       });
@@ -1085,16 +1081,44 @@
     }
   }
 
-  async function stopSession(sid) {
+  async function sessionActionRequest(url, method) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
     try {
-      const resp = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/stop", { method: "POST" });
-      const j = await resp.json();
-      if (!j.ok) throw new Error(j.message);
-      sessions[sid].status = "closed";
-      TermMgr.stop(sid);
+      const response = await fetch(url, { method, signal: controller.signal });
+      const result = await response.json();
+      if (!result.ok) throw new Error(result.message || "操作失败");
+      return result;
+    } catch (e) {
+      if (controller.signal.aborted) throw new Error("操作超时，请检查连接后重试");
+      throw e;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function pauseSession(sid) {
+    const s = sessions[sid];
+    if (!s) return null;
+    s.stopRequested = true;
+    s.actionVersion = (s.actionVersion || 0) + 1;
+    s.status = "closed";
+    TermMgr.stop(sid);
+    try { DeviceInfo.cancelRefresh(sid); } catch (e) {}
+    if (sid === current) { try { DeviceInfo.setSessionStatus("closed"); } catch (e) {} }
+    render();
+    return s;
+  }
+
+  async function stopSession(sid) {
+    const s = pauseSession(sid);
+    if (!s) return;
+    const actionVersion = s.actionVersion;
+    try {
+      await sessionActionRequest("/api/sessions/" + encodeURIComponent(sid) + "/stop", "POST");
+      if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
       try { Tool.drop(sid); } catch (e) {}  // 停止后清理该会话独立的工具状态
       if (sid === current) { try { DeviceInfo.setSessionStatus("closed"); } catch (e) {} }
-      render();
       Status.toast("已停止", `${sessions[sid].name} 连接已停止`, "ok");
     } catch (e) {
       Status.toast("停止失败", e.message, "err");
@@ -1104,13 +1128,15 @@
   async function reconnectSession(sid) {
     const s = sessions[sid];
     if (!s) return;
+    s.stopRequested = false;
+    const actionVersion = s.actionVersion = (s.actionVersion || 0) + 1;
     try {
       sessions[sid].status = "connecting";
       render();
       const resp = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/reconnect", { method: "POST" });
       const j = await resp.json();
       // 用户可能已在等待响应时移除会话，迟到结果不能恢复终端或改写新状态。
-      if (sessions[sid] !== s) return;
+      if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
       if (!j.ok) throw new Error(j.message);
       sessions[sid].status = j.data.status;
       // v1.70：重连后以后端实际状态为准（重连会重新按会话创建时的 sftp_auto 快照决定是否建 SFTP 通道）
@@ -1127,7 +1153,7 @@
       render();
       Status.toast("已重连", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
     } catch (e) {
-      if (sessions[sid] !== s) return;
+      if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
       sessions[sid].status = "error";
       sessions[sid].last_error = e.message;
       render();
@@ -1136,9 +1162,16 @@
   }
 
   async function removeSession(sid) {
+    const s = pauseSession(sid);
+    if (!s) return;
+    const actionVersion = s.actionVersion;
     try {
-      await fetch("/api/sessions/" + encodeURIComponent(sid), { method: "DELETE" });
-    } catch (e) {}
+      await sessionActionRequest("/api/sessions/" + encodeURIComponent(sid), "DELETE");
+    } catch (e) {
+      Status.toast("删除失败", e.message, "err");
+      return;
+    }
+    if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
     delete sessions[sid];
     const oi = order.indexOf(sid);
     if (oi >= 0) order.splice(oi, 1);

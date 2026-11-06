@@ -76,6 +76,8 @@ async function fixture(options = {}) {
   let deviceOverrides = {};
   let uploadNumber = 0;
   const heldUploads = [];
+  const heldDevice = [];
+  let holdDevice = false;
   const update = { state: options.updateAvailable ? 'available' : 'idle', busy: false,
     available: !!options.updateAvailable, current: appVersion, version: options.updateAvailable ? updateVersion : '',
     auto_check_enabled: true, startup_check: 'done', token: 'ui-fixture-only', source: 'isolated fixture',
@@ -148,6 +150,7 @@ async function fixture(options = {}) {
   });
   const key = conn => `${conn.host}:${conn.port}:${conn.username}`;
   const releaseUploads = async () => { await Promise.all(heldUploads.splice(0).map(release => release())); };
+  const releaseDevice = async () => { await Promise.all(heldDevice.splice(0).map(release => release())); };
   await context.route('**/*', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -170,7 +173,14 @@ async function fixture(options = {}) {
         case 'GET /api/sessions': return fulfill(clone(sessions));
         case 'GET /api/update/status': return fulfill(clone(update));
         case 'POST /api/update/check': return fulfill(clone(update));
-        case 'GET /api/device/info': return fulfill({ ...deviceFor(url.searchParams.get('sid')), ...deviceOverrides });
+        case 'GET /api/device/info': {
+          const data = { ...deviceFor(url.searchParams.get('sid')), ...deviceOverrides };
+          if (!holdDevice) return fulfill(data);
+          return new Promise(resolve => heldDevice.push(async () => {
+            try { await fulfill(data); } catch (_) { /* Aborted refresh is expected. */ }
+            resolve();
+          }));
+        }
         case 'GET /api/sftp/list': return fulfill({ path: url.searchParams.get('path'), items: entriesFor(url.searchParams.get('path')) });
         case 'GET /api/services': return fulfill({ services: [], notes: [] });
         case 'GET /api/smart': return fulfill({ disks: [], notes: ['隔离测试没有真实磁盘'] });
@@ -253,9 +263,10 @@ async function fixture(options = {}) {
   return { page, context, evidence, saved, sessions, update,
     failNextConnect: (message = 'Permission denied') => { failConnect = message; },
     setDevice: values => { deviceOverrides = values; },
+    holdDevice: value => { holdDevice = value; }, releaseDevice,
     writeTerminal: (sid, data) => terminalSockets.get(sid).send(Buffer.from(data)),
     bridges: () => page.evaluate(() => window.__uiBridgeCalls),
-    close: async () => { await releaseUploads(); await context.close(); } };
+    close: async () => { await releaseUploads(); await releaseDevice(); await context.close(); } };
 }
 
 const waitUntil = async (predicate, message) => {
@@ -852,6 +863,50 @@ async function main() {
       await page.click('#sftp-stop'); await visible(page, '#sftp-manual-connect');
       await page.click('#sftp-manual-connect'); await page.locator('.sftp-row').first().waitFor();
       await settledScreenshot(page, 'files-workspace.png');
+    });
+
+    await run('stalled-device-refresh-session-actions', async f => {
+      const { page, evidence } = f;
+      await selectSession(page);
+      f.holdDevice(true);
+      await page.click('#tab-device');
+      const requests = () => evidence.requests.filter(r => r.path === '/api/device/info');
+      await waitUntil(() => requests().length === 1, 'Device refresh starts');
+      await page.evaluate(() => Promise.all(Array.from({ length: 12 }, () => DeviceInfo.refresh())));
+      assert.equal(requests().length, 1, 'Repeated refresh must share one pending request');
+      await page.locator('.session-item[data-sid="fixture-a"] .stop').click();
+      await page.locator('.session-item[data-sid="fixture-a"] .reconn').waitFor();
+      assert.equal(evidence.requests.filter(r => r.path === '/api/sessions/fixture-a/stop').length, 1);
+      await f.releaseDevice();
+      assert.doesNotMatch(await page.locator('#device-info').innerText(), /DXP8800 Plus/,
+        'Late stopped-session result cannot repaint the panel');
+      f.holdDevice(false);
+      await selectSession(page, 'fixture-b');
+      await page.waitForFunction(() => document.getElementById('device-info').textContent.includes('DXP6800 Pro'));
+      f.holdDevice(true);
+      const before = requests().length;
+      await page.click('#device-refresh');
+      await waitUntil(() => requests().length === before + 1, 'Second session refresh starts');
+      await page.locator('.session-item[data-sid="fixture-b"] .close').click();
+      await page.locator('.session-item[data-sid="fixture-b"]').waitFor({ state: 'detached' });
+      assert.equal(evidence.requests.filter(r => r.method === 'DELETE' && r.path === '/api/sessions/fixture-b').length, 1);
+    });
+
+    await run('stalled-device-switch-and-light-mode', async f => {
+      const { page, evidence } = f;
+      await selectSession(page);
+      f.holdDevice(true);
+      await page.click('#tab-device');
+      await waitUntil(() => evidence.requests.some(r => r.path === '/api/device/info'), 'First session refresh starts');
+      f.holdDevice(false);
+      await selectSession(page, 'fixture-b');
+      await page.waitForFunction(() => document.getElementById('device-info').textContent.includes('DXP6800 Pro'));
+      await f.releaseDevice();
+      assert.doesNotMatch(await page.locator('#device-info').innerText(), /DXP8800 Plus/,
+        'Late old-session data must not overwrite the selected device');
+      f.setDevice({ lightMode: true });
+      await page.click('#device-refresh');
+      await page.waitForFunction(() => document.getElementById('device-info').textContent.includes('轻量连接仅提供终端'));
     });
 
     await run('device-tools-and-monitoring', async f => {

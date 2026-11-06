@@ -1411,6 +1411,7 @@ async def api_window_close_http(request: web.Request) -> web.Response:
 async def api_session_stop(request: web.Request) -> web.Response:
     sid = request.match_info["sid"]
     session = get_session(sid)
+    _cancel_session_background(session)
     try:
         await manager.stop(sid)
     except Exception as e:  # noqa: BLE001
@@ -1452,7 +1453,9 @@ async def api_session_conn_info(request: web.Request) -> web.Response:
 async def api_session_reconnect(request: web.Request) -> web.Response:
     sid = request.match_info["sid"]
     try:
-        session = await manager.reconnect(sid)
+        session = await _reconnect_session(sid)
+    except asyncio.CancelledError:
+        return json_err("重连已停止", code=409)
     except Exception as e:  # noqa: BLE001
         return json_err(f"重连失败：{e}", code=502)
     if session is None:
@@ -1497,6 +1500,9 @@ async def api_session_edit_info(request: web.Request) -> web.Response:
 
 async def api_session_delete(request: web.Request) -> web.Response:
     sid = request.match_info["sid"]
+    session = manager.get(sid)
+    if session is not None:
+        _cancel_session_background(session)
     await manager.remove(sid)
     return json_ok({"deleted": sid})
 
@@ -1705,12 +1711,60 @@ async def api_smart_check(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+_DEVICE_INFO_TIMEOUT = 35.0
+
+
+def _consume_background_result(task):
+    if not task.cancelled():
+        task.exception()
+
+
+def _cancel_session_background(session):
+    """停止后台只读采集和连接重试，避免请求一直占用本机 HTTP 连接。"""
+    for name in ("_device_info_task", "_reconnect_task"):
+        task = getattr(session, name, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+
+async def _reconnect_session(sid):
+    session = manager.get(sid)
+    if session is None:
+        return None
+    task = getattr(session, "_reconnect_task", None)
+    if task is None or task.done():
+        task = asyncio.create_task(manager.reconnect(sid))
+        session._reconnect_task = task
+        task.add_done_callback(_consume_background_result)
+    return await asyncio.shield(task)
+
+
+async def _get_device_info(session):
+    if session.light_mode:
+        return {"lightMode": True}
+    if session.status != "connected":
+        raise RuntimeError("会话未连接，请重新连接后刷新")
+    task = getattr(session, "_device_info_task", None)
+    if task is None or task.done():
+        # AsyncSSH run(timeout=...) 只限制进程退出等待，不包含 SSH 通道建立。
+        # 外层时限覆盖整个采集过程；同一会话的 HTTP / WS 采集共用一个任务。
+        task = asyncio.create_task(asyncio.wait_for(session.get_device_info(), _DEVICE_INFO_TIMEOUT))
+        session._device_info_task = task
+        task.add_done_callback(_consume_background_result)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.TimeoutError:
+        raise RuntimeError("设备信息采集超时，请检查连接后重试") from None
+
+
 async def api_device_info(request: web.Request) -> web.Response:
     """采集指定会话所连 NAS 的设备信息：SN / 型号 / CPU / 内存 / 存储 / uglineid。"""
     sid = request.query.get("sid", "")
     session = get_session(sid)
     try:
-        result = await session.get_device_info()
+        result = await _get_device_info(session)
+    except asyncio.CancelledError:
+        return json_err("设备信息采集已停止", code=409)
     except Exception as e:  # noqa: BLE001
         return json_err(f"设备信息获取失败：{e}", code=502)
     return json_ok(result)
@@ -2038,18 +2092,32 @@ async def ws_terminal(request: web.Request) -> web.Response:
 
     # 设备信息主动推送：连接成功（首次收到真实数据）及 sudo 提权完成后，
     # 立即采集一次并通过 WebSocket 推给前端，免去前端等待 10 秒轮询的首屏延迟。
-    devinfo = {"sent": False}
+    devinfo = {"requested": False, "pending": False}
+    background = set()
+
+    def spawn_background(coroutine):
+        task = asyncio.create_task(coroutine)
+        background.add(task)
+        task.add_done_callback(background.discard)
+        task.add_done_callback(_consume_background_result)
+
+    def schedule_device_info(reason):
+        if session.light_mode or devinfo["pending"]:
+            return
+        devinfo["pending"] = True
+        spawn_background(_push_device_info(reason))
 
     async def _push_device_info(reason: str):
         try:
-            info = await session.get_device_info()
-            if ws.closed:
+            info = await _get_device_info(session)
+            if ws.closed or session.stdin is not stdin:
                 return
             await ws.send_json({"type": "device_info", "data": info})
-            devinfo["sent"] = True
             boot_log(f"terminal {sid[:8]}: 已推送设备信息（{reason}）")
         except Exception as e:  # noqa: BLE001
             boot_log(f"terminal {sid[:8]}: 设备信息推送失败（{reason}）：{e!r}")
+        finally:
+            devinfo["pending"] = False
 
     async def _auto_sudo_task():
         if not (session.auto_sudo and session.password):
@@ -2070,7 +2138,7 @@ async def ws_terminal(request: web.Request) -> web.Response:
             boot_log(f"terminal {sid[:8]}: 自动 sudo -i 异常：{e!r}")
 
     if session.auto_sudo and session.password:
-        asyncio.create_task(_auto_sudo_task())
+        spawn_background(_auto_sudo_task())
 
     recent = b""   # 滚动窗口，用于检测 sudo 密码提示
 
@@ -2093,7 +2161,8 @@ async def ws_terminal(request: web.Request) -> web.Response:
                     if stderr_chunks:
                         boot_log(f"terminal {sid[:8]}: EOF 前 stderr：{b''.join(stderr_chunks).decode('utf-8','replace')[-300:]!r}")
                     try:
-                        session.status = "closed"
+                        if session.stdin is stdin:
+                            session.status = "closed"
                     except Exception:  # noqa: BLE001
                         pass
                     try:
@@ -2110,8 +2179,9 @@ async def ws_terminal(request: web.Request) -> web.Response:
                 if data:
                     shell_bytes += len(data)
                     # 首次收到真实 shell 输出：连接真正可用，立即推送一次设备信息
-                    if not devinfo["sent"]:
-                        asyncio.create_task(_push_device_info("connected"))
+                    if not devinfo["requested"]:
+                        devinfo["requested"] = True
+                        schedule_device_info("connected")
                     # 提示符驱动的 sudo 密码注入（仅在尚未注入且检测到提示时）
                     if session.auto_sudo and session.password and not sudo["pass_sent"]:
                         recent = (recent + data)[-1024:]
@@ -2120,7 +2190,7 @@ async def ws_terminal(request: web.Request) -> web.Response:
                             sudo["pass_sent"] = True
                             boot_log(f"terminal {sid[:8]}: 检测到 sudo 密码提示，已注入密码")
                             # sudo -i 提权成功，信息更全（root 可读更多字段），再推一次覆盖
-                            asyncio.create_task(_push_device_info("sudo"))
+                            schedule_device_info("sudo")
                     # 分片发送：防止 WebSocket 单帧过大导致前端卡顿/背压，
                     # 每片之间让出事件循环，确保 keepalive 和其他协程不被饿死。
                     for i in range(0, len(data), WS_CHUNK):
@@ -2131,7 +2201,8 @@ async def ws_terminal(request: web.Request) -> web.Response:
         except Exception as e:  # noqa: BLE001
             boot_log(f"terminal {sid[:8]}: pump_ssh_to_ws 异常：{e!r}")
             try:
-                session.status = "closed"
+                if session.stdin is stdin:
+                    session.status = "closed"
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -2188,14 +2259,25 @@ async def ws_terminal(request: web.Request) -> web.Response:
             pass
         finally:
             try:
-                await session._close_shell()
+                # 旧 WS 的延迟关闭不能关掉同一会话刚创建的新 shell。
+                if session.stdin is stdin:
+                    await session._close_shell()
             except Exception:  # noqa: BLE001
                 pass
 
     t1 = asyncio.create_task(pump_ssh_to_ws())
     t2 = asyncio.create_task(pump_ws_to_ssh())
     t3 = asyncio.create_task(pump_stderr_to_log())
-    await asyncio.gather(t1, t2, t3, return_exceptions=True)
+    try:
+        # stderr 可能先 EOF，只有任一主方向结束才收拢终端桥接。
+        await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in {t1, t2, t3} | background:
+            task.cancel()
+        await asyncio.gather(t1, t2, t3, *background, return_exceptions=True)
+        if session.stdin is stdin:
+            await session._close_shell()
+        await ws.close()
     return ws
 
 

@@ -11,6 +11,26 @@ assert.ok(start >= 0 && end > start);
 const source = text.slice(start, end);
 
 for (const result of ['success', 'server-error', 'network-error']) {
+  test(`主动停止后忽略迟到的重连结果：${result}`, async () => {
+    let resolve, reject;
+    const request = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    const session = { status: 'closed' }, sessions = { one: session }, effects = [];
+    const context = vm.createContext({ sessions, current: 'one', fetch: () => request,
+      render: () => effects.push('render'), Status: { toast: () => effects.push('toast') },
+      TermMgr: { reconnect: () => effects.push('terminal') },
+      SFTP: { open: () => effects.push('files') }, friendlyConnError: value => value });
+    vm.runInContext(source, context);
+    const pending = context.reconnectSession('one');
+    session.stopRequested = true;
+    session.actionVersion++;
+    session.status = 'closed';
+    if (result === 'network-error') reject(new Error('offline'));
+    else resolve({ json: async () => result === 'success' ? { ok: true, data: { status: 'connected' } } : { ok: false, message: 'denied' } });
+    await pending;
+    assert.equal(session.status, 'closed');
+    assert.deepEqual(effects, ['render']);
+  });
+
   test(`移除会话后忽略迟到的重连结果：${result}`, async () => {
     let resolve, reject;
     const request = new Promise((ok, fail) => { resolve = ok; reject = fail; });
