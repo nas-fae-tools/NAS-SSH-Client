@@ -49,6 +49,53 @@ def set_enabled(root: Path, enabled: bool) -> None:
     (root / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
 
 
+def get_exclude_ips(root: Path) -> list:
+    """快照 IP 排除列表：元素为精确 IP（192.168.101.5）或 CIDR 段（192.168.101.0/24）。"""
+    cfg = _load_cfg(root)
+    raw = cfg.get("exclude_ips", [])
+    return [str(x).strip() for x in raw if str(x).strip()]
+
+
+def set_exclude_ips(root: Path, items) -> list:
+    """保存排除列表（清洗格式，非法条目丢弃）。返回清洗后的列表。"""
+    import ipaddress as _ip
+    clean = []
+    for raw in items or []:
+        s = str(raw).strip()
+        if not s:
+            continue
+        try:
+            _ip.ip_network(s, strict=False)  # 同时接受精确 IP 与 CIDR
+            clean.append(s)
+        except ValueError:
+            continue
+    root.mkdir(parents=True, exist_ok=True)
+    cfg = _load_cfg(root)
+    cfg["exclude_ips"] = clean
+    (root / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
+    return clean
+
+
+def host_excluded(root: Path, host: str) -> bool:
+    """判断会话主机是否命中排除列表（精确 IP 或 CIDR 段）。主机名不匹配。"""
+    rules = get_exclude_ips(root)
+    if not rules or not host:
+        return False
+    import ipaddress as _ip
+    try:
+        addr = _ip.ip_address(str(host).strip("[]"))
+    except ValueError:
+        return False  # 主机名形态不做 IP 匹配
+    for r in rules:
+        try:
+            net = _ip.ip_network(r, strict=False)
+            if addr in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def stats(root: Path) -> dict:
     total = 0
     segs = 0

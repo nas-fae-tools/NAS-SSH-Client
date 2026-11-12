@@ -95,6 +95,17 @@ class TermSnapshotTests(unittest.TestCase):
         with self.assertRaises(Exception):
             ts.read_raw(self.root, "..%2F..", "x.snap")
 
+    def test_exclude_ips(self):
+        clean = ts.set_exclude_ips(self.root, ["192.168.101.5", " 10.0.0.0/24 ", "bad!!", ""])
+        self.assertEqual(clean, ["192.168.101.5", "10.0.0.0/24"])
+        self.assertEqual(ts.get_exclude_ips(self.root), ["192.168.101.5", "10.0.0.0/24"])
+        self.assertTrue(ts.host_excluded(self.root, "192.168.101.5"))    # 精确命中
+        self.assertTrue(ts.host_excluded(self.root, "10.0.0.77"))        # CIDR 段命中
+        self.assertFalse(ts.host_excluded(self.root, "192.168.1.5"))     # 未命中
+        self.assertFalse(ts.host_excluded(self.root, "8800plus"))        # 主机名不参与 IP 匹配
+        ts.set_exclude_ips(self.root, [])
+        self.assertFalse(ts.host_excluded(self.root, "192.168.101.5"))
+
     def test_safe_name(self):
         # 连续非法字符合并为单个下划线
         self.assertEqual(ts._safe_name('a/b\\c:d*e?"<>|'), "a_b_c_d_e_")

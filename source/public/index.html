@@ -87,6 +87,18 @@
       <ul class="saved-list" id="saved-list">
         <li class="empty" id="saved-empty">暂无保存连接。</li>
       </ul>
+      <div class="snap-toolbar" id="snap-toolbar">
+        <input id="snap-filter" placeholder="按会话名称搜索…" autocomplete="off">
+        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="快照设置：排除 IP 列表">⚙</button>
+      </div>
+      <div class="snap-settings" id="snap-settings" hidden>
+        <div class="ss-hint">排除列表中的 IP / IP 段不加入快照保留（每行一条，支持精确 IP 或 CIDR 段）：<br>例：<code>192.168.101.5</code> 或 <code>192.168.101.0/24</code></div>
+        <textarea id="snap-exclude" placeholder="192.168.101.5&#10;192.168.101.0/24"></textarea>
+        <div class="ss-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="snap-exclude-save">保存</button>
+          <span class="ss-hint" id="snap-exclude-msg"></span>
+        </div>
+      </div>
       <ul class="saved-list snap-list" id="snap-list" hidden>
         <li class="empty">暂无快照。终端输出会自动全程记录，断开重连后可在此回看。</li>
       </ul>

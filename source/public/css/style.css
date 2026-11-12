@@ -1323,3 +1323,21 @@ body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
 .snap-headbar .snap-hint { font-size: 11px; color: #d29922; }
 /* v2.22: 快照回放——列宽跟随窗口，长行自动软换行（bufMap 保证行号定位精准） */
 .snap-replay { overflow: hidden; }
+
+/* v2.22.1: 快照搜索条 hidden 强制生效（真实会话时不显示） */
+.snap-headbar[hidden] { display: none !important; }
+/* v2.22.1: 左栏快照区顶部工具行（按主机搜索 + 设置；仅快照视图显示） */
+.snap-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 2px; }
+.snap-toolbar[hidden] { display: none !important; }
+.snap-toolbar input { flex: 1; min-width: 0; font-size: 12px; }
+.snap-toolbar .snap-gear { flex-shrink: 0; }
+/* 设置内嵌面板（非弹窗，hidden 属性控制显隐） */
+.snap-settings { border-bottom: 1px solid var(--border); padding: 10px 12px; background: var(--hover); }
+.snap-settings[hidden] { display: none !important; }
+.snap-settings textarea { width: 100%; min-height: 64px; font-size: 12px; font-family: Consolas, "Courier New", monospace; resize: vertical; }
+.snap-settings .ss-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.snap-settings .ss-hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+/* v2.22.1: 当前会话区快照卡片（特殊标记 + 关闭） */
+.session-item.snap-item { border-left: 2px solid #d29922; }
+.session-item.snap-item .dot.snap-dot { background: #d29922; }
+.session-item.snap-item .snap-badge { display: inline-block; font-size: 10px; color: #d29922; border: 1px solid #d29922; border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }

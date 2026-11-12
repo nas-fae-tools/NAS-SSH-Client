@@ -2058,6 +2058,29 @@ async def api_termsnap_npp_open(request: web.Request) -> web.Response:
     return json_ok({"path": str(dest), "npp": npp, "written": written, "line": line})
 
 
+async def api_termsnap_config_get(request: web.Request) -> web.Response:
+    """读快照配置：记录开关 + IP 排除列表（精确 IP / CIDR 段）。"""
+    return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT),
+                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT)})
+
+
+async def api_termsnap_config_set(request: web.Request) -> web.Response:
+    """写快照配置：exclude_ips（数组，非法条目丢弃）/ enabled（可选）。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    try:
+        if "exclude_ips" in body:
+            clean = term_snapshot.set_exclude_ips(SNAP_ROOT, body.get("exclude_ips"))
+        if "enabled" in body:
+            term_snapshot.set_enabled(SNAP_ROOT, bool(body.get("enabled")))
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"保存配置失败：{e}")
+    return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT),
+                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT)})
+
+
 async def api_termsnap_cleanup(request: web.Request) -> web.Response:
     """手动触发清理（保留 30 天 + 总量 2GB）。"""
     result = term_snapshot.cleanup(SNAP_ROOT)
@@ -2254,8 +2277,9 @@ async def ws_terminal(request: web.Request) -> web.Response:
     boot_log(f"terminal {sid[:8]}: shell 已启动，准备双向转发（auto_sudo={session.auto_sudo}）")
 
     # v2.22 终端快照：shell 启动成功即开一段持续记录（原始字节 append）
+    # v2.22.1: 命中排除列表（精确 IP / CIDR 段）的会话不记录
     snap_rec = None
-    if term_snapshot.is_enabled(SNAP_ROOT):
+    if term_snapshot.is_enabled(SNAP_ROOT) and not term_snapshot.host_excluded(SNAP_ROOT, session.host):
         try:
             label = (session.name or session.host or "unknown").strip()
             snap_rec = term_snapshot.Recorder(SNAP_ROOT, sid[:8], label)
@@ -2606,6 +2630,8 @@ def build_app() -> web.Application:
     app.router.add_get("/api/termsnap/toggle", api_termsnap_toggle)
     app.router.add_post("/api/termsnap/toggle", api_termsnap_toggle)
     app.router.add_post("/api/termsnap/cleanup", api_termsnap_cleanup)
+    app.router.add_get("/api/termsnap/config", api_termsnap_config_get)   # v2.22.1 排除 IP 列表读取
+    app.router.add_post("/api/termsnap/config", api_termsnap_config_set)  # v2.22.1 排除 IP 列表保存
     app.router.add_post("/api/btrfs/balance/start", api_btrfs_balance_start)
     app.router.add_get("/api/btrfs/balance/status", api_btrfs_balance_status)
     app.router.add_post("/api/btrfs/balance/cancel", api_btrfs_balance_cancel)

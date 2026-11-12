@@ -599,10 +599,39 @@
     Status.setSessions(total, connected);
     const count = document.getElementById("session-count");
     if (count) count.textContent = String(total);
+    // v2.22.1: 快照回放激活时，在「当前会话」区追加快照卡片（橙色特殊标记 + 关闭按钮）
+    const snapInfo = window.SnapMgr ? SnapMgr.activeInfo() : null;
+    if (snapInfo) {
+      const emptyEl = document.getElementById("session-empty");
+      if (emptyEl) emptyEl.remove();
+      const li = document.createElement("li");
+      li.className = "session-item snap-item active";
+      li.innerHTML =
+        `<span class="dot snap-dot"></span>` +
+        `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
+        `<div class="session-actions"><button type="button" class="close" title="关闭快照回放" aria-label="关闭快照回放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`;
+      const nameBtn = li.querySelector(".name");
+      nameBtn.innerHTML = '<span class="snap-badge">快照</span>';
+      nameBtn.appendChild(document.createTextNode(snapInfo.label));
+      li.querySelector(".sub").textContent = "⏺ " + snapInfo.time + " · 快照回放 · 只读";
+      li.title = "快照回放（只读） · " + snapInfo.label + " · " + snapInfo.time + "。点击回到回放，× 关闭。";
+      li.addEventListener("click", (e) => {
+        if (e.target.closest(".session-actions")) return;
+        SnapMgr.activate(snapInfo.key);
+      });
+      li.querySelector(".close").addEventListener("click", (e) => {
+        e.stopPropagation();
+        SnapMgr.close(snapInfo.key);
+      });
+      list.appendChild(li);
+      if (count) count.textContent = String(total + 1);
+    }
     // v2.22：真实会话标签画完后，把打开中的快照回放标签补到末尾
     if (window.SnapMgr) SnapMgr.renderTabs();
     renderWorkspaceContext();
   }
+  // v2.22.1: 快照激活/关闭时由 SnapMgr 调用，同步左下角当前会话卡片
+  window.renderSessionsUI = render;
 
   // 原生关闭请求先进入主题弹窗；一次性凭据由后端校验，取消不会销毁窗口。
   (() => {

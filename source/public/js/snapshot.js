@@ -112,22 +112,66 @@ const SnapMgr = (() => {
     return out;
   }
 
+  // ---------- 左栏：视图切换 + 搜索过滤 + 设置面板（排除 IP） ----------
+  const snapToolbarEl = document.getElementById("snap-toolbar");
+  let filterText = "";
+  const snapFilterEl = document.getElementById("snap-filter");
+  const snapGearEl = document.getElementById("snap-gear");
+  const snapSettingsEl = document.getElementById("snap-settings");
+  if (snapFilterEl) snapFilterEl.addEventListener("input", () => { filterText = snapFilterEl.value.trim().toLowerCase(); loadList(); });
+  if (snapGearEl) snapGearEl.addEventListener("click", async () => {
+    const showNow = snapSettingsEl.hidden;
+    snapSettingsEl.hidden = !showNow;
+    if (showNow) {
+      try {
+        const r = await fetch("/api/termsnap/config");
+        const j = await r.json();
+        if (j.ok) {
+          document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+          document.getElementById("snap-exclude-msg").textContent = "";
+        }
+      } catch (e) {}
+    }
+  });
+  const snapExcludeSave = document.getElementById("snap-exclude-save");
+  if (snapExcludeSave) snapExcludeSave.addEventListener("click", async () => {
+    const msg = document.getElementById("snap-exclude-msg");
+    const items = document.getElementById("snap-exclude").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    try {
+      const r = await fetch("/api/termsnap/config", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exclude_ips: items }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "保存失败");
+      document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+      if (msg) msg.textContent = "已保存（" + (j.data.exclude_ips || []).length + " 条），新会话生效";
+      setTimeout(() => { if (msg) msg.textContent = ""; }, 4000);
+    } catch (e) {
+      if (msg) msg.textContent = "保存失败：" + e.message;
+    }
+  });
+
   // ---------- 左栏：视图切换 ----------
   function showSavedView() {
     sideTabSaved.classList.add("on");
     sideTabSnap.classList.remove("on");
     savedListEl.hidden = false;
     snapListEl.hidden = true;
+    if (snapToolbarEl) snapToolbarEl.hidden = true;
+    if (snapSettingsEl) snapSettingsEl.hidden = true;
   }
   function showSnapView() {
     sideTabSnap.classList.add("on");
     sideTabSaved.classList.remove("on");
     savedListEl.hidden = true;
     snapListEl.hidden = false;
+    if (snapToolbarEl) snapToolbarEl.hidden = false;
     loadList();
   }
   sideTabSaved.addEventListener("click", showSavedView);
   sideTabSnap.addEventListener("click", showSnapView);
+
 
   async function loadList() {
     let j;
@@ -142,14 +186,17 @@ const SnapMgr = (() => {
       snapListEl.innerHTML = '<li class="empty">' + esc(j.message || "快照列表加载失败") + "</li>";
       return;
     }
-    const hosts = (j.data && j.data.hosts) || [];
+    let hosts = (j.data && j.data.hosts) || [];
+    if (filterText) hosts = hosts.filter((h) => labelOf(h.dir).toLowerCase().includes(filterText));
     if (!hosts.length) {
-      snapListEl.innerHTML = '<li class="empty">暂无快照。终端输出会自动全程记录，<br>断开重连后可在此回看。</li>';
+      snapListEl.innerHTML = '<li class="empty">' + (filterText ? "无匹配的会话快照。" : "暂无快照。终端输出会自动全程记录，<br>断开重连后可在此回看。") + "</li>";
       return;
     }
     let html = "";
     hosts.forEach((h) => {
-      html += '<li class="snap-host">' + esc(labelOf(h.dir)) + ' <span class="snap-dim">' + fmtSize(h.total) + "</span></li>";
+      // 主机行：名称 + 段数/总大小（大小只在主机行汇总，段行不重复）
+      html += '<li class="snap-host"><span class="snap-host-name">' + esc(labelOf(h.dir)) + "</span>"
+        + '<span class="snap-dim">' + h.segs.length + " 段 · " + fmtSize(h.total) + "</span></li>";
       h.segs.forEach((s) => {
         html += '<li class="snap-seg" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '" title="' + esc(labelOf(h.dir)) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + '">'
           + '<span class="snap-t">⏺ ' + esc(fmtStart(s.start)) + "</span>"
@@ -428,6 +475,7 @@ const SnapMgr = (() => {
     } else {
       renderPage(s);
     }
+    if (window.renderSessionsUI) renderSessionsUI(); // v2.22.1: 左下角当前会话区同步快照卡片
   }
 
   async function initTotal(s) {
@@ -449,6 +497,7 @@ const SnapMgr = (() => {
     active = null;
     document.body.classList.remove("snap-active");
     if (headbar) headbar.hidden = true;
+    if (window.renderSessionsUI) renderSessionsUI(); // v2.22.1: 会话区移除快照卡片
     if (welcomeEl) welcomeEl.hidden = false;
     if (tabsEl) tabsEl.querySelectorAll(".snap-tab").forEach((el) => el.classList.remove("active"));
   }
@@ -595,12 +644,18 @@ const SnapMgr = (() => {
     delete tabs[key];
     const btn = tabsEl.querySelector('[data-snap-key="' + key + '"]');
     if (btn) btn.remove();
+    if (window.renderSessionsUI) renderSessionsUI(); // v2.22.1: 会话区移除快照卡片
   }
 
   function refreshList() { loadList(); }
   function currentKey() { return active; }
   function isSnapshotMode() { return !!active; }
+  function activeInfo() {
+    if (!active || !tabs[active]) return null;
+    const s = tabs[active];
+    return { key: active, host: s.host, name: s.name, label: s.label, time: fmtStart(s.name.replace(".snap", "")) };
+  }
 
-  return { open, close, activate, deactivate, onSessionSelected, renderTabs, refreshList, currentKey, isSnapshotMode, tabs };
+  return { open, close, activate, deactivate, onSessionSelected, renderTabs, refreshList, currentKey, isSnapshotMode, activeInfo, tabs };
 })();
 window.SnapMgr = SnapMgr;
