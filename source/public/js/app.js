@@ -600,12 +600,13 @@
     const count = document.getElementById("session-count");
     if (count) count.textContent = String(total);
     // v2.22.1: 快照回放激活时，在「当前会话」区追加快照卡片（橙色特殊标记 + 关闭按钮）
-    const snapInfo = window.SnapMgr ? SnapMgr.activeInfo() : null;
-    if (snapInfo) {
+    // v2.22.8: 列出全部打开中的回放（此前只画 activeInfo 一张，多开时下面只显示一个）
+    const snapInfos = (window.SnapMgr && SnapMgr.openedInfos) ? SnapMgr.openedInfos() : (window.SnapMgr && SnapMgr.activeInfo() ? [Object.assign({ active: true }, SnapMgr.activeInfo())] : []);
+    snapInfos.forEach((snapInfo) => {
       const emptyEl = document.getElementById("session-empty");
       if (emptyEl) emptyEl.remove();
       const li = document.createElement("li");
-      li.className = "session-item snap-item active";
+      li.className = "session-item snap-item" + (snapInfo.active ? " active" : "");
       li.innerHTML =
         `<span class="dot snap-dot"></span>` +
         `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
@@ -624,8 +625,8 @@
         SnapMgr.close(snapInfo.key);
       });
       list.appendChild(li);
-      if (count) count.textContent = String(total + 1);
-    }
+    });
+    if (snapInfos.length && count) count.textContent = String(total + snapInfos.length);
     // v2.22：真实会话标签画完后，把打开中的快照回放标签补到末尾
     if (window.SnapMgr) SnapMgr.renderTabs();
     renderWorkspaceContext();

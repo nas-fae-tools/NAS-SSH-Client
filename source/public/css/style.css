@@ -1136,11 +1136,9 @@ body.focus-workspace {
 .focus-workspace .session-actions .stop svg { fill: currentColor; stroke: none; }
 .focus-workspace .session-action-divider { width: 13px; height: 20px; flex-shrink: 0; background: linear-gradient(to right, transparent 6px, var(--focus-rule) 6px, var(--focus-rule) 7px, transparent 7px); }
 @container (max-width: 235px) {
-  .focus-workspace .session-item { display: grid; grid-template-columns: 10px 6px minmax(0, 1fr); }
-  .focus-workspace .session-item .session-actions { grid-column: 2 / 4; justify-self: end; }
-  /* v2.22.8: 记录卡片（snap-seg-card）只有 dot+meta 两个子元素，三列 grid 会把 meta
-     自动放进 6px 中列，文字被裁成单字符（表现为列表只剩"⌐ 1"）——保持 flex 布局 */
-  .focus-workspace .session-item.snap-seg-card { display: flex; }
+  /* v2.22.8: 废除三列 grid（10px/6px/1fr）——卡片 DOM 子元素数不一（记录卡 2 个、
+     回放卡 3 个、会话卡 4 个），自动布局会把 meta 塞进 6px 中列，文字被裁成单字符。
+     统一保持 .session-item 的 flex 布局（meta min-width:0 省略号、session-actions 已 flex-shrink:0）。 */
 }
 .focus-workspace :is(.saved-item, .session-item) .drag-grip { flex-shrink: 0; width: 10px; padding: 0; letter-spacing: -3px; opacity: .45; }
 .focus-workspace .session-item .dot { width: 6px; height: 6px; }

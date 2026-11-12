@@ -777,6 +777,17 @@ const SnapMgr = (() => {
     return { key: active, host: s.host, name: s.name, label: s.label, time: fmtStart(s.name.replace(".snap", "")) };
   }
 
-  return { open, close, activate, deactivate, onSessionSelected, renderTabs, refreshList, currentKey, isSnapshotMode, isSnapViewOn: () => snapViewOn, activeInfo, tabs };
+  return { open, close, activate, deactivate, onSessionSelected, renderTabs, refreshList, currentKey, isSnapshotMode, isSnapViewOn: () => snapViewOn, activeInfo, openedInfos, tabs };
+
+  // v2.22.8: 全部打开中的回放——当前会话区每开一个显示一张卡（此前只画 activeInfo 一张，
+  // 用户开三个回放下面只显示一个）
+  function openedInfos() {
+    return Object.entries(tabs).map(([key, s]) => ({
+      key,
+      label: labelOf(s.host),
+      time: fmtStart(s.name.replace(".snap", "")),
+      active: key === active,
+    }));
+  }
 })();
 window.SnapMgr = SnapMgr;
