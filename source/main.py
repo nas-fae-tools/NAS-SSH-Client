@@ -13,6 +13,8 @@ import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -2012,6 +2014,50 @@ async def api_termsnap_export(request: web.Request) -> web.Response:
     return json_ok({"written": written, "path": dest})
 
 
+async def api_termsnap_npp_open(request: web.Request) -> web.Response:
+    """把快照导出为固定名临时 txt 并用 Notepad++ 打开/跳行（-n 参数）。
+
+    借助 Notepad++ 强大的全文查找：界面回放保持不变，深度搜索/定位交给 Notepad++。
+    临时文件名固定 → Notepad++ 重复调用时复用同一文件并跳到指定行。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = str(body.get("host", ""))
+    name = str(body.get("name", ""))
+    line = max(1, int(body.get("line", 1) or 1))
+    label = str(body.get("label") or host)
+    # 导出固定名临时文件
+    safe_label = re.sub(r'[\\/:*?"<>|\s]+', "_", label)[:40]
+    safe_name = re.sub(r"[^\w.-]", "_", name)[:60]
+    dest = Path(os.environ.get("TEMP", ".")) / f"ugreen-ssh-snapshot-{safe_label}-{safe_name}.txt"
+    try:
+        written = term_snapshot.export_to(SNAP_ROOT, host, name, str(dest))
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"临时导出失败：{e}")
+    # 探测 Notepad++
+    npp = shutil.which("notepad++.exe")
+    if not npp:
+        for cand in (
+            r"C:\Program Files\Notepad++\notepad++.exe",
+            r"C:\Program Files (x86)\Notepad++\notepad++.exe",
+        ):
+            if os.path.isfile(cand):
+                npp = cand
+                break
+    if not npp:
+        return json_err("未找到 Notepad++（请安装后重试，或使用「导出 txt」）")
+    try:
+        subprocess.Popen([npp, f"-n{line}", str(dest)], close_fds=True)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"启动 Notepad++ 失败：{e}")
+    boot_log(f"终端快照 Notepad++ 打开：{dest} 行 {line}")
+    return json_ok({"path": str(dest), "npp": npp, "written": written, "line": line})
+
+
 async def api_termsnap_cleanup(request: web.Request) -> web.Response:
     """手动触发清理（保留 30 天 + 总量 2GB）。"""
     result = term_snapshot.cleanup(SNAP_ROOT)
@@ -2556,6 +2602,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/termsnap/lines", api_termsnap_lines)      # v2.22 行范围分页
     app.router.add_get("/api/termsnap/search", api_termsnap_search)    # v2.22 全量搜索
     app.router.add_post("/api/termsnap/export", api_termsnap_export)   # v2.22 另存为导出
+    app.router.add_post("/api/termsnap/npp-open", api_termsnap_npp_open)  # v2.22 Notepad++ 打开/跳行
     app.router.add_get("/api/termsnap/toggle", api_termsnap_toggle)
     app.router.add_post("/api/termsnap/toggle", api_termsnap_toggle)
     app.router.add_post("/api/termsnap/cleanup", api_termsnap_cleanup)

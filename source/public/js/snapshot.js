@@ -218,8 +218,9 @@ const SnapMgr = (() => {
       + '<button type="button" class="btn btn-sm" id="snap-next">下一处</button>'
       + '<span class="snap-dim" id="snap-count"></span>'
       + '<span class="snap-dim" id="snap-pages"></span>'
-      + '<button type="button" class="btn btn-sm" id="snap-export">导出 txt</button>'
-      + '<span class="snap-dim" id="snap-status"></span>';
+      + '<button type="button" class="btn btn-sm" id="snap-npp" title="把整段快照交给 Notepad++ 打开；开启后上一处/下一处自动跳到对应行">Notepad++</button>'
+      + '<button type="button" class="btn btn-sm btn-primary" id="snap-export">导出 txt</button>'
+      + '<span class="snap-dim" id="snap-status">选中文字后 Ctrl+C 复制</span>';
     paneHead.appendChild(headbar);
     headbar.querySelector("#snap-q").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
     headbar.querySelector("#snap-regex").addEventListener("click", () => {
@@ -228,10 +229,56 @@ const SnapMgr = (() => {
       btn.style.borderColor = btn.classList.contains("on") ? "#d29922" : "";
       runSearch();
     });
+    headbar.querySelector("#snap-npp").addEventListener("click", () => toggleNpp());
     headbar.querySelector("#snap-prev").addEventListener("click", () => gotoMatch(matchIdx - 1));
     headbar.querySelector("#snap-next").addEventListener("click", () => gotoMatch(matchIdx + 1));
     headbar.querySelector("#snap-export").addEventListener("click", exportTxt);
     return headbar;
+  }
+
+  // ---------- Notepad++ 联动：整段交给 NPP 查找，上一处/下一处自动跳行 ----------
+  let nppFollow = false;
+
+  async function nppOpen(lineNo) {
+    if (!active) return;
+    const [hd, nm] = parseKey(active);
+    try {
+      const r = await fetch("/api/termsnap/npp-open", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: hd, name: nm, line: lineNo || 1, label: labelOf(hd) }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "打开失败");
+      return true;
+    } catch (e) {
+      if (window.Status && Status.toast) Status.toast("Notepad++", e.message, "err");
+      nppFollow = false;
+      syncNppBtn();
+      return false;
+    }
+  }
+
+  function syncNppBtn() {
+    const btn = headbar && headbar.querySelector("#snap-npp");
+    if (!btn) return;
+    btn.classList.toggle("on", nppFollow);
+    btn.style.borderColor = nppFollow ? "#d29922" : "";
+    btn.title = nppFollow ? "已开启跟随：上一处/下一处自动在 Notepad++ 跳行（点击关闭）"
+      : "把整段快照交给 Notepad++ 打开；开启后上一处/下一处自动跳到对应行";
+  }
+
+  async function toggleNpp() {
+    if (!active) return;
+    nppFollow = !nppFollow;
+    syncNppBtn();
+    if (nppFollow) {
+      const lineNo = matches.length ? matches[matchIdx] : 1;
+      const ok = await nppOpen(lineNo);
+      if (ok && window.Status && Status.toast) {
+        Status.toast("Notepad++", "已打开整段快照；上一处/下一处将自动同步跳行", "ok");
+      }
+    }
   }
 
   function setPages(s) {
@@ -285,6 +332,8 @@ const SnapMgr = (() => {
     const lineNo = matches[matchIdx];
     if (countEl) countEl.textContent = "第 " + (matchIdx + 1) + " / " + totalMatches.toLocaleString() + " 处 · 行 " + lineNo.toLocaleString()
       + (totalMatches > matches.length ? "（可跳转前 " + matches.length.toLocaleString() + " 处）" : "");
+    // Notepad++ 跟随模式：命中定位交给 NPP（整段全文，无分页/缓冲限制），内嵌回放仅作快照视图
+    if (nppFollow) { nppOpen(lineNo); return; }
     const targetPage = Math.floor((lineNo - 1) / PAGE);
     s.page = targetPage;
     await renderPage(s);
@@ -490,6 +539,30 @@ const SnapMgr = (() => {
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       term.open(div);
+      // 选中复制：Ctrl+C（有选区）/ Ctrl+Shift+C → 后端 Windows 剪贴板 API（绕过 WebView2 权限弹窗）
+      term.attachCustomKeyEventHandler(async (ev) => {
+        if (ev.type !== "keydown") return true;
+        const hasSel = !!term.getSelection();
+        if ((ev.ctrlKey && !ev.shiftKey && (ev.key === "c" || ev.key === "C") && hasSel)
+          || (ev.ctrlKey && ev.shiftKey && (ev.key === "c" || ev.key === "C"))) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const text = term.getSelection();
+          if (!text) return true;
+          try {
+            await fetch("/api/clipboard/write", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text }),
+            });
+            if (window.Status && Status.toast) Status.toast("快照复制", "已复制选中内容到剪贴板", "ok", undefined, { compact: true });
+          } catch (e) {
+            if (window.Status && Status.toast) Status.toast("复制失败", e.message, "err");
+          }
+          return false;
+        }
+        return true;
+      });
       // 滚动到 buffer 边界后继续滚动 → 自动翻页（连续浏览体验）
       div.addEventListener("wheel", (ev) => {
         if (!active || active !== key) return;
