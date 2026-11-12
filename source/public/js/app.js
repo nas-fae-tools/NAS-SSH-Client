@@ -527,6 +527,8 @@
   function render() {
     const ids = orderedIds();
     const list = document.getElementById("session-list");
+    // v2.22.13: 全局唯一选中——回放激活时实时会话卡不亮绿框（与顶部 tab 互斥规则一致）
+    const snapMode = window.SnapMgr && SnapMgr.isSnapshotMode();
     if (!ids.length) {
       list.innerHTML = '<li class="empty" id="session-empty">从历史连接选择设备，或新建 SSH 连接。</li>';
     } else {
@@ -534,7 +536,7 @@
       ids.forEach((sid) => {
         const s = sessions[sid];
         const li = document.createElement("li");
-        li.className = "session-item" + (sid === current ? " active" : "");
+        li.className = "session-item" + (sid === current && !snapMode ? " active" : "");
         li.dataset.sid = sid;
         li.draggable = true;
         const showStop = s.status === "connected" || s.status === "connecting";
@@ -739,10 +741,7 @@
     const welcome = document.getElementById("terminal-welcome");
     // v2.22：快照回放激活时隐藏欢迎页（中间显示快照回放）
     if (welcome) welcome.hidden = !!s || !!(window.SnapMgr && SnapMgr.isSnapshotMode());
-    document.querySelectorAll(".saved-item").forEach((row) => {
-      const c = savedConns[Number(row.dataset.idx)];
-      row.classList.toggle("active", !!(s && c && s.host === c.host && String(s.port) === String(c.port) && s.username === c.username));
-    });
+    // v2.22.13: 用户要求历史连接列表不显示绿色选中态（全局取消，仅"当前会话"区保留选中）
   }
 
   function initFocusWorkspace() {

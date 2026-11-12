@@ -337,9 +337,8 @@ const SnapMgr = (() => {
     hosts.forEach((h) => {
       const hostLabel = labelOf(h.dir);
       h.segs.forEach((s) => {
-        const on = active === keyOf(h.dir, s.name);
         const live = !!s.active;  // v2.22.13: 段仍在写入（会话未收尾）→ 绿色"记录中"
-        html += '<li class="session-item snap-seg-card' + (on ? " active" : "") + '" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '"'
+        html += '<li class="session-item snap-seg-card" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '"'
           + ' title="' + esc(hostLabel) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + (live ? " · 记录中" : "") + '">'
           + '<span class="dot snap-dot' + (live ? " snap-dot-live" : "") + '"></span>'
           + '<div class="meta"><div class="name"><span class="snap-badge">记录</span>' + esc(hostLabel) + (live ? '<span class="snap-live">记录中</span>' : "") + "</div>"
@@ -350,16 +349,6 @@ const SnapMgr = (() => {
     snapListEl.innerHTML = html;
     snapListEl.querySelectorAll(".snap-seg-card").forEach((el) => {
       el.addEventListener("click", () => open(el.dataset.host, el.dataset.name));
-    });
-    if (active) {
-      const [hd, nm] = parseKey(active);
-      markListSel(hd, nm);
-    }
-  }
-
-  function markListSel(hostDir, name) {
-    snapListEl.querySelectorAll(".snap-seg-card").forEach((el) => {
-      el.classList.toggle("on", el.dataset.host === hostDir && el.dataset.name === name);
     });
   }
 
@@ -608,7 +597,7 @@ const SnapMgr = (() => {
     tabsEl.querySelectorAll(".tab").forEach((el) => {
       el.classList.toggle("active", el.dataset.snapKey === key);
     });
-    markListSel(s.host, s.name);
+    // v2.22.13: 用户要求会话记录列表不显示选中绿框（取消 markListSel）
     if (titleEl) titleEl.textContent = "会话记录回放（只读） — " + labelOf(s.host) + " · " + fmtStart(s.name.replace(".snap", ""));
     document.body.classList.add("snap-active");
     const hb = ensureHeadbar();
@@ -644,7 +633,9 @@ const SnapMgr = (() => {
     if (headbar) headbar.hidden = true;
     if (window.renderSessionsUI) renderSessionsUI(); // v2.22.1: 会话区移除快照卡片
     if (welcomeEl) welcomeEl.hidden = false;
-    if (tabsEl) tabsEl.querySelectorAll(".snap-tab").forEach((el) => el.classList.remove("active"));
+    // v2.22.13: 全局唯一选中——退出回放时清掉列表残留的选中绿框（.on/.active）
+    if (snapListEl) snapListEl.querySelectorAll(".snap-seg-card").forEach((el) => el.classList.remove("on", "active"));
+    if (tabsEl) tabsEl.querySelectorAll(".tab[data-snap-key]").forEach((el) => el.classList.remove("active"));
   }
 
   function onSessionSelected(sid) {
