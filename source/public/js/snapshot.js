@@ -136,10 +136,27 @@ const SnapMgr = (() => {
   if (snapConfigModal) snapConfigModal.addEventListener("mousedown", (e) => {
     if (e.target === snapConfigModal) closeConfigModal(); // 点遮罩关闭（与客户端其它弹窗一致）
   });
+  // v2.22.2: 清理两段式确认——弹窗内警示条确认，不用 web confirm
   const snapCleanGo = document.getElementById("snap-clean-go");
-  if (snapCleanGo) snapCleanGo.addEventListener("click", async () => {
+  const snapCleanConfirm = document.getElementById("snap-clean-confirm");
+  const snapCleanConfirmTxt = document.getElementById("snap-clean-confirm-txt");
+  function resetCleanConfirm() {
+    if (snapCleanConfirm) snapCleanConfirm.hidden = true;
+    if (snapCleanGo) snapCleanGo.hidden = false;
+  }
+  if (snapCleanGo) snapCleanGo.addEventListener("click", () => {
     const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
-    if (!confirm("确定删除 " + days + " 天前的所有记录段？此操作不可恢复。")) return;
+    if (snapCleanConfirmTxt) snapCleanConfirmTxt.textContent = "将删除 " + days + " 天前的所有记录段（" + recordTotal + " 段中超出部分），不可恢复！";
+    if (snapCleanConfirm) snapCleanConfirm.hidden = false;
+    if (snapCleanGo) snapCleanGo.hidden = true;
+  });
+  const snapCleanNo = document.getElementById("snap-clean-no");
+  if (snapCleanNo) snapCleanNo.addEventListener("click", resetCleanConfirm);
+  const snapCleanYes = document.getElementById("snap-clean-yes");
+  if (snapCleanYes) snapCleanYes.addEventListener("click", async () => {
+    const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
+    const btn = snapCleanYes;
+    if (btn) btn.disabled = true;
     try {
       const r = await fetch("/api/termsnap/cleanup", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -152,8 +169,11 @@ const SnapMgr = (() => {
         Status.toast("记录清理", "清理完成：删除 " + (d.removed || 0) + " 个记录段", "ok");
       }
       loadList();
+      resetCleanConfirm();
     } catch (e) {
       if (window.Status && Status.toast) Status.toast("清理失败", e.message, "err");
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
   const snapOpenFolder = document.getElementById("snap-open-folder");
