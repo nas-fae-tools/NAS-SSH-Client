@@ -109,8 +109,32 @@ class TermSnapshotTests(unittest.TestCase):
         self.assertEqual(lines[1], b"ERROR something")
         res = ts.search(self.root, "hostA-aaaa1111", rec.name, "error")
         self.assertEqual(res["total"], 2)
-        self.assertEqual(res["hits"][0]["line_no"], 2)
-        self.assertEqual(res["hits"][1]["line_no"], 4)
+        self.assertEqual(res["hits"], [2, 4])
+
+    def test_search_multi_keyword_and_regex(self):
+        rec = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec.write(b"app_serv INFO a\nINFO b\napp INFO serv c\nserv INFO d")
+        rec.close()
+        # 空格分隔多关键字 AND：行须同时含 app 与 serv
+        res = ts.search(self.root, "hostA-aaaa1111", rec.name, "app serv")
+        self.assertEqual(res["total"], 2)
+        self.assertEqual(res["hits"], [1, 3])
+        # 正则：app_.*?INFO
+        res2 = ts.search(self.root, "hostA-aaaa1111", rec.name, r"app_\w+ INFO", regex=True)
+        self.assertEqual(res2["total"], 1)
+        self.assertEqual(res2["hits"], [1])
+        # 无效正则抛 ValueError
+        with self.assertRaises(ValueError):
+            ts.search(self.root, "hostA-aaaa1111", rec.name, "app(", regex=True)
+
+    def test_search_real_total_with_limit(self):
+        rec = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec.write(b"\n".join([b"hit"] * 30))
+        rec.close()
+        res = ts.search(self.root, "hostA-aaaa1111", rec.name, "hit", limit=10)
+        self.assertEqual(res["total"], 30)
+        self.assertEqual(len(res["hits"]), 10)
+        self.assertTrue(res["limited"])
 
     def test_export_to_writes_clean_text(self):
         rec = ts.Recorder(self.root, "aaaa1111", "hostA")

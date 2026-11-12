@@ -18,7 +18,8 @@ const SnapMgr = (() => {
   const sideTabSnap = document.getElementById("side-tab-snap");
 
   const PAGE = 3000;              // 每页行数
-  const COLS_CAP = 500;           // 回放列宽上限（防极端长行撑爆内存）
+  const COLS_CAP = 1000;          // 回放列宽上限（防极端长行撑爆内存；超宽行软换行，用 bufMap 修正行号）
+  const SEARCH_LIMIT = 20000;     // 搜索命中可跳转上限（总数仍真实统计）
   const tabs = {};                // key -> { div, term, fit, host, name, label, totalLines, page, loaded, cols }
   let active = null;
   let lastSession = null;
@@ -65,18 +66,50 @@ const SnapMgr = (() => {
   }
   function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
 
-  // ---------- 搜索高亮注入（ANSI-safe：只在普通文本片段中替换） ----------
-  function injectHi(line, q, focus) {
-    if (!q) return line;
-    const parts = line.split(/(\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/);
-    const re = new RegExp(escapeRe(q), "gi");
-    let out = "";
-    for (const p of parts) {
-      if (!p) continue;
-      if (p[0] === "\x1b") { out += p; continue; }
-      out += p.replace(re, (m) =>
-        focus ? "\x1b[43;30m" + m + "\x1b[39;49m" : "\x1b[41m" + m + "\x1b[39;49m");
+  // ---------- 显示宽度估算（剥 ANSI；CJK 等宽字符按 2 列） ----------
+  const ANSI_RE = /\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
+  function dispWidth(line) {
+    let s = line.replace(ANSI_RE, "");
+    let w = 0;
+    for (const ch of s) {
+      const c = ch.codePointAt(0);
+      w += (c >= 0x1100 && (c <= 0x115F || c === 0x2329 || c === 0x232A
+        || (c >= 0x2E80 && c <= 0xA4CF && c !== 0x303F)
+        || (c >= 0xAC00 && c <= 0xD7A3)
+        || (c >= 0xF900 && c <= 0xFAFF)
+        || (c >= 0xFE30 && c <= 0xFE4F)
+        || (c >= 0xFF00 && c <= 0xFF60)
+        || (c >= 0xFFE0 && c <= 0xFFE6))) ? 2 : 1;
     }
+    return w;
+  }
+
+  // ---------- 搜索匹配说明构建 ----------
+  // regex=true：整串一条正则；否则空格分隔多关键字（AND，每个子串分别标红）
+  function buildSpec(q, useRegex) {
+    if (!q.trim()) return null;
+    if (useRegex) {
+      try { return { regex: [new RegExp(q, "gi")], kws: [] }; }
+      catch (e) { return { error: "正则无效：" + e.message }; }
+    }
+    const kws = q.split(/\s+/).filter(Boolean).map((k) => new RegExp(escapeRe(k), "gi"));
+    return { regex: [], kws };
+  }
+
+  // ---------- 搜索高亮注入（ANSI-safe：只在普通文本片段中替换；多关键字分别标红） ----------
+  function injectHi(line, spec, focus) {
+    if (!spec || (!spec.regex.length && !spec.kws.length)) return line;
+    const colOn = "\x1b[41m", colOff = "\x1b[39;49m";
+    const focusOn = "\x1b[43;30m", focusOff = "\x1b[39;49m";
+    let out = line;
+    const apply = (re, on, off) => {
+      // 按 ANSI 序列分片，仅文本片段参与替换（序列原样保留）
+      const parts = out.split(/(\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/);
+      out = parts.map((p) => (!p || p[0] === "\x1b" ? p : p.replace(re, (m) => on + m + off))).join("");
+    };
+    const on = focus ? focusOn : colOn, off = focus ? focusOff : colOff;
+    spec.regex.forEach((re) => apply(re, on, off));
+    spec.kws.forEach((re) => apply(re, on, off));
     return out;
   }
 
@@ -180,7 +213,8 @@ const SnapMgr = (() => {
     headbar.className = "snap-headbar";
     headbar.hidden = true;
     headbar.innerHTML = '<span class="snap-hint">⏺ 快照回放</span>'
-      + '<input id="snap-q" placeholder="搜索关键字（回车）…">'
+      + '<input id="snap-q" placeholder="搜索（空格分隔多关键字；回车）…">'
+      + '<button type="button" class="btn btn-sm" id="snap-regex" title="正则表达式模式：整串按正则匹配">.*</button>'
       + '<button type="button" class="btn btn-sm" id="snap-prev">上一处</button>'
       + '<button type="button" class="btn btn-sm" id="snap-next">下一处</button>'
       + '<span class="snap-dim" id="snap-count"></span>'
@@ -189,6 +223,12 @@ const SnapMgr = (() => {
       + '<span class="snap-dim" id="snap-status"></span>';
     paneHead.appendChild(headbar);
     headbar.querySelector("#snap-q").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+    headbar.querySelector("#snap-regex").addEventListener("click", () => {
+      const btn = headbar.querySelector("#snap-regex");
+      btn.classList.toggle("on");
+      btn.style.borderColor = btn.classList.contains("on") ? "#d29922" : "";
+      runSearch();
+    });
     headbar.querySelector("#snap-prev").addEventListener("click", () => gotoMatch(matchIdx - 1));
     headbar.querySelector("#snap-next").addEventListener("click", () => gotoMatch(matchIdx + 1));
     headbar.querySelector("#snap-export").addEventListener("click", exportTxt);
@@ -203,9 +243,10 @@ const SnapMgr = (() => {
     else el.textContent = "第 " + (s.page + 1) + " / " + totalPages + " 页 · 共 " + s.totalLines.toLocaleString() + " 行";
   }
 
-  let matches = [];     // 命中行号（1-based，升序）
+  let matches = [];     // 命中行号（1-based，升序，可跳转部分）
+  let totalMatches = 0; // 真实命中总数
   let matchIdx = 0;
-  let curQuery = "";
+  let curSpec = null;   // {regex:[], kws:[]} 或 {error}
 
   async function runSearch() {
     const qEl = document.getElementById("snap-q");
@@ -213,16 +254,20 @@ const SnapMgr = (() => {
     if (!qEl || !active) return;
     const s = tabs[active];
     const q = qEl.value.trim();
-    curQuery = q;
+    const useRegex = !!(headbar && headbar.querySelector("#snap-regex").classList.contains("on"));
+    curSpec = buildSpec(q, useRegex);
     matches = [];
     matchIdx = 0;
+    if (curSpec && curSpec.error) { if (countEl) countEl.textContent = curSpec.error; return renderPage(s); }
     if (!q) { if (countEl) countEl.textContent = ""; return renderPage(s); }
     try {
       const r = await fetch("/api/termsnap/search?host=" + encodeURIComponent(s.host)
-        + "&name=" + encodeURIComponent(s.name) + "&q=" + encodeURIComponent(q));
+        + "&name=" + encodeURIComponent(s.name) + "&q=" + encodeURIComponent(q)
+        + (useRegex ? "&regex=1" : ""));
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "搜索失败");
-      matches = (j.data.hits || []).map((h) => h.line_no);
+      matches = j.data.hits || [];
+      totalMatches = j.data.total || matches.length;
       if (!matches.length) {
         if (countEl) countEl.textContent = "无匹配";
         return renderPage(s);
@@ -239,7 +284,8 @@ const SnapMgr = (() => {
     const s = tabs[active];
     matchIdx = ((idx % matches.length) + matches.length) % matches.length;
     const lineNo = matches[matchIdx];
-    if (countEl) countEl.textContent = "第 " + (matchIdx + 1) + " / " + matches.length + " 处 · 行 " + lineNo.toLocaleString();
+    if (countEl) countEl.textContent = "第 " + (matchIdx + 1) + " / " + totalMatches.toLocaleString() + " 处 · 行 " + lineNo.toLocaleString()
+      + (totalMatches > matches.length ? "（可跳转前 " + matches.length.toLocaleString() + " 处）" : "");
     const targetPage = Math.floor((lineNo - 1) / PAGE);
     s.page = targetPage;
     await renderPage(s);
@@ -247,9 +293,10 @@ const SnapMgr = (() => {
   }
 
   function scrollToLine(s, lineNo) {
-    // 列宽固定（无软换行）前提下：buffer 行号 = 文件行号 - 页起始
-    const bufLine = lineNo - 1 - s.page * PAGE;
-    try { s.term.scrollToLine(Math.max(0, bufLine)); } catch (e) {}
+    // 通过页内 bufMap 把文件行号映射到 buffer 行号（软换行行被正确计入）
+    const idx = lineNo - 1 - s.page * PAGE;
+    const bufLine = (s.bufMap && idx >= 0 && idx < s.bufMap.length) ? s.bufMap[idx] : Math.max(0, idx);
+    try { s.term.scrollToLine(bufLine); } catch (e) {}
   }
 
   // ---------- 分页渲染 ----------
@@ -263,18 +310,24 @@ const SnapMgr = (() => {
       const total = r.headers.get("X-Total-Lines");
       if (total !== null) s.totalLines = parseInt(total, 10) || s.totalLines;
       const maxCol = parseInt(r.headers.get("X-Max-Col") || "120", 10);
-      // 列宽全段固定（跨页不变），保证行号映射稳定；上限防内存爆
+      // 列宽全段固定（跨页不变）；超宽行软换行，由 bufMap 修正行号映射
       s.cols = Math.min(COLS_CAP, Math.max(120, maxCol + 2));
       const chunk = await r.arrayBuffer();
       const text = TD.decode(chunk);
       const lines = text.split("\n");
       const out = [];
+      const bufMap = [];   // bufMap[i] = 页内第 i 行在 buffer 中的起始行号
+      let acc = 0;
       const pageStart = start + 1;
       for (let i = 0; i < lines.length; i++) {
         const lineNo = pageStart + i;
+        // 先按显示宽度建立行号映射（注入的 ANSI 序列零显示宽度，不影响映射）
+        bufMap[i] = acc;
+        acc += Math.max(1, Math.ceil(dispWidth(lines[i]) / s.cols));
         const focus = matches.length > 0 && matchIdx < matches.length && matches[matchIdx] === lineNo;
-        out.push(injectHi(lines[i], curQuery, focus));
+        out.push(injectHi(lines[i], curSpec, focus));
       }
+      s.bufMap = bufMap;
       s.term.reset();
       s.term.resize(s.cols, s.term.rows);
       s.term.write(out.join("\n"));

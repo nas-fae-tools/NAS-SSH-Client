@@ -1977,14 +1977,17 @@ async def api_termsnap_lines(request: web.Request) -> web.Response:
 
 
 async def api_termsnap_search(request: web.Request) -> web.Response:
-    """全量关键字搜索（大小写不敏感），返回命中行号列表供上一处/下一处遍历。"""
+    """全量关键字搜索：空格分隔多关键字（AND）或正则模式；返回真实总数与命中行号数组。"""
     host = request.query.get("host", "")
     name = request.query.get("name", "")
     q = request.query.get("q", "")
+    regex = request.query.get("regex") == "1"
     try:
-        result = term_snapshot.search(SNAP_ROOT, host, name, q)
+        result = term_snapshot.search(SNAP_ROOT, host, name, q, regex=regex)
     except FileNotFoundError:
         return json_err("快照不存在", code=404)
+    except ValueError as e:
+        return json_err(str(e))
     return json_ok(result)
 
 

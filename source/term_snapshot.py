@@ -188,19 +188,38 @@ def get_lines(root: Path, host: str, name: str):
     return lines, len(lines)
 
 
-def search(root: Path, host: str, name: str, q: str, limit: int = 2000) -> dict:
-    """全量行搜索（大小写不敏感）。返回总匹配行数与命中列表（行号 1-based）。"""
-    ql = q.encode("utf-8", "ignore").lower()
-    if not ql:
-        return {"total": 0, "hits": []}
+def search(root: Path, host: str, name: str, q: str, regex: bool = False, limit: int = 20000) -> dict:
+    """全量行搜索。
+
+    - regex=False：空格分隔多关键字，行内全部命中才算匹配（AND，大小写不敏感）。
+      例："app serv" 会命中含 app_serv 的行（行里同时含 app 与 serv 两个子串）。
+    - regex=True：整串按正则解释（大小写不敏感），无效正则抛 ValueError。
+    - hits：命中行号数组（1-based，升序，最多 limit 条）；total：真实命中总数（可能大于 limit）。
+    """
     lines, _total = get_lines(root, host, name)
-    hits = []
-    for i, line in enumerate(lines):
-        if ql in line.lower():
-            hits.append({"line_no": i + 1, "col": line.lower().find(ql) + 1})
-            if len(hits) >= limit:
-                break
-    return {"total": len(hits), "hits": hits}
+    if regex:
+        if not q.strip():
+            return {"total": 0, "hits": [], "total_lines": _total, "limited": False}
+        try:
+            rx = re.compile(q.encode("utf-8", "ignore"), re.I)
+        except re.error as e:  # noqa: BLE001
+            raise ValueError(f"正则表达式无效：{e}") from e
+        hit_idx = [i for i, ln in enumerate(lines) if rx.search(ln)]
+    else:
+        kws = [k.encode("utf-8", "ignore").lower() for k in q.split() if k]
+        if not kws:
+            return {"total": 0, "hits": [], "total_lines": _total, "limited": False}
+        hit_idx = []
+        for i, ln in enumerate(lines):
+            low = ln.lower()
+            if all(k in low for k in kws):
+                hit_idx.append(i)
+    return {
+        "total": len(hit_idx),
+        "hits": [i + 1 for i in hit_idx[:limit]],
+        "total_lines": _total,
+        "limited": len(hit_idx) > limit,
+    }
 
 
 def export_to(root: Path, host: str, name: str, dest: str) -> int:
