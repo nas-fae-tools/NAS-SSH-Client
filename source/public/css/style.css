@@ -532,7 +532,11 @@ button, input, select, textarea { font-family: inherit; }
 .sftp-view-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; margin-right: 4px; }
 .sftp-view-toggle input { margin: 0; }
 
-.term-wrap { flex: 1; background: var(--term-bg); min-height: 0; padding: 6px; overflow: hidden; }
+.term-wrap { flex: 1; background: var(--term-bg); min-height: 0; --term-pad: 6px; padding: var(--term-pad); position: relative; overflow: hidden; }
+/* v2.22.12: 终端容器原生隔离——实况终端与回放 div 都是 #term-host 的流式子元素
+   （height:100%），两个同时可见时会纵向叠出一条缝（底部露出半个字）。
+   全部改为绝对定位铺满同一区域：谁可见谁覆盖，即使显隐时序有偏差也只会完全重叠。 */
+#term-host > div { position: absolute !important; inset: var(--term-pad); height: auto !important; width: auto !important; margin: 0 !important; }
 .term-wrap .xterm { height: 100%; width: 100%; }
 
 /* SFTP */
@@ -1169,7 +1173,7 @@ body.focus-workspace {
 .focus-workspace .terminal-pane > .pane-head { background: var(--term-bg); color: var(--term-fg); border: 0; padding: 9px 14px; min-height: 34px; flex-wrap: nowrap; font-weight: 400; font-size: 11px; opacity: .78; }
 .focus-workspace #term-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .focus-workspace .terminal-pane .hint { margin-left: auto; white-space: nowrap; font-size: 11px; color: inherit; }
-.focus-workspace .term-wrap { padding: 5px 13px 10px; }
+.focus-workspace .term-wrap { --term-pad: 5px 13px 10px; }
 .focus-workspace .terminal-status { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--term-bg); color: var(--term-fg); font-size: 11px; }
 @supports (color: color-mix(in srgb, red, blue)) {
   .focus-workspace :is(.saved-item, .session-item).active { border-color: color-mix(in srgb, var(--focus-accent) 55%, var(--border)); }
