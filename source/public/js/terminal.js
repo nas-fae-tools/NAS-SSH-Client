@@ -436,5 +436,8 @@ const TermMgr = (() => {
 
   return { attach, show, refitAll, stop, reconnect, dispose, setFontSize, setScrollback, termTheme, setTheme };
 })();
+// v2.22.11: const 声明不挂 window——snapshot.js hideAllRealTerms 里 window.TermMgr
+// 永远 undefined，实况终端从不被藏起：选中会话看日志后再点开记录回放，两终端叠加显示。
+window.TermMgr = TermMgr;
 
 window.addEventListener("resize", () => TermMgr.refitAll());
