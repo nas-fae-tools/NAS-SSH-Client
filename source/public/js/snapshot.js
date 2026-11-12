@@ -117,25 +117,27 @@ const SnapMgr = (() => {
   let filterText = "";
   const snapFilterEl = document.getElementById("snap-filter");
   const snapGearEl = document.getElementById("snap-gear");
-  const snapSettingsEl = document.getElementById("snap-settings");
-  if (snapFilterEl) snapFilterEl.addEventListener("input", () => { filterText = snapFilterEl.value.trim().toLowerCase(); loadList(); });
-  if (snapGearEl) snapGearEl.addEventListener("click", async () => {
-    const showNow = snapSettingsEl.hidden;
-    snapSettingsEl.hidden = !showNow;
-    if (showNow) {
-      try {
-        const r = await fetch("/api/termsnap/config");
-        const j = await r.json();
-        if (j.ok) {
-          document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
-          document.getElementById("snap-exclude-msg").textContent = "";
-        }
-      } catch (e) {}
-    }
+  const snapConfigModal = document.getElementById("snap-config-modal");
+  function openConfigModal() {
+    if (!snapConfigModal) return;
+    snapConfigModal.classList.add("show");
+    fetch("/api/termsnap/config").then((r) => r.json()).then((j) => {
+      if (j.ok) document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+    }).catch(() => {});
+  }
+  function closeConfigModal() {
+    if (snapConfigModal) snapConfigModal.classList.remove("show");
+  }
+  if (snapGearEl) snapGearEl.addEventListener("click", openConfigModal);
+  const snapConfigClose = document.getElementById("snap-config-close");
+  const snapConfigCancel = document.getElementById("snap-config-cancel");
+  if (snapConfigClose) snapConfigClose.addEventListener("click", closeConfigModal);
+  if (snapConfigCancel) snapConfigCancel.addEventListener("click", closeConfigModal);
+  if (snapConfigModal) snapConfigModal.addEventListener("mousedown", (e) => {
+    if (e.target === snapConfigModal) closeConfigModal(); // 点遮罩关闭（与客户端其它弹窗一致）
   });
   const snapCleanGo = document.getElementById("snap-clean-go");
   if (snapCleanGo) snapCleanGo.addEventListener("click", async () => {
-    const msg = document.getElementById("snap-clean-msg");
     const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
     if (!confirm("确定删除 " + days + " 天前的所有记录段？此操作不可恢复。")) return;
     try {
@@ -146,11 +148,12 @@ const SnapMgr = (() => {
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "清理失败");
       const d = j.data || {};
-      if (msg) msg.textContent = "清理完成：删除 " + (d.removed || 0) + " 个记录段";
+      if (window.Status && Status.toast) {
+        Status.toast("记录清理", "清理完成：删除 " + (d.removed || 0) + " 个记录段", "ok");
+      }
       loadList();
-      setTimeout(() => { if (msg) msg.textContent = ""; }, 5000);
     } catch (e) {
-      if (msg) msg.textContent = "清理失败：" + e.message;
+      if (window.Status && Status.toast) Status.toast("清理失败", e.message, "err");
     }
   });
   const snapOpenFolder = document.getElementById("snap-open-folder");
@@ -159,13 +162,14 @@ const SnapMgr = (() => {
       const r = await fetch("/api/termsnap/open-folder", { method: "POST" });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "打开失败");
+      const pathEl = document.getElementById("snap-config-path");
+      if (pathEl) pathEl.textContent = j.data.path || "";
     } catch (e) {
       if (window.Status && Status.toast) Status.toast("打开目录失败", e.message, "err");
     }
   });
   const snapExcludeSave = document.getElementById("snap-exclude-save");
   if (snapExcludeSave) snapExcludeSave.addEventListener("click", async () => {
-    const msg = document.getElementById("snap-exclude-msg");
     const items = document.getElementById("snap-exclude").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     try {
       const r = await fetch("/api/termsnap/config", {
@@ -175,12 +179,15 @@ const SnapMgr = (() => {
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "保存失败");
       document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
-      if (msg) msg.textContent = "已保存（" + (j.data.exclude_ips || []).length + " 条），新会话生效";
-      setTimeout(() => { if (msg) msg.textContent = ""; }, 4000);
+      // v2.22.2: 配置更新右下角提示
+      if (window.Status && Status.toast) {
+        Status.toast("会话记录设置", "配置已更新：排除 IP 共 " + (j.data.exclude_ips || []).length + " 条，新会话生效", "ok");
+      }
     } catch (e) {
-      if (msg) msg.textContent = "保存失败：" + e.message;
+      if (window.Status && Status.toast) Status.toast("保存失败", e.message, "err");
     }
   });
+
 
   // ---------- 左栏：视图切换 ----------
   function showSavedView() {
@@ -189,7 +196,8 @@ const SnapMgr = (() => {
     savedListEl.hidden = false;
     snapListEl.hidden = true;
     if (snapToolbarEl) snapToolbarEl.hidden = true;
-    if (snapSettingsEl) snapSettingsEl.hidden = true;
+    snapViewOn = false;
+    updateSidebarCount();
   }
   function showSnapView() {
     sideTabSnap.classList.add("on");
@@ -197,6 +205,8 @@ const SnapMgr = (() => {
     savedListEl.hidden = true;
     snapListEl.hidden = false;
     if (snapToolbarEl) snapToolbarEl.hidden = false;
+    snapViewOn = true;
+    updateSidebarCount();
     loadList();
   }
   sideTabSaved.addEventListener("click", showSavedView);
@@ -223,6 +233,8 @@ const SnapMgr = (() => {
       return;
     }
     // v2.22.2: 与 SSH 会话列表同款的卡片样式——名称 + 记录徽标，下行时间/大小，无右侧操作按钮
+    recordTotal = hosts.reduce((a, h) => a + h.segs.length, 0);
+    updateSidebarCount();
     let html = "";
     hosts.forEach((h) => {
       const hostLabel = labelOf(h.dir);
@@ -689,6 +701,6 @@ const SnapMgr = (() => {
     return { key: active, host: s.host, name: s.name, label: s.label, time: fmtStart(s.name.replace(".snap", "")) };
   }
 
-  return { open, close, activate, deactivate, onSessionSelected, renderTabs, refreshList, currentKey, isSnapshotMode, activeInfo, tabs };
+  return { open, close, activate, deactivate, onSessionSelected, renderTabs, refreshList, currentKey, isSnapshotMode, isSnapViewOn: () => snapViewOn, activeInfo, tabs };
 })();
 window.SnapMgr = SnapMgr;

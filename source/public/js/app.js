@@ -632,6 +632,8 @@
   }
   // v2.22.1: 快照激活/关闭时由 SnapMgr 调用，同步左下角当前会话卡片
   window.renderSessionsUI = render;
+  // v2.22.2: 数量联动——SnapMgr 切回历史连接视图时取历史连接数
+  window.getSavedCount = () => savedConns.length;
 
   // 原生关闭请求先进入主题弹窗；一次性凭据由后端校验，取消不会销毁窗口。
   (() => {
@@ -1269,7 +1271,8 @@
     const list = document.getElementById("saved-list");
     if (!list) return;
     const count = document.getElementById("saved-count");
-    if (count) count.textContent = String(savedConns.length);
+    // v2.22.2: 数量联动——会话记录视图下徽标由 SnapMgr 显示记录段总数，此处不覆盖
+    if (count && !(window.SnapMgr && SnapMgr.isSnapViewOn && SnapMgr.isSnapViewOn())) count.textContent = String(savedConns.length);
     if (!savedConns.length) {
       list.innerHTML = '<li class="empty">暂无保存连接。</li>';
       return;

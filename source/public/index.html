@@ -89,25 +89,7 @@
       </ul>
       <div class="snap-toolbar" id="snap-toolbar">
         <input id="snap-filter" placeholder="按会话名称搜索…" autocomplete="off">
-        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置：排除 IP 列表">⚙</button>
-      </div>
-      <div class="snap-settings" id="snap-settings" hidden>
-        <div class="ss-hint">排除列表中的 IP / IP 段不加入记录保留（每行一条，支持精确 IP 或 CIDR 段）：<br>例：<code>192.168.101.5</code> 或 <code>192.168.101.0/24</code></div>
-        <textarea id="snap-exclude" placeholder="192.168.101.5&#10;192.168.101.0/24"></textarea>
-        <div class="ss-actions">
-          <button type="button" class="btn btn-sm btn-primary" id="snap-exclude-save">保存</button>
-          <span class="ss-hint" id="snap-exclude-msg"></span>
-        </div>
-        <div class="ss-divider"></div>
-        <div class="ss-hint">记录清理：删除指定天数之前的记录段（磁盘总量上限 2GB 始终自动生效）。</div>
-        <div class="ss-actions">
-          <label class="ss-hint">保留最近</label>
-          <input type="number" id="snap-clean-days" value="30" min="1" max="3650">
-          <label class="ss-hint">天</label>
-          <button type="button" class="btn btn-sm btn-warn" id="snap-clean-go">立即清理</button>
-          <button type="button" class="btn btn-sm" id="snap-open-folder" title="在资源管理器中打开记录目录，可手动删除文件">打开记录目录</button>
-        </div>
-        <div class="ss-hint" id="snap-clean-msg"></div>
+        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置">⚙</button>
       </div>
       <ul class="saved-list snap-list" id="snap-list" hidden>
         <li class="empty">暂无记录。终端输出会自动全程保留，断开重连后可在此回看。</li>
@@ -220,6 +202,42 @@
   </footer>
 
   <!-- 保存连接确认弹窗 -->
+  <div class="modal-mask" id="snap-config-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span>会话记录设置</span>
+        <button class="modal-close" id="snap-config-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="fld" style="margin-bottom: 14px;">
+          <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">排除 IP 列表（每行一条，命中会话不加入记录保留；支持精确 IP 或 CIDR 段）</label>
+          <textarea id="snap-exclude" placeholder="192.168.101.5&#10;192.168.101.0/24"></textarea>
+        </div>
+        <div class="fld" style="margin-bottom: 4px;">
+          <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">记录清理：删除指定天数之前的记录段（磁盘总量上限 2GB 始终自动生效）</label>
+        </div>
+        <div class="row2" style="margin-bottom: 0;">
+          <div class="fld" style="flex: 0 0 110px;">
+            <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">保留最近（天）</label>
+            <input type="number" id="snap-clean-days" value="30" min="1" max="3650">
+          </div>
+          <div class="fld" style="flex: 1;">
+            <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">&nbsp;</label>
+            <button type="button" class="btn btn-warn" id="snap-clean-go" style="width:100%;">立即清理</button>
+          </div>
+        </div>
+        <div class="row2" style="margin-bottom: 0;">
+          <button type="button" class="btn" id="snap-open-folder" title="在资源管理器中打开记录目录，可手动删除文件">打开记录目录</button>
+          <span class="muted" id="snap-config-path"></span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="snap-config-cancel">关闭</button>
+        <button class="btn btn-primary" id="snap-exclude-save">保存配置</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-mask" id="save-modal">
     <div class="modal modal-sm">
       <div class="modal-head">
