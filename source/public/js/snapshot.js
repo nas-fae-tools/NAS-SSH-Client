@@ -22,6 +22,7 @@ const SnapMgr = (() => {
   const tabs = {};                // key -> { div, term, fit, host, name, label, totalLines, page, loaded, cols, bufMap }
   let active = null;
   let lastSession = null;
+  let snapViewOn = false;         // v2.22.3: 补声明——此前只有赋值无声明，isSnapViewOn() 在首次切视图前调用会抛 ReferenceError，炸断 app.js init（拖动监听注册不了，窗口拖不动）
   let headbar = null;
   let resizeTimer = null;
   let wheelTimer = 0;
