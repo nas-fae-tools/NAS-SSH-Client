@@ -2054,7 +2054,7 @@ async def api_termsnap_npp_open(request: web.Request) -> web.Response:
         subprocess.Popen([npp, f"-n{line}", str(dest)], close_fds=True)
     except Exception as e:  # noqa: BLE001
         return json_err(f"启动 Notepad++ 失败：{e}")
-    boot_log(f"终端快照 Notepad++ 打开：{dest} 行 {line}")
+    boot_log(f"会话记录 Notepad++ 打开：{dest} 行 {line}")
     return json_ok({"path": str(dest), "npp": npp, "written": written, "line": line})
 
 
@@ -2305,9 +2305,9 @@ async def ws_terminal(request: web.Request) -> web.Response:
         try:
             label = (session.name or session.host or "unknown").strip()
             snap_rec = term_snapshot.Recorder(SNAP_ROOT, sid[:8], label)
-            boot_log(f"terminal {sid[:8]}: 快照记录开始 {label} / {snap_rec.name}")
+            boot_log(f"terminal {sid[:8]}: 会话记录开始 {label} / {snap_rec.name}")
         except Exception as e:  # noqa: BLE001
-            boot_log(f"terminal {sid[:8]}: 快照记录启动失败（不影响终端）：{e!r}")
+            boot_log(f"terminal {sid[:8]}: 会话记录启动失败（不影响终端）：{e!r}")
             snap_rec = None
 
     # 自动 sudo -i：改为「提示符驱动」——先发 `sudo -i`，再在输出流里检测到

@@ -80,7 +80,7 @@
       <div class="sidebar-head side-tabs-head">
         <div class="side-tabs" role="group" aria-label="侧栏视图切换">
           <button type="button" class="side-tab on" id="side-tab-saved">历史连接</button>
-          <button type="button" class="side-tab" id="side-tab-snap">快照</button>
+          <button type="button" class="side-tab" id="side-tab-snap">会话记录</button>
         </div>
         <span class="sidebar-count" id="saved-count">0</span>
       </div>
@@ -89,28 +89,28 @@
       </ul>
       <div class="snap-toolbar" id="snap-toolbar">
         <input id="snap-filter" placeholder="按会话名称搜索…" autocomplete="off">
-        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="快照设置：排除 IP 列表">⚙</button>
+        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置：排除 IP 列表">⚙</button>
       </div>
       <div class="snap-settings" id="snap-settings" hidden>
-        <div class="ss-hint">排除列表中的 IP / IP 段不加入快照保留（每行一条，支持精确 IP 或 CIDR 段）：<br>例：<code>192.168.101.5</code> 或 <code>192.168.101.0/24</code></div>
+        <div class="ss-hint">排除列表中的 IP / IP 段不加入记录保留（每行一条，支持精确 IP 或 CIDR 段）：<br>例：<code>192.168.101.5</code> 或 <code>192.168.101.0/24</code></div>
         <textarea id="snap-exclude" placeholder="192.168.101.5&#10;192.168.101.0/24"></textarea>
         <div class="ss-actions">
           <button type="button" class="btn btn-sm btn-primary" id="snap-exclude-save">保存</button>
           <span class="ss-hint" id="snap-exclude-msg"></span>
         </div>
         <div class="ss-divider"></div>
-        <div class="ss-hint">快照清理：删除指定天数之前的快照段（磁盘总量上限 2GB 始终自动生效）。</div>
+        <div class="ss-hint">记录清理：删除指定天数之前的记录段（磁盘总量上限 2GB 始终自动生效）。</div>
         <div class="ss-actions">
           <label class="ss-hint">保留最近</label>
           <input type="number" id="snap-clean-days" value="30" min="1" max="3650">
           <label class="ss-hint">天</label>
           <button type="button" class="btn btn-sm btn-warn" id="snap-clean-go">立即清理</button>
-          <button type="button" class="btn btn-sm" id="snap-open-folder" title="在资源管理器中打开快照目录，可手动删除文件">打开快照目录</button>
+          <button type="button" class="btn btn-sm" id="snap-open-folder" title="在资源管理器中打开记录目录，可手动删除文件">打开记录目录</button>
         </div>
         <div class="ss-hint" id="snap-clean-msg"></div>
       </div>
       <ul class="saved-list snap-list" id="snap-list" hidden>
-        <li class="empty">暂无快照。终端输出会自动全程记录，断开重连后可在此回看。</li>
+        <li class="empty">暂无记录。终端输出会自动全程保留，断开重连后可在此回看。</li>
       </ul>
       <div class="saved-list-resizer" id="saved-list-resizer" title="上下拖动调整已保存连接区域高度"></div>
       <div class="sidebar-head session-heading"><span>当前会话</span><span class="sidebar-count" id="session-count">0</span></div>

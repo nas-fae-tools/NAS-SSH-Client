@@ -1,6 +1,6 @@
 /* v2.22 终端快照：
    - 左栏「历史连接 / 快照」双 tab 切换，快照视图按主机分组列出时段
-   - 点击时段 → 中间终端区打开「快照回放」标签（只读，带快照标记）
+   - 点击时段 → 中间终端区打开「会话记录回放」标签（只读，带快照标记）
    - 分页浏览模型：每页固定行数，任意大小的快照都能完整查看（不受 scrollback 限制）
      列宽按全段最长行固定 + 横向滚动，保证「文件行号 ↔ 回放行号」精确映射
    - 搜索：后端全量搜索（grep），命中行渲染时注入红底高亮，当前焦点黄底，
@@ -137,7 +137,7 @@ const SnapMgr = (() => {
   if (snapCleanGo) snapCleanGo.addEventListener("click", async () => {
     const msg = document.getElementById("snap-clean-msg");
     const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
-    if (!confirm("确定删除 " + days + " 天前的所有快照段？此操作不可恢复。")) return;
+    if (!confirm("确定删除 " + days + " 天前的所有记录段？此操作不可恢复。")) return;
     try {
       const r = await fetch("/api/termsnap/cleanup", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -146,7 +146,7 @@ const SnapMgr = (() => {
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "清理失败");
       const d = j.data || {};
-      if (msg) msg.textContent = "清理完成：删除 " + (d.removed || 0) + " 个快照段";
+      if (msg) msg.textContent = "清理完成：删除 " + (d.removed || 0) + " 个记录段";
       loadList();
       setTimeout(() => { if (msg) msg.textContent = ""; }, 5000);
     } catch (e) {
@@ -209,20 +209,20 @@ const SnapMgr = (() => {
       const r = await fetch("/api/termsnap/list");
       j = await r.json();
     } catch (e) {
-      snapListEl.innerHTML = '<li class="empty">快照列表加载失败：' + esc(e.message) + "</li>";
+      snapListEl.innerHTML = '<li class="empty">记录列表加载失败：' + esc(e.message) + "</li>";
       return;
     }
     if (!j.ok) {
-      snapListEl.innerHTML = '<li class="empty">' + esc(j.message || "快照列表加载失败") + "</li>";
+      snapListEl.innerHTML = '<li class="empty">' + esc(j.message || "记录列表加载失败") + "</li>";
       return;
     }
     let hosts = (j.data && j.data.hosts) || [];
     if (filterText) hosts = hosts.filter((h) => labelOf(h.dir).toLowerCase().includes(filterText));
     if (!hosts.length) {
-      snapListEl.innerHTML = '<li class="empty">' + (filterText ? "无匹配的会话快照。" : "暂无快照。终端输出会自动全程记录，<br>断开重连后可在此回看。") + "</li>";
+      snapListEl.innerHTML = '<li class="empty">' + (filterText ? "无匹配的会话记录。" : "暂无记录。终端输出会自动全程保留，<br>断开重连后可在此回看。") + "</li>";
       return;
     }
-    // v2.22.2: 与 SSH 会话列表同款的卡片样式——名称 + 快照徽标，下行时间/大小，无右侧操作按钮
+    // v2.22.2: 与 SSH 会话列表同款的卡片样式——名称 + 记录徽标，下行时间/大小，无右侧操作按钮
     let html = "";
     hosts.forEach((h) => {
       const hostLabel = labelOf(h.dir);
@@ -231,7 +231,7 @@ const SnapMgr = (() => {
         html += '<li class="session-item snap-seg-card' + (on ? " active" : "") + '" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '"'
           + ' title="' + esc(hostLabel) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + '">'
           + '<span class="dot snap-dot"></span>'
-          + '<div class="meta"><div class="name"><span class="snap-badge">快照</span>' + esc(hostLabel) + "</div>"
+          + '<div class="meta"><div class="name"><span class="snap-badge">记录</span>' + esc(hostLabel) + "</div>"
           + '<div class="sub">' + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + "</div></div>"
           + "</li>";
       });
@@ -252,14 +252,14 @@ const SnapMgr = (() => {
     });
   }
 
-  // ---------- 顶部快照标签 ----------
+  // ---------- 顶部记录标签 ----------
   function buildTab(key, hostDir, name) {
     const t = document.createElement("button");
     t.type = "button";
     t.className = "tab snap-tab";
     t.dataset.snapKey = key;
-    t.title = "快照回放（只读） · " + labelOf(hostDir) + " · " + fmtStart(name.replace(".snap", ""));
-    t.innerHTML = '<span class="tdot snap"></span>⏺ ' + esc(labelOf(hostDir)) + " " + esc(fmtStart(name.replace(".snap", "")));
+    t.title = "会话记录回放（只读） · " + labelOf(hostDir) + " · " + fmtStart(name.replace(".snap", ""));
+    t.innerHTML = '<span class="tdot snap"></span>' + esc(labelOf(hostDir)) + " " + esc(fmtStart(name.replace(".snap", "")));
     t.addEventListener("click", () => activate(key));
     tabsEl.appendChild(t);
     return t;
@@ -291,14 +291,14 @@ const SnapMgr = (() => {
     headbar = document.createElement("span");
     headbar.className = "snap-headbar";
     headbar.hidden = true;
-    headbar.innerHTML = '<span class="snap-hint">⏺ 快照回放</span>'
+    headbar.innerHTML = '<span class="snap-hint">⏺ 会话记录回放</span>'
       + '<input id="snap-q" placeholder="搜索（空格分隔多关键字；回车）…">'
       + '<button type="button" class="btn btn-sm" id="snap-regex" title="正则表达式模式：整串按正则匹配">.*</button>'
       + '<button type="button" class="btn btn-sm" id="snap-prev">上一处</button>'
       + '<button type="button" class="btn btn-sm" id="snap-next">下一处</button>'
       + '<span class="snap-dim" id="snap-count"></span>'
       + '<span class="snap-dim" id="snap-pages"></span>'
-      + '<button type="button" class="btn btn-sm" id="snap-npp" title="把整段快照交给 Notepad++ 打开；开启后上一处/下一处自动跳到对应行">Notepad++</button>'
+      + '<button type="button" class="btn btn-sm" id="snap-npp" title="把整段记录交给 Notepad++ 打开；开启后上一处/下一处自动跳到对应行">Notepad++</button>'
       + '<button type="button" class="btn btn-sm btn-primary" id="snap-export">导出 txt</button>'
       + '<span class="snap-dim" id="snap-status">选中文字后 Ctrl+C 复制</span>';
     paneHead.appendChild(headbar);
@@ -345,7 +345,7 @@ const SnapMgr = (() => {
     btn.classList.toggle("on", nppFollow);
     btn.style.borderColor = nppFollow ? "#d29922" : "";
     btn.title = nppFollow ? "已开启跟随：上一处/下一处自动在 Notepad++ 跳行（点击关闭）"
-      : "把整段快照交给 Notepad++ 打开；开启后上一处/下一处自动跳到对应行";
+      : "把整段记录交给 Notepad++ 打开；开启后上一处/下一处自动跳到对应行";
   }
 
   async function toggleNpp() {
@@ -356,7 +356,7 @@ const SnapMgr = (() => {
       const lineNo = matches.length ? matches[matchIdx] : 1;
       const ok = await nppOpen(lineNo);
       if (ok && window.Status && Status.toast) {
-        Status.toast("Notepad++", "已打开整段快照；上一处/下一处将自动同步跳行", "ok");
+        Status.toast("Notepad++", "已打开整段记录；上一处/下一处将自动同步跳行", "ok");
       }
     }
   }
@@ -497,7 +497,7 @@ const SnapMgr = (() => {
       el.classList.toggle("active", el.dataset.snapKey === key);
     });
     markListSel(s.host, s.name);
-    if (titleEl) titleEl.textContent = "快照回放（只读） — " + labelOf(s.host) + " · " + fmtStart(s.name.replace(".snap", ""));
+    if (titleEl) titleEl.textContent = "会话记录回放（只读） — " + labelOf(s.host) + " · " + fmtStart(s.name.replace(".snap", ""));
     document.body.classList.add("snap-active");
     const hb = ensureHeadbar();
     if (hb) hb.hidden = false;
@@ -550,7 +550,7 @@ const SnapMgr = (() => {
     try {
       const api = window.pywebview && window.pywebview.api;
       if (api && typeof api.pick_save_path === "function") {
-        dest = await api.pick_save_path(defaultName, "导出快照文本");
+        dest = await api.pick_save_path(defaultName, "导出记录文本");
       }
     } catch (e) { dest = null; }
     if (!dest) {
@@ -637,7 +637,7 @@ const SnapMgr = (() => {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ text }),
             });
-            if (window.Status && Status.toast) Status.toast("快照复制", "已复制选中内容到剪贴板", "ok", undefined, { compact: true });
+            if (window.Status && Status.toast) Status.toast("会话记录", "已复制选中内容到剪贴板", "ok", undefined, { compact: true });
           } catch (e) {
             if (window.Status && Status.toast) Status.toast("复制失败", e.message, "err");
           }

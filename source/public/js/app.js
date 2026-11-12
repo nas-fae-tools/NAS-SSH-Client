@@ -609,12 +609,12 @@
       li.innerHTML =
         `<span class="dot snap-dot"></span>` +
         `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
-        `<div class="session-actions"><button type="button" class="close" title="关闭快照回放" aria-label="关闭快照回放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`;
+        `<div class="session-actions"><button type="button" class="close" title="关闭记录回放" aria-label="关闭记录回放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`;
       const nameBtn = li.querySelector(".name");
-      nameBtn.innerHTML = '<span class="snap-badge">快照</span>';
+      nameBtn.innerHTML = '<span class="snap-badge">记录</span>';
       nameBtn.appendChild(document.createTextNode(snapInfo.label));
-      li.querySelector(".sub").textContent = "⏺ " + snapInfo.time + " · 快照回放 · 只读";
-      li.title = "快照回放（只读） · " + snapInfo.label + " · " + snapInfo.time + "。点击回到回放，× 关闭。";
+      li.querySelector(".sub").textContent = "⏺ " + snapInfo.time + " · 会话记录回放 · 只读";
+      li.title = "会话记录回放（只读） · " + snapInfo.label + " · " + snapInfo.time + "。点击回到回放，× 关闭。";
       li.addEventListener("click", (e) => {
         if (e.target.closest(".session-actions")) return;
         SnapMgr.activate(snapInfo.key);
