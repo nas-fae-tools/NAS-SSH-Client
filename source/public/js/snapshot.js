@@ -590,10 +590,14 @@ const SnapMgr = (() => {
   function activate(key) {
     const s = tabs[key];
     if (!s) return;
-    if (active && active !== key && tabs[active]) tabs[active].div.style.display = "none";
+    // v2.22.14: 全量互斥——此前只隐藏"上一个激活"的 div，更早打开的回放 div 一直
+    // display:block 叠在同一区域（回放层背景透明），下层滚到底的内容从底部透出
+    //（表现为回放区底部露出别的记录的半行字）。改为遍历隐藏全部其他回放。
+    Object.entries(tabs).forEach(([k, t]) => {
+      t.div.style.display = k === key ? "block" : "none";
+    });
     active = key;
     hideAllRealTerms();
-    s.div.style.display = "block";
     tabsEl.querySelectorAll(".tab").forEach((el) => {
       el.classList.toggle("active", el.dataset.snapKey === key);
     });
@@ -707,10 +711,11 @@ const SnapMgr = (() => {
     const key = keyOf(hostDir, name);
     if (!tabs[key]) {
       const div = document.createElement("div");
-      div.style.height = "100%";
-      div.style.width = "100%";
+      // v2.22.14: 不再写 inline position/height/width——它们会压过 CSS 的
+      // #term-host > div 绝对定位隔离规则（inline 优先级更高），导致回放 div
+      // 退回流式布局，多个回放同时可见时纵向叠加、底部裁出半行字。
+      // 显隐完全交给 activate() 的全量互斥。
       div.style.display = "none";
-      div.style.position = "relative";
       div.style.overflow = "hidden";
       div.className = "snap-replay";
       host.appendChild(div);
