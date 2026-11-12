@@ -1321,6 +1321,5 @@ body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
 .snap-headbar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; flex-wrap: wrap; }
 .snap-headbar input { width: 170px; font-size: 11.5px; padding: 3px 8px; }
 .snap-headbar .snap-hint { font-size: 11px; color: #d29922; }
-/* v2.22: 快照回放——列宽固定超容器时横向滚动（行号映射稳定，不软换行） */
-.snap-replay { overflow: auto; }
-.snap-replay .xterm { min-width: max-content; }
+/* v2.22: 快照回放——列宽跟随窗口，长行自动软换行（bufMap 保证行号定位精准） */
+.snap-replay { overflow: hidden; }

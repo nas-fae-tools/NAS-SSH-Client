@@ -18,9 +18,8 @@ const SnapMgr = (() => {
   const sideTabSnap = document.getElementById("side-tab-snap");
 
   const PAGE = 3000;              // 每页行数
-  const COLS_CAP = 1000;          // 回放列宽上限（防极端长行撑爆内存；超宽行软换行，用 bufMap 修正行号）
   const SEARCH_LIMIT = 20000;     // 搜索命中可跳转上限（总数仍真实统计）
-  const tabs = {};                // key -> { div, term, fit, host, name, label, totalLines, page, loaded, cols }
+  const tabs = {};                // key -> { div, term, fit, host, name, label, totalLines, page, loaded, cols, bufMap }
   let active = null;
   let lastSession = null;
   let headbar = null;
@@ -29,19 +28,19 @@ const SnapMgr = (() => {
   const SESSION_KEY_PREFIX = "__snap__";
   const TD = new TextDecoder("utf-8", { fatal: false });
 
-  // ---------- 尺寸自适应：仅适配行数（rows），列宽固定保证行号映射稳定 ----------
+  // ---------- 尺寸自适应：cols/rows 均跟随窗口（长行自动软换行），bufMap 保证行号定位精准 ----------
   function refit() {
     if (!active || !tabs[active]) return;
     const s = tabs[active];
-    try {
-      s.fit.fit();
-      s.term.resize(s.cols, Math.max(10, s.term.rows));
-    } catch (e) {}
+    try { s.fit.fit(); } catch (e) {}
+    s.cols = Math.max(40, s.term.cols);
+    // 已有内容时按新列宽重渲染当前页（wrap 变化 → bufMap 与高亮都需重算）
+    if (s.loaded) renderPage(s);
   }
   window.addEventListener("resize", () => {
     if (!active) return;
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(refit, 150);
+    resizeTimer = setTimeout(refit, 200);
   });
 
   function keyOf(hostDir, name) { return SESSION_KEY_PREFIX + hostDir + "/" + name; }
@@ -296,7 +295,10 @@ const SnapMgr = (() => {
     // 通过页内 bufMap 把文件行号映射到 buffer 行号（软换行行被正确计入）
     const idx = lineNo - 1 - s.page * PAGE;
     const bufLine = (s.bufMap && idx >= 0 && idx < s.bufMap.length) ? s.bufMap[idx] : Math.max(0, idx);
-    try { s.term.scrollToLine(bufLine); } catch (e) {}
+    try {
+      // 目标行滚到视口内并稍留上文，避免估算偏差使其落在视口外
+      s.term.scrollToLine(Math.max(0, bufLine - 2));
+    } catch (e) {}
   }
 
   // ---------- 分页渲染 ----------
@@ -309,14 +311,15 @@ const SnapMgr = (() => {
       if (!r.ok) throw new Error("HTTP " + r.status);
       const total = r.headers.get("X-Total-Lines");
       if (total !== null) s.totalLines = parseInt(total, 10) || s.totalLines;
-      const maxCol = parseInt(r.headers.get("X-Max-Col") || "120", 10);
-      // 列宽全段固定（跨页不变）；超宽行软换行，由 bufMap 修正行号映射
-      s.cols = Math.min(COLS_CAP, Math.max(120, maxCol + 2));
+      // 列宽跟随容器（FitAddon）：长行自动软换行，右侧不再截断；先 fit 取得实际 cols 再建映射
+      try { s.fit.fit(); } catch (e) {}
+      s.cols = Math.max(40, s.term.cols);
+      s.term.resize(s.cols, Math.max(10, s.term.rows));
       const chunk = await r.arrayBuffer();
       const text = TD.decode(chunk);
       const lines = text.split("\n");
       const out = [];
-      const bufMap = [];   // bufMap[i] = 页内第 i 行在 buffer 中的起始行号
+      const bufMap = [];   // bufMap[i] = 页内第 i 行在 buffer 中的起始行号（含软换行）
       let acc = 0;
       const pageStart = start + 1;
       for (let i = 0; i < lines.length; i++) {
@@ -329,7 +332,6 @@ const SnapMgr = (() => {
       }
       s.bufMap = bufMap;
       s.term.reset();
-      s.term.resize(s.cols, s.term.rows);
       s.term.write(out.join("\n"));
       s.loaded = true;
       setPages(s);
