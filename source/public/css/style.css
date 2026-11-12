@@ -1304,12 +1304,11 @@ body.focus-workspace {
 .side-tab { flex: 1; border: none; background: transparent; color: var(--muted); font-size: 12.5px; padding: 4px 8px; border-radius: 6px; cursor: pointer; text-align: center; }
 .side-tab:hover { color: var(--text); }
 .side-tab.on { background: var(--panel-solid); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
-.snap-list { list-style: none; margin: 0; padding: 6px 0; overflow-y: auto; }
-.snap-host { padding: 9px 12px 3px; font-weight: 500; font-size: 12.5px; color: var(--text); }
-.snap-seg { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 8px; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 12px; color: var(--text); }
-.snap-seg:hover { background: var(--hover); }
-.snap-seg.on { background: var(--hover); outline: 1px solid var(--primary); }
-.snap-seg .snap-t { font-family: Consolas, "Courier New", monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snap-list { list-style: none; margin: 0; padding: 8px; overflow-y: auto; }
+.snap-list .session-item { margin-bottom: 8px; cursor: pointer; }
+.snap-list .session-item .meta { flex: 1; min-width: 0; }
+.snap-list .session-item .name { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snap-list .session-item .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .snap-dim { color: var(--muted); font-size: 11px; flex-shrink: 0; }
 .tab.snap-tab { color: var(--muted); }
 .tab.snap-tab.active { color: var(--text); }
@@ -1335,15 +1334,13 @@ body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
 /* 设置内嵌面板（非弹窗，hidden 属性控制显隐） */
 .snap-settings { border-bottom: 1px solid var(--border); padding: 10px 12px; background: var(--hover); }
 .snap-settings[hidden] { display: none !important; }
-.snap-settings textarea { width: 100%; min-height: 64px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; font-size: 12px; font-family: Consolas, "Courier New", monospace; background: var(--input-bg); color: var(--text); resize: vertical; }
+.snap-settings textarea { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; font-family: inherit; background: var(--input-bg); color: var(--text); resize: vertical; }
 .snap-settings textarea:focus { outline: none; border-color: var(--primary); }
 .snap-settings .ss-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
-.snap-settings .ss-hint { font-size: 11px; color: var(--muted); line-height: 1.6; }
+.snap-settings .ss-hint { font-size: 12px; color: var(--muted); line-height: 1.6; font-family: inherit; }
 .snap-settings .ss-divider { border-top: 1px dashed var(--border); margin: 10px 0 8px; }
-.snap-settings input[type="number"] { width: 58px; padding: 5px 7px; border: 1px solid var(--border); border-radius: 7px; font-size: 12px; background: var(--input-bg); color: var(--text); }
+.snap-settings input[type="number"] { width: 58px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; font-size: 13px; font-family: inherit; background: var(--input-bg); color: var(--text); }
 .snap-settings input[type="number"]:focus { outline: none; border-color: var(--primary); }
-/* 快照段行圆点：CSS 精致小圆点（替代 ⏺ 大字符） */
-.snap-seg .snap-t::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #d29922; margin-right: 6px; vertical-align: 1px; }
 /* v2.22.1: 当前会话区快照卡片——沿用普通 session-item 块样式，仅橙色圆点 + 快照徽标区分 */
 .session-item .dot.snap-dot { background: #d29922; }
 .session-item .snap-badge { display: inline-block; font-size: 10px; line-height: 16px; color: #d29922; border: 1px solid #d29922; border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }

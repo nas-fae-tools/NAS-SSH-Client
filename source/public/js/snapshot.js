@@ -222,19 +222,22 @@ const SnapMgr = (() => {
       snapListEl.innerHTML = '<li class="empty">' + (filterText ? "无匹配的会话快照。" : "暂无快照。终端输出会自动全程记录，<br>断开重连后可在此回看。") + "</li>";
       return;
     }
+    // v2.22.2: 与 SSH 会话列表同款的卡片样式——名称 + 快照徽标，下行时间/大小，无右侧操作按钮
     let html = "";
     hosts.forEach((h) => {
-      // 主机行：名称 + 段数/总大小（大小只在主机行汇总，段行不重复）
-      html += '<li class="snap-host"><span class="snap-host-name">' + esc(labelOf(h.dir)) + "</span>"
-        + '<span class="snap-dim">' + h.segs.length + " 段 · " + fmtSize(h.total) + "</span></li>";
+      const hostLabel = labelOf(h.dir);
       h.segs.forEach((s) => {
-        html += '<li class="snap-seg" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '" title="' + esc(labelOf(h.dir)) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + '">'
-          + '<span class="snap-t">' + esc(fmtStart(s.start)) + "</span>"
-          + '<span class="snap-dim">' + fmtSize(s.size) + "</span></li>";
+        const on = active === keyOf(h.dir, s.name);
+        html += '<li class="session-item snap-seg-card' + (on ? " active" : "") + '" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '"'
+          + ' title="' + esc(hostLabel) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + '">'
+          + '<span class="dot snap-dot"></span>'
+          + '<div class="meta"><div class="name"><span class="snap-badge">快照</span>' + esc(hostLabel) + "</div>"
+          + '<div class="sub">' + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + "</div></div>"
+          + "</li>";
       });
     });
     snapListEl.innerHTML = html;
-    snapListEl.querySelectorAll(".snap-seg").forEach((el) => {
+    snapListEl.querySelectorAll(".snap-seg-card").forEach((el) => {
       el.addEventListener("click", () => open(el.dataset.host, el.dataset.name));
     });
     if (active) {
@@ -244,7 +247,7 @@ const SnapMgr = (() => {
   }
 
   function markListSel(hostDir, name) {
-    snapListEl.querySelectorAll(".snap-seg").forEach((el) => {
+    snapListEl.querySelectorAll(".snap-seg-card").forEach((el) => {
       el.classList.toggle("on", el.dataset.host === hostDir && el.dataset.name === name);
     });
   }

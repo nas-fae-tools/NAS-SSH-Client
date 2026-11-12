@@ -31,9 +31,29 @@ def _safe_name(name: str) -> str:
     return name[:60] or "unknown"
 
 
+def _cfg_path(root: Path) -> Path:
+    """v2.22.2: 配置文件放客户端数据根目录（与 settings.json 等并列），
+    不放 term-snapshots 内——用户手动清理快照目录时不会误删配置。"""
+    return root.parent / "term-snapshot.json"
+
+
 def _load_cfg(root: Path) -> dict:
+    p = _cfg_path(root)
+    if not p.exists():
+        # 旧版本兼容：配置曾存在 term-snapshots/config.json，自动迁移到新位置
+        old = root / "config.json"
+        if old.exists():
+            try:
+                data = old.read_text("utf-8")
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(data, "utf-8")
+                old.unlink()  # 迁移完成删除旧文件，快照目录不再留 config.json
+                return json.loads(data)
+            except Exception:  # noqa: BLE001
+                return {}
+        return {}
     try:
-        return json.loads((root / "config.json").read_text("utf-8"))
+        return json.loads(p.read_text("utf-8"))
     except Exception:  # noqa: BLE001
         return {}
 
@@ -46,7 +66,7 @@ def set_enabled(root: Path, enabled: bool) -> None:
     root.mkdir(parents=True, exist_ok=True)
     cfg = _load_cfg(root)
     cfg["enabled"] = bool(enabled)
-    (root / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
+    _cfg_path(root).write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
 
 
 def get_exclude_ips(root: Path) -> list:
@@ -72,7 +92,7 @@ def set_exclude_ips(root: Path, items) -> list:
     root.mkdir(parents=True, exist_ok=True)
     cfg = _load_cfg(root)
     cfg["exclude_ips"] = clean
-    (root / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
+    _cfg_path(root).write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
     return clean
 
 
