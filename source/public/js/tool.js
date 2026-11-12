@@ -14,7 +14,6 @@ const Tool = (() => {
   const BCACHE_EMPTY = '<div class="tool-empty">点击「探测 bcache」读取远端 bcache 缓存拓扑与数据库条目。</div>';
   const BTRFS_EMPTY = '<div class="tool-empty">点击「扫描存储卷」列出 /volume* 下的 BTRFS 存储卷，点选卡片后平衡。</div>';
   const VOLSCAN_EMPTY = '<div class="tool-empty">填写挂载点（默认 /volume1）后点击「扫描占用」，列出占用该卷的服务并可停用/启动。</div>';
-  const TERMSNAP_EMPTY = '<div class="ts-wrap"><div class="ts-side" id="ts-side"><div class="ts-loading">正在加载快照列表…</div></div><div class="ts-main"><div class="ts-bar"><input id="ts-q" placeholder="搜索当前回放（回车）…"><button class="btn btn-sm" id="ts-jump">跳到匹配</button><button class="btn btn-sm" id="ts-next">下一处</button><button class="btn btn-sm btn-primary" id="ts-export">导出 txt</button><button class="btn btn-sm" id="ts-clean">立即清理</button><label class="ts-ck"><input type="checkbox" id="ts-en" checked />记录中</label><span id="ts-stat" class="ts-stat"></span></div><div class="ts-term" id="ts-term"></div><div class="ts-status"><span>回放模式 · 只读</span><span id="ts-meta"></span><span style="flex:1"></span><span id="ts-count"></span></div></div></div>';
 
   // sid -> {
   //   module: null | "snapshot" | "bcache" | "btrfs"  当前所在模块（null = 模块入口列表）
@@ -36,7 +35,6 @@ const Tool = (() => {
         bcache: { html: BCACHE_EMPTY, infoCache: null },
         btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
         volscan: { html: VOLSCAN_EMPTY, cache: null },
-        termsnap: { html: TERMSNAP_EMPTY, list: null },
       });
     }
     return stateBySid.get(s);
@@ -46,7 +44,6 @@ const Tool = (() => {
     if (st.module === "bcache") return st.bcache;
     if (st.module === "btrfs") return st.btrfs;
     if (st.module === "volscan") return st.volscan;
-    if (st.module === "termsnap") return st.termsnap;
     return st.snap;
   }
 
@@ -71,7 +68,6 @@ const Tool = (() => {
   function drop(s) {
     btrfsStopPoller(s); // v1.79：同时清理 BTRFS balance 轮询器
     btrfsStopOverviewPoller(s); // v1.81：清理总览轮询器
-    tsDispose(); // v2.22：会话移除时释放回放 xterm
     stateBySid.delete(s);
   }
 
@@ -141,7 +137,6 @@ const Tool = (() => {
     const s = sid();
     if (!s) return;
     const st = ensureState(s);
-    if (st.module === "termsnap") return; // v2.22: 含 xterm 实例的 DOM 不可持久化，切回时全量重建
     if (st.module) slotOf(st).html = body.innerHTML.replace(/ data-bound="1"/g, "");
   }
 
@@ -167,7 +162,6 @@ const Tool = (() => {
   function renderModuleList(s) {
     const st = ensureState(s);
     st.module = null;
-    tsDispose(); // v2.22：回列表页释放回放 xterm
     body.innerHTML = `
       <div class="tool-modules">
         <div class="tool-module-card" data-module="snapshot">
@@ -191,14 +185,6 @@ const Tool = (() => {
           <div class="tm-info">
             <div class="tm-name">BTRFS Balance</div>
             <div class="tm-desc">回收 Data/Metadata 分配虚高容量，后台运行可关闭客户端</div>
-          </div>
-          <div class="tm-arrow">›</div>
-        </div>
-        <div class="tool-module-card" data-module="termsnap">
-          <div class="tm-icon">⏺️</div>
-          <div class="tm-info">
-            <div class="tm-name">终端快照</div>
-            <div class="tm-desc">终端输出全程记录（含 dmesg 长输出），按主机/时段回看，支持搜索与导出</div>
           </div>
           <div class="tm-arrow">›</div>
         </div>
@@ -1658,235 +1644,7 @@ const Tool = (() => {
   // =====================================================================
   // 事件绑定
   // =====================================================================
-  // =====================================================================
-  // 模块 5：终端快照（v2.22）—— 输出全程落盘 + 只读回放 + 搜索/导出
-  // =====================================================================
-  let tsTerm = null;
-  let tsCur = { host: "", name: "" };
-  let tsMarks = [];
-  let tsMi = 0;
-
-  function tsTheme() {
-    try {
-      return window.TermMgr && TermMgr.termTheme ? TermMgr.termTheme() : undefined;
-    } catch (e) { return undefined; }
-  }
-
-  function tsDispose() {
-    if (tsTerm) {
-      try { tsTerm.dispose(); } catch (e) {}
-      tsTerm = null;
-    }
-  }
-
-  function tsNewTerm() {
-    tsDispose();
-    const host = document.getElementById("ts-term");
-    if (!host) return null;
-    tsTerm = new Terminal({
-      disableStdin: true,
-      scrollback: 100000,
-      fontSize: 12,
-      fontFamily: 'Consolas, "Courier New", monospace',
-      theme: tsTheme(),
-    });
-    tsTerm.open(host);
-    // 宽列固定 120：保证 dmesg / btrfs fi us 等宽输出不被窄容器折行
-    const rows = Math.max(24, Math.floor(host.clientHeight / 16) || 30);
-    try { tsTerm.resize(120, rows); } catch (e) {}
-    return tsTerm;
-  }
-
-  function tsFmtSize(n) {
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
-    if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
-    return n + " B";
-  }
-
-  function tsFmtStart(stem) {
-    // yyyymmdd-HHMMSS → MM-dd HH:MM:SS
-    if (!/^\d{8}-\d{6}$/.test(stem)) return stem;
-    return stem.slice(4, 6) + "-" + stem.slice(6, 8) + " " + stem.slice(9, 11) + ":" + stem.slice(11, 13) + ":" + stem.slice(13, 15);
-  }
-
-  function tsLabel(dirName) {
-    // 目录名 = <label>-<sid8>，把尾部 sid8 摘掉做展示
-    return dirName.replace(/-[0-9a-f]{8}$/i, "") || dirName;
-  }
-
-  async function termsnapLoad(prefer) {
-    const side = document.getElementById("ts-side");
-    const stat = document.getElementById("ts-stat");
-    const en = document.getElementById("ts-en");
-    if (!side) return;
-    let j;
-    try {
-      const r = await fetch("/api/termsnap/list");
-      j = await r.json();
-    } catch (e) {
-      side.innerHTML = '<div class="ts-empty">加载失败：' + escapeHtml(e.message) + "</div>";
-      return;
-    }
-    if (!j.ok) {
-      side.innerHTML = '<div class="ts-empty">' + escapeHtml(j.message || "加载失败") + "</div>";
-      return;
-    }
-    const hosts = (j.data && j.data.hosts) || [];
-    const stats = (j.data && j.data.stats) || {};
-    if (en) en.checked = !!(j.data && j.data.enabled);
-    if (stat) stat.textContent = "共 " + hosts.length + " 台主机 · " + (stats.segments || 0) + " 段 · " + tsFmtSize(stats.total || 0) + " / " + tsFmtSize(stats.cap || 0);
-    if (!hosts.length) {
-      side.innerHTML = '<div class="ts-empty">暂无快照。终端会话的输出会自动全程记录，断开重连后到这里回看。</div>';
-      return;
-    }
-    let html = "";
-    hosts.forEach((h) => {
-      html += '<div class="ts-host">' + escapeHtml(tsLabel(h.dir)) + ' <span class="ts-dim">' + tsFmtSize(h.total) + '</span></div>';
-      h.segs.forEach((s) => {
-        html += '<div class="ts-seg" data-host="' + escapeHtml(h.dir) + '" data-name="' + escapeHtml(s.name) + '">'
-          + '<span class="ts-t">' + tsFmtStart(s.start) + "</span>"
-          + '<span class="ts-dim">' + tsFmtSize(s.size) + "</span></div>";
-      });
-    });
-    side.innerHTML = html;
-    side.querySelectorAll(".ts-seg").forEach((el) => {
-      el.addEventListener("click", () => termsnapReplay(el.dataset.host, el.dataset.name));
-    });
-    // 默认回放：prefer 优先，否则最新的段（hosts 已按最新排序）
-    let target = null;
-    if (prefer) target = prefer;
-    else target = { host: hosts[0].dir, name: hosts[0].segs[0].name };
-    termsnapReplay(target.host, target.name);
-  }
-
-  async function termsnapReplay(host, name) {
-    tsCur = { host, name };
-    sideSel(host, name);
-    const meta = document.getElementById("ts-meta");
-    const count = document.getElementById("ts-count");
-    if (meta) meta.textContent = tsLabel(host) + " · " + tsFmtStart(name.replace(".snap", ""));
-    if (count) count.textContent = "加载中…";
-    const term = tsNewTerm();
-    if (!term) return;
-    try {
-      const r = await fetch("/api/termsnap/raw?host=" + encodeURIComponent(host) + "&name=" + encodeURIComponent(name));
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const buf = new Uint8Array(await r.arrayBuffer());
-      term.write(buf);
-      // 统计实际渲染行数
-      try { count.textContent = buf.length.toLocaleString() + " 字节 · " + term.buffer.active.length.toLocaleString() + " 行"; } catch (e) {}
-    } catch (e) {
-      if (count) count.textContent = "";
-      try { term.write("\x1b[31m快照读取失败：" + e.message + "\x1b[0m"); } catch (e2) {}
-    }
-  }
-
-  function sideSel(host, name) {
-    const side = document.getElementById("ts-side");
-    if (!side) return;
-    side.querySelectorAll(".ts-seg").forEach((el) => {
-      const on = el.dataset.host === host && el.dataset.name === name;
-      el.classList.toggle("on", on);
-    });
-  }
-
-  function tsSearch() {
-    const qEl = document.getElementById("ts-q");
-    const qstat = document.getElementById("ts-qstat") || document.getElementById("ts-count");
-    if (!qEl || !tsTerm) return;
-    const q = qEl.value.trim();
-    tsMarks = [];
-    tsMi = 0;
-    try { tsTerm.clearSelection(); } catch (e) {}
-    if (!q) return;
-    const buf = tsTerm.buffer.active;
-    const ql = q.toLowerCase();
-    for (let i = 0; i < buf.length; i++) {
-      const line = buf.getLine(i);
-      if (line && line.translateToString(true).toLowerCase().includes(ql)) tsMarks.push(i);
-    }
-    if (!tsMarks.length) {
-      if (qstat) qstat.textContent = "无匹配";
-      return;
-    }
-    tsGoto(0);
-  }
-
-  function tsGoto(idx) {
-    const count = document.getElementById("ts-count");
-    if (!tsMarks.length || !tsTerm) return;
-    tsMi = ((idx % tsMarks.length) + tsMarks.length) % tsMarks.length;
-    const line = tsMarks[tsMi];
-    try {
-      tsTerm.scrollToLine(line);
-      tsTerm.selectLines(line, line);
-    } catch (e) {}
-    if (count) count.textContent = "命中 " + tsMarks.length + " 处 · 第 " + (tsMi + 1) + " 处";
-  }
-
-  async function tsExport() {
-    if (!tsCur.name) return;
-    try {
-      const r = await fetch("/api/termsnap/text?host=" + encodeURIComponent(tsCur.host) + "&name=" + encodeURIComponent(tsCur.name));
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "导出失败");
-      const blob = new Blob([j.text], { type: "text/plain;charset=utf-8" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = tsLabel(tsCur.host) + "-" + tsCur.name.replace(".snap", "") + ".txt";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-    } catch (e) {
-      if (window.Status && Status.toast) Status.toast("导出失败", e.message, "err");
-    }
-  }
-
-  async function tsClean() {
-    try {
-      const r = await fetch("/api/termsnap/cleanup", { method: "POST" });
-      const j = await r.json();
-      if (window.Status && Status.toast) {
-        Status.toast("终端快照清理", "已删除 " + ((j.data && j.data.removed) || 0) + " 个过期/超限段", "ok");
-      }
-      termsnapLoad(tsCur.name ? tsCur : null);
-    } catch (e) {
-      if (window.Status && Status.toast) Status.toast("清理失败", e.message, "err");
-    }
-  }
-
-  function bindTermsnap() {
-    const q = document.getElementById("ts-q");
-    const jump = document.getElementById("ts-jump");
-    const next = document.getElementById("ts-next");
-    const exp = document.getElementById("ts-export");
-    const clean = document.getElementById("ts-clean");
-    const en = document.getElementById("ts-en");
-    if (!q || q.dataset.bound) return;
-    q.dataset.bound = "1";
-    q.addEventListener("keydown", (e) => { if (e.key === "Enter") tsSearch(); });
-    jump.dataset.bound = "1"; jump.addEventListener("click", tsSearch);
-    next.dataset.bound = "1"; next.addEventListener("click", () => tsGoto(tsMi + 1));
-    exp.dataset.bound = "1"; exp.addEventListener("click", tsExport);
-    clean.dataset.bound = "1"; clean.addEventListener("click", tsClean);
-    en.dataset.bound = "1";
-    en.addEventListener("change", async () => {
-      try {
-        await fetch("/api/termsnap/toggle", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: en.checked }),
-        });
-        if (window.Status && Status.toast) {
-          Status.toast("终端快照", en.checked ? "已开启记录（新会话生效）" : "已暂停记录（进行中的段不受影响）", "ok");
-        }
-      } catch (e) { en.checked = !en.checked; }
-    });
-    termsnapLoad(null);
-  }
-
   function rebind() {
-    // ---- 终端快照模块（v2.22）----
-    bindTermsnap();
     // ---- 快照模块 ----
     bindVgChange();
     const create = document.getElementById("snap-create");

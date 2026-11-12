@@ -582,9 +582,10 @@
     tabs.innerHTML = "";
     ids.forEach((sid) => {
       const s = sessions[sid];
+      const snapMode = window.SnapMgr && SnapMgr.isSnapshotMode();
       const t = document.createElement("button");
       t.type = "button";
-      t.className = "tab" + (sid === current ? " active" : "");
+      t.className = "tab" + (sid === current && !snapMode ? " active" : "");
       t.dataset.sid = sid;
       t.setAttribute("aria-pressed", String(sid === current));
       t.title = `${s.name} · ${s.username}@${s.host}:${s.port}`;
@@ -598,6 +599,8 @@
     Status.setSessions(total, connected);
     const count = document.getElementById("session-count");
     if (count) count.textContent = String(total);
+    // v2.22：真实会话标签画完后，把打开中的快照回放标签补到末尾
+    if (window.SnapMgr) SnapMgr.renderTabs();
     renderWorkspaceContext();
   }
 
@@ -702,7 +705,8 @@
     const state = document.querySelector("#workspace-state .dot");
     if (state) state.className = "dot " + dotClass(s && s.status);
     const welcome = document.getElementById("terminal-welcome");
-    if (welcome) welcome.hidden = !!s;
+    // v2.22：快照回放激活时隐藏欢迎页（中间显示快照回放）
+    if (welcome) welcome.hidden = !!s || !!(window.SnapMgr && SnapMgr.isSnapshotMode());
     document.querySelectorAll(".saved-item").forEach((row) => {
       const c = savedConns[Number(row.dataset.idx)];
       row.classList.toggle("active", !!(s && c && s.host === c.host && String(s.port) === String(c.port) && s.username === c.username));
@@ -1018,6 +1022,8 @@
   function selectSession(sid) {
     current = sid;
     window.__currentSid = sid;
+    // v2.22：从快照回放切回真实会话时解除快照态（遮罩/只读标签）
+    if (window.SnapMgr) SnapMgr.onSessionSelected(sid);
     render();
     const s = sessions[sid];
     document.getElementById("term-title").textContent = `终端 — ${s.name} (${s.username}@${s.host}:${s.port})`;
@@ -1045,6 +1051,8 @@
     try { Tool.show(sid); } catch (e) {}  // 切换会话时恢复该会话独立的工具面板（保留各自进度）
     try { smartOnSessionChange(); } catch (e) {}  // v1.43：硬盘健康弹窗跟随切换到当前机器的数据
   }
+  // v2.22：供快照标签关闭后恢复真实会话
+  window.__selectSessionExternal = selectSession;
 
   // v1.70：文件面板「SFTP 未连接」态（设置关闭了默认连接的新会话）
   function renderSftpNotConnected(sid) {

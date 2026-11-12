@@ -75,11 +75,20 @@
   </header>
 
   <div class="layout">
-    <!-- 左侧：已保存连接 + 当前会话 -->
+    <!-- 左侧：历史连接 / 快照 + 当前会话 -->
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-head"><span>历史连接</span><span class="sidebar-count" id="saved-count">0</span></div>
+      <div class="sidebar-head side-tabs-head">
+        <div class="side-tabs" role="group" aria-label="侧栏视图切换">
+          <button type="button" class="side-tab on" id="side-tab-saved">历史连接</button>
+          <button type="button" class="side-tab" id="side-tab-snap">快照</button>
+        </div>
+        <span class="sidebar-count" id="saved-count">0</span>
+      </div>
       <ul class="saved-list" id="saved-list">
         <li class="empty" id="saved-empty">暂无保存连接。</li>
+      </ul>
+      <ul class="saved-list snap-list" id="snap-list" hidden>
+        <li class="empty">暂无快照。终端输出会自动全程记录，断开重连后可在此回看。</li>
       </ul>
       <div class="saved-list-resizer" id="saved-list-resizer" title="上下拖动调整已保存连接区域高度"></div>
       <div class="sidebar-head session-heading"><span>当前会话</span><span class="sidebar-count" id="session-count">0</span></div>
@@ -176,6 +185,13 @@
             </div>
             <div class="tool-body" id="tool-body">
               <div class="tool-empty">选择左侧已连接会话后在此使用工具模块。</div>
+            </div>
+          </div>
+          <div class="snap-shield" id="snap-shield" hidden>
+            <div class="snap-shield-card">
+              <div class="snap-shield-icon">⏺</div>
+              <div class="snap-shield-title">当前为快照显示</div>
+              <div class="snap-shield-desc">右侧文件 / 设备 / 工具面板仅对真实会话可用。<br>点击顶部会话标签切回真实终端。</div>
             </div>
           </div>
         </section>
@@ -490,6 +506,7 @@
   <script src="/static/js/sftp.js"></script>
   <script src="/static/js/device.js"></script>
   <script src="/static/js/tool.js"></script>
+  <script src="/static/js/snapshot.js"></script>
   <script src="/static/js/app.js"></script>
 </body>
 </html>
