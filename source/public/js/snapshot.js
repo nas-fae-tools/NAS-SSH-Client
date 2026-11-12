@@ -1,8 +1,12 @@
 /* v2.22 终端快照：
    - 左栏「历史连接 / 快照」双 tab 切换，快照视图按主机分组列出时段
-   - 点击时段 → 中间终端区打开「快照回放」标签（只读 xterm，带快照标记）
-   - 快照激活时右侧文件/设备/工具面板显示「当前为快照显示，不可用」遮罩
-   依赖：xterm 全局、/api/termsnap/* 接口。与 TermMgr（真实会话）互不干扰。 */
+   - 点击时段 → 中间终端区打开「快照回放」标签（只读，带快照标记）
+   - 分页浏览模型：每页固定行数，任意大小的快照都能完整查看（不受 scrollback 限制）
+     列宽按全段最长行固定 + 横向滚动，保证「文件行号 ↔ 回放行号」精确映射
+   - 搜索：后端全量搜索（grep），命中行渲染时注入红底高亮，当前焦点黄底，
+     上一处/下一处循环切换并显示「第 k / m 处 · 行 n」
+   - 导出：Windows 另存为对话框（pywebview pick_save_path）→ 后端写文件 → 完成提示
+   - 快照激活时右侧文件/设备/工具面板整块隐藏，回放铺满工作区 */
 const SnapMgr = (() => {
   const host = document.getElementById("term-host");
   const tabsEl = document.getElementById("tabs");
@@ -13,127 +17,67 @@ const SnapMgr = (() => {
   const sideTabSaved = document.getElementById("side-tab-saved");
   const sideTabSnap = document.getElementById("side-tab-snap");
 
-  const tabs = {};        // key -> { div, term, fit, host, name, label, loaded }
-  let active = null;      // 当前激活的快照 key（null = 真实会话模式）
-  let lastSession = null; // 从快照切回时恢复的会话 sid
-  let headbar = null;     // 快照激活时注入 pane-head 的搜索/导出条
+  const PAGE = 3000;              // 每页行数
+  const COLS_CAP = 500;           // 回放列宽上限（防极端长行撑爆内存）
+  const tabs = {};                // key -> { div, term, fit, host, name, label, totalLines, page, loaded, cols }
+  let active = null;
+  let lastSession = null;
+  let headbar = null;
   let resizeTimer = null;
+  let wheelTimer = 0;
   const SESSION_KEY_PREFIX = "__snap__";
+  const TD = new TextDecoder("utf-8", { fatal: false });
 
-  // ---------- 尺寸自适应：跟随容器与窗口缩放（xterm reflow 自动重排长行） ----------
+  // ---------- 尺寸自适应：仅适配行数（rows），列宽固定保证行号映射稳定 ----------
   function refit() {
     if (!active || !tabs[active]) return;
     const s = tabs[active];
-    try { s.fit.fit(); } catch (e) {}
+    try {
+      s.fit.fit();
+      s.term.resize(s.cols, Math.max(10, s.term.rows));
+    } catch (e) {}
   }
-
-  function onWindowResize() {
+  window.addEventListener("resize", () => {
     if (!active) return;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(refit, 150);
-  }
-  window.addEventListener("resize", onWindowResize);
-
-  // ---------- 回放头部搜索条（注入 terminal-pane 的 pane-head） ----------
-  function ensureHeadbar() {
-    if (headbar) return headbar;
-    const paneHead = document.querySelector("#terminal-pane .pane-head");
-    if (!paneHead) return null;
-    headbar = document.createElement("span");
-    headbar.className = "snap-headbar";
-    headbar.hidden = true;
-    headbar.innerHTML = '<span class="snap-hint">⏺ 快照回放</span>'
-      + '<input id="snap-q" placeholder="搜索（回车）…">'
-      + '<button type="button" class="btn btn-sm" id="snap-next">下一处</button>'
-      + '<button type="button" class="btn btn-sm" id="snap-export">导出 txt</button>'
-      + '<span class="snap-dim" id="snap-count"></span>';
-    paneHead.appendChild(headbar);
-    headbar.querySelector("#snap-q").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") search();
-    });
-    headbar.querySelector("#snap-next").addEventListener("click", () => gotoMatch(matchIdx + 1));
-    headbar.querySelector("#snap-export").addEventListener("click", exportTxt);
-    return headbar;
-  }
-
-  let matches = [];
-  let matchIdx = 0;
-
-  function search() {
-    const qEl = document.getElementById("snap-q");
-    const countEl = document.getElementById("snap-count");
-    if (!qEl || !active) return;
-    matches = [];
-    matchIdx = 0;
-    const term = tabs[active] && tabs[active].term;
-    if (!term) return;
-    try { term.clearSelection(); } catch (e) {}
-    const q = qEl.value.trim();
-    if (!q) { if (countEl) countEl.textContent = ""; return; }
-    const buf = term.buffer.active;
-    const ql = q.toLowerCase();
-    for (let i = 0; i < buf.length; i++) {
-      const line = buf.getLine(i);
-      if (line && line.translateToString(true).toLowerCase().includes(ql)) matches.push(i);
-    }
-    if (!matches.length) { if (countEl) countEl.textContent = "无匹配"; return; }
-    gotoMatch(0);
-  }
-
-  function gotoMatch(idx) {
-    const countEl = document.getElementById("snap-count");
-    if (!matches.length || !active) return;
-    matchIdx = ((idx % matches.length) + matches.length) % matches.length;
-    const term = tabs[active].term;
-    const line = matches[matchIdx];
-    try {
-      term.scrollToLine(line);
-      term.selectLines(line, line);
-    } catch (e) {}
-    if (countEl) countEl.textContent = "命中 " + matches.length + " 处 · 第 " + (matchIdx + 1) + " 处";
-  }
-
-  async function exportTxt() {
-    if (!active) return;
-    const [hd, nm] = parseKey(active);
-    try {
-      const r = await fetch("/api/termsnap/text?host=" + encodeURIComponent(hd) + "&name=" + encodeURIComponent(nm));
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "导出失败");
-      const blob = new Blob([j.text], { type: "text/plain;charset=utf-8" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = labelOf(hd) + "-" + nm.replace(".snap", "") + ".txt";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-    } catch (e) {
-      if (window.Status && Status.toast) Status.toast("导出失败", e.message, "err");
-    }
-  }
+  });
 
   function keyOf(hostDir, name) { return SESSION_KEY_PREFIX + hostDir + "/" + name; }
   function parseKey(key) { return key.slice(SESSION_KEY_PREFIX.length).split("/"); }
-
   function labelOf(dirName) { return (dirName || "").replace(/-[0-9a-f]{8}$/i, "") || dirName || "未知主机"; }
 
   function fmtStart(stem) {
     if (!/^\d{8}-\d{6}/.test(stem || "")) return stem || "";
     return stem.slice(4, 6) + "-" + stem.slice(6, 8) + " " + stem.slice(9, 11) + ":" + stem.slice(11, 13);
   }
-
   function fmtSize(n) {
     if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
     if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
     return n + " B";
   }
-
   function esc(s) {
     return (s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   }
-
   function theme() {
     try { return window.TermMgr && TermMgr.termTheme ? TermMgr.termTheme() : undefined; }
     catch (e) { return undefined; }
+  }
+  function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); }
+
+  // ---------- 搜索高亮注入（ANSI-safe：只在普通文本片段中替换） ----------
+  function injectHi(line, q, focus) {
+    if (!q) return line;
+    const parts = line.split(/(\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/);
+    const re = new RegExp(escapeRe(q), "gi");
+    let out = "";
+    for (const p of parts) {
+      if (!p) continue;
+      if (p[0] === "\x1b") { out += p; continue; }
+      out += p.replace(re, (m) =>
+        focus ? "\x1b[43;30m" + m + "\x1b[39;49m" : "\x1b[41m" + m + "\x1b[39;49m");
+    }
+    return out;
   }
 
   // ---------- 左栏：视图切换 ----------
@@ -143,7 +87,6 @@ const SnapMgr = (() => {
     savedListEl.hidden = false;
     snapListEl.hidden = true;
   }
-
   function showSnapView() {
     sideTabSnap.classList.add("on");
     sideTabSaved.classList.remove("on");
@@ -151,11 +94,10 @@ const SnapMgr = (() => {
     snapListEl.hidden = false;
     loadList();
   }
-
   sideTabSaved.addEventListener("click", showSavedView);
   sideTabSnap.addEventListener("click", showSnapView);
 
-  async function loadList(prefer) {
+  async function loadList() {
     let j;
     try {
       const r = await fetch("/api/termsnap/list");
@@ -186,12 +128,10 @@ const SnapMgr = (() => {
     snapListEl.querySelectorAll(".snap-seg").forEach((el) => {
       el.addEventListener("click", () => open(el.dataset.host, el.dataset.name));
     });
-    // 回放标签仍开着时同步选中态
     if (active) {
       const [hd, nm] = parseKey(active);
       markListSel(hd, nm);
     }
-    if (prefer) markListSel(prefer.host, prefer.name);
   }
 
   function markListSel(hostDir, name) {
@@ -200,8 +140,8 @@ const SnapMgr = (() => {
     });
   }
 
-  // ---------- 中间：回放标签 ----------
-  function buildTab(key, hostDir, name, label) {
+  // ---------- 顶部快照标签 ----------
+  function buildTab(key, hostDir, name) {
     const t = document.createElement("button");
     t.type = "button";
     t.className = "tab snap-tab";
@@ -214,18 +154,16 @@ const SnapMgr = (() => {
   }
 
   function renderTabs() {
-    // app.js 的 render() 每次重建 #tabs，真实会话标签画完后把快照标签补在末尾
     if (!tabsEl) return;
     Object.entries(tabs).forEach(([key, s]) => {
       const old = tabsEl.querySelector('[data-snap-key="' + key + '"]');
       if (old) old.remove();
-      const btn = buildTab(key, s.host, s.name, s.label);
+      const btn = buildTab(key, s.host, s.name);
       btn.classList.toggle("active", key === active);
     });
   }
 
   function hideAllRealTerms() {
-    // 隐藏全部真实会话终端（快照激活期间）
     try {
       const mgr = window.TermMgr;
       if (mgr && mgr.sessions) Object.values(mgr.sessions).forEach((s) => { s.div.style.display = "none"; });
@@ -233,6 +171,130 @@ const SnapMgr = (() => {
     if (welcomeEl) welcomeEl.hidden = true;
   }
 
+  // ---------- 头部操作条（搜索 / 翻页 / 导出） ----------
+  function ensureHeadbar() {
+    if (headbar) return headbar;
+    const paneHead = document.querySelector("#terminal-pane .pane-head");
+    if (!paneHead) return null;
+    headbar = document.createElement("span");
+    headbar.className = "snap-headbar";
+    headbar.hidden = true;
+    headbar.innerHTML = '<span class="snap-hint">⏺ 快照回放</span>'
+      + '<input id="snap-q" placeholder="搜索关键字（回车）…">'
+      + '<button type="button" class="btn btn-sm" id="snap-prev">上一处</button>'
+      + '<button type="button" class="btn btn-sm" id="snap-next">下一处</button>'
+      + '<span class="snap-dim" id="snap-count"></span>'
+      + '<span class="snap-dim" id="snap-pages"></span>'
+      + '<button type="button" class="btn btn-sm" id="snap-export">导出 txt</button>'
+      + '<span class="snap-dim" id="snap-status"></span>';
+    paneHead.appendChild(headbar);
+    headbar.querySelector("#snap-q").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+    headbar.querySelector("#snap-prev").addEventListener("click", () => gotoMatch(matchIdx - 1));
+    headbar.querySelector("#snap-next").addEventListener("click", () => gotoMatch(matchIdx + 1));
+    headbar.querySelector("#snap-export").addEventListener("click", exportTxt);
+    return headbar;
+  }
+
+  function setPages(s) {
+    const el = document.getElementById("snap-pages");
+    if (!el) return;
+    const totalPages = Math.max(1, Math.ceil(s.totalLines / PAGE));
+    if (totalPages <= 1) el.textContent = "共 " + s.totalLines.toLocaleString() + " 行";
+    else el.textContent = "第 " + (s.page + 1) + " / " + totalPages + " 页 · 共 " + s.totalLines.toLocaleString() + " 行";
+  }
+
+  let matches = [];     // 命中行号（1-based，升序）
+  let matchIdx = 0;
+  let curQuery = "";
+
+  async function runSearch() {
+    const qEl = document.getElementById("snap-q");
+    const countEl = document.getElementById("snap-count");
+    if (!qEl || !active) return;
+    const s = tabs[active];
+    const q = qEl.value.trim();
+    curQuery = q;
+    matches = [];
+    matchIdx = 0;
+    if (!q) { if (countEl) countEl.textContent = ""; return renderPage(s); }
+    try {
+      const r = await fetch("/api/termsnap/search?host=" + encodeURIComponent(s.host)
+        + "&name=" + encodeURIComponent(s.name) + "&q=" + encodeURIComponent(q));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "搜索失败");
+      matches = (j.data.hits || []).map((h) => h.line_no);
+      if (!matches.length) {
+        if (countEl) countEl.textContent = "无匹配";
+        return renderPage(s);
+      }
+      gotoMatch(0);
+    } catch (e) {
+      if (countEl) countEl.textContent = "搜索失败：" + e.message;
+    }
+  }
+
+  async function gotoMatch(idx) {
+    const countEl = document.getElementById("snap-count");
+    if (!matches.length || !active) return;
+    const s = tabs[active];
+    matchIdx = ((idx % matches.length) + matches.length) % matches.length;
+    const lineNo = matches[matchIdx];
+    if (countEl) countEl.textContent = "第 " + (matchIdx + 1) + " / " + matches.length + " 处 · 行 " + lineNo.toLocaleString();
+    const targetPage = Math.floor((lineNo - 1) / PAGE);
+    s.page = targetPage;
+    await renderPage(s);
+    scrollToLine(s, lineNo);
+  }
+
+  function scrollToLine(s, lineNo) {
+    // 列宽固定（无软换行）前提下：buffer 行号 = 文件行号 - 页起始
+    const bufLine = lineNo - 1 - s.page * PAGE;
+    try { s.term.scrollToLine(Math.max(0, bufLine)); } catch (e) {}
+  }
+
+  // ---------- 分页渲染 ----------
+  async function renderPage(s) {
+    const start = s.page * PAGE;
+    const statusEl = document.getElementById("snap-status");
+    try {
+      const r = await fetch("/api/termsnap/lines?host=" + encodeURIComponent(s.host)
+        + "&name=" + encodeURIComponent(s.name) + "&start=" + start + "&count=" + PAGE);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const total = r.headers.get("X-Total-Lines");
+      if (total !== null) s.totalLines = parseInt(total, 10) || s.totalLines;
+      const maxCol = parseInt(r.headers.get("X-Max-Col") || "120", 10);
+      // 列宽全段固定（跨页不变），保证行号映射稳定；上限防内存爆
+      s.cols = Math.min(COLS_CAP, Math.max(120, maxCol + 2));
+      const chunk = await r.arrayBuffer();
+      const text = TD.decode(chunk);
+      const lines = text.split("\n");
+      const out = [];
+      const pageStart = start + 1;
+      for (let i = 0; i < lines.length; i++) {
+        const lineNo = pageStart + i;
+        const focus = matches.length > 0 && matchIdx < matches.length && matches[matchIdx] === lineNo;
+        out.push(injectHi(lines[i], curQuery, focus));
+      }
+      s.term.reset();
+      s.term.resize(s.cols, s.term.rows);
+      s.term.write(out.join("\n"));
+      s.loaded = true;
+      setPages(s);
+      if (statusEl) statusEl.textContent = "";
+    } catch (e) {
+      if (statusEl) statusEl.textContent = "读取失败：" + e.message;
+    }
+  }
+
+  function turnPage(s, delta) {
+    const totalPages = Math.max(1, Math.ceil(s.totalLines / PAGE));
+    const np = s.page + delta;
+    if (np < 0 || np >= totalPages) return;
+    s.page = np;
+    renderPage(s);
+  }
+
+  // ---------- 激活 / 停用 ----------
   function activate(key) {
     const s = tabs[key];
     if (!s) return;
@@ -240,7 +302,6 @@ const SnapMgr = (() => {
     active = key;
     hideAllRealTerms();
     s.div.style.display = "block";
-    // 标签高亮
     tabsEl.querySelectorAll(".tab").forEach((el) => {
       el.classList.toggle("active", el.dataset.snapKey === key);
     });
@@ -249,42 +310,101 @@ const SnapMgr = (() => {
     document.body.classList.add("snap-active");
     const hb = ensureHeadbar();
     if (hb) hb.hidden = false;
-    // 容器就绪后自适应尺寸（首帧布局完成再 fit，避免 rows/cols 估算偏差）
-    requestAnimationFrame(() => { refit(); setTimeout(refit, 60); });
-    if (!s.loaded) loadReplay(s);
+    requestAnimationFrame(() => { refit(); setTimeout(refit, 80); });
+    if (!s.loaded) {
+      s.page = 0;
+      initTotal(s);
+    } else {
+      renderPage(s);
+    }
+  }
+
+  async function initTotal(s) {
+    // 先取总行数 → 默认显示末页（最新内容在文件尾部）
+    try {
+      const r = await fetch("/api/termsnap/lines?host=" + encodeURIComponent(s.host)
+        + "&name=" + encodeURIComponent(s.name) + "&start=0&count=1");
+      s.totalLines = parseInt(r.headers.get("X-Total-Lines") || "0", 10) || 0;
+    } catch (e) { s.totalLines = 0; }
+    const totalPages = Math.max(1, Math.ceil(s.totalLines / PAGE));
+    s.page = totalPages - 1;
+    renderPage(s);
   }
 
   function deactivate() {
-    // 切回真实会话：隐藏快照 div、解除快照态与搜索条
     if (active && tabs[active]) tabs[active].div.style.display = "none";
     active = null;
     document.body.classList.remove("snap-active");
     if (headbar) headbar.hidden = true;
-    if (welcomeEl) welcomeEl.hidden = false; // 有会话时随后的 render 会立即修正
+    if (welcomeEl) welcomeEl.hidden = false;
     if (tabsEl) tabsEl.querySelectorAll(".snap-tab").forEach((el) => el.classList.remove("active"));
   }
 
   function onSessionSelected(sid) {
-    // app.js selectSession 时调用：从快照切回真实会话
     if (sid && sid.startsWith && sid.startsWith(SESSION_KEY_PREFIX)) return;
     lastSession = sid;
     deactivate();
   }
 
-  async function loadReplay(s) {
-    const term = s.term;
+  // ---------- 导出：Windows 另存为 + 后端写文件 + 完成提示 ----------
+  async function exportTxt() {
+    if (!active) return;
+    const [hd, nm] = parseKey(active);
+    const defaultName = labelOf(hd) + "-" + nm.replace(".snap", "") + ".txt";
+    let dest = null;
     try {
-      const r = await fetch("/api/termsnap/raw?host=" + encodeURIComponent(s.host) + "&name=" + encodeURIComponent(s.name));
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const buf = new Uint8Array(await r.arrayBuffer());
-      term.write(buf);
-      s.loaded = true;
-      s.bytes = buf.length;
+      const api = window.pywebview && window.pywebview.api;
+      if (api && typeof api.pick_save_path === "function") {
+        dest = await api.pick_save_path(defaultName, "导出快照文本");
+      }
+    } catch (e) { dest = null; }
+    if (!dest) {
+      // 无对话框环境（浏览器调试）：回落浏览器下载
+      if (!window.pywebview) { exportViaBlob(hd, nm, defaultName); return; }
+      return;
+    }
+    const statusEl = document.getElementById("snap-status");
+    const expBtn = document.getElementById("snap-export");
+    if (expBtn) expBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "导出中…";
+    try {
+      const r = await fetch("/api/termsnap/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: hd, name: nm, dest }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "导出失败");
+      const size = (j.data && j.data.written) || 0;
+      if (statusEl) statusEl.textContent = "";
+      if (window.Status && Status.toast) {
+        Status.toast("导出完成", "已保存到 " + dest + "（" + fmtSize(size) + "）", "ok");
+      }
     } catch (e) {
-      try { term.write("\x1b[31m快照读取失败：" + e.message + "\x1b[0m"); } catch (e2) {}
+      if (statusEl) statusEl.textContent = "";
+      if (window.Status && Status.toast) Status.toast("导出失败", e.message, "err");
+    } finally {
+      if (expBtn) expBtn.disabled = false;
     }
   }
 
+  async function exportViaBlob(hd, nm, defaultName) {
+    try {
+      const r = await fetch("/api/termsnap/text?host=" + encodeURIComponent(hd) + "&name=" + encodeURIComponent(nm));
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "导出失败");
+      const blob = new Blob([j.text], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = defaultName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    } catch (e) {
+      if (window.Status && Status.toast) Status.toast("导出失败", e.message, "err");
+    }
+  }
+
+  // ---------- 打开 / 关闭 ----------
   function open(hostDir, name) {
     const key = keyOf(hostDir, name);
     if (!tabs[key]) {
@@ -298,7 +418,7 @@ const SnapMgr = (() => {
       host.appendChild(div);
       const term = new Terminal({
         disableStdin: true,
-        scrollback: 100000,
+        scrollback: PAGE + 500,
         fontSize: 13,
         fontFamily: 'Consolas, "Courier New", monospace',
         theme: theme(),
@@ -306,11 +426,22 @@ const SnapMgr = (() => {
       const fit = new FitAddon.FitAddon();
       term.loadAddon(fit);
       term.open(div);
-      tabs[key] = { div, term, fit, host: hostDir, name, label: labelOf(hostDir), loaded: false };
+      // 滚动到 buffer 边界后继续滚动 → 自动翻页（连续浏览体验）
+      div.addEventListener("wheel", (ev) => {
+        if (!active || active !== key) return;
+        const st = tabs[key];
+        const buf = st.term.buffer.active;
+        const atTop = buf.viewportY <= 0;
+        const atBottom = buf.viewportY >= buf.length - st.term.rows;
+        const now = Date.now();
+        if (now - wheelTimer < 400) return;
+        if (atTop && ev.deltaY < 0) { wheelTimer = now; turnPage(st, -1); }
+        else if (atBottom && ev.deltaY > 0) { wheelTimer = now; turnPage(st, 1); }
+      }, { passive: true });
+      tabs[key] = { div, term, fit, host: hostDir, name, label: labelOf(hostDir), loaded: false, page: 0, totalLines: 0, cols: 160 };
     }
     activate(key);
-    renderTabs(); // 立即在顶部补出/刷新快照标签
-    // 顶部会话列表/标签状态栏不变（快照不算会话）
+    renderTabs();
   }
 
   function close(key) {
@@ -318,7 +449,6 @@ const SnapMgr = (() => {
     if (!s) return;
     if (active === key) {
       deactivate();
-      // 恢复上一个真实会话（若有）
       if (lastSession) {
         try { window.__selectSessionExternal && window.__selectSessionExternal(lastSession); } catch (e) {}
       }
@@ -330,7 +460,7 @@ const SnapMgr = (() => {
     if (btn) btn.remove();
   }
 
-  function refreshList(prefer) { loadList(prefer); }
+  function refreshList() { loadList(); }
   function currentKey() { return active; }
   function isSnapshotMode() { return !!active; }
 

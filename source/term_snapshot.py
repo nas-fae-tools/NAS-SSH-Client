@@ -166,6 +166,56 @@ def to_text(raw: bytes) -> str:
     return b.decode("utf-8", "replace")
 
 
+# 行数组缓存：(host, name, mtime, size) -> list[bytes]；超大段 split 一次复用
+_lines_cache: dict = {}
+
+
+def get_lines(root: Path, host: str, name: str):
+    """返回 (raw 行数组 bytes, 总行数)。行以 \\n 分割（原始字节，含 ANSI）。"""
+    path = (root / _safe_name(host) / _safe_name(name))
+    if not path.is_file() or path.suffix != ".snap":
+        raise FileNotFoundError("快照不存在")
+    st = path.stat()
+    key = (host, name, int(st.st_mtime), st.st_size)
+    cached = _lines_cache.get(key)
+    if cached is not None:
+        return cached
+    raw = path.read_bytes()
+    lines = raw.split(b"\n")
+    if len(_lines_cache) > 4:
+        _lines_cache.clear()
+    _lines_cache[key] = (lines, len(lines))
+    return lines, len(lines)
+
+
+def search(root: Path, host: str, name: str, q: str, limit: int = 2000) -> dict:
+    """全量行搜索（大小写不敏感）。返回总匹配行数与命中列表（行号 1-based）。"""
+    ql = q.encode("utf-8", "ignore").lower()
+    if not ql:
+        return {"total": 0, "hits": []}
+    lines, _total = get_lines(root, host, name)
+    hits = []
+    for i, line in enumerate(lines):
+        if ql in line.lower():
+            hits.append({"line_no": i + 1, "col": line.lower().find(ql) + 1})
+            if len(hits) >= limit:
+                break
+    return {"total": len(hits), "hits": hits}
+
+
+def export_to(root: Path, host: str, name: str, dest: str) -> int:
+    """把快照清洗为纯文本写入 dest（用户通过系统另存为对话框选择）。返回写入字节数。"""
+    raw = read_raw(root, host, name)
+    text = to_text(raw)
+    dpath = Path(dest)
+    if not dpath.is_absolute():
+        raise ValueError("保存路径必须是绝对路径")
+    dpath.parent.mkdir(parents=True, exist_ok=True)
+    data = text.encode("utf-8", "replace")
+    dpath.write_bytes(data)
+    return len(data)
+
+
 def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = MAX_TOTAL_BYTES) -> dict:
     """删除过期段；若总量超上限，从最旧开始删到上限以内。"""
     now = time.time()

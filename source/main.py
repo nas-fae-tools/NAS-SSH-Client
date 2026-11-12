@@ -1952,6 +1952,63 @@ async def api_termsnap_toggle(request: web.Request) -> web.Response:
     return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT)})
 
 
+async def api_termsnap_lines(request: web.Request) -> web.Response:
+    """快照行范围（原始字节含 ANSI）：分页浏览 + 全量行数（X-Total-Lines 头）。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    start = max(0, int(request.query.get("start", "0")))
+    count = min(20000, max(1, int(request.query.get("count", "4000"))))
+    try:
+        lines = term_snapshot.get_lines(SNAP_ROOT, host, name)[0]
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    chunk = b"\n".join(lines[start : start + count])
+    # 全段最长行（字节宽，截断到 5000 防极端），前端据此固定回放列宽，保证行号映射稳定
+    max_col = min(5000, max((len(ln) for ln in lines), default=0))
+    return web.Response(
+        body=chunk,
+        content_type="application/octet-stream",
+        headers={
+            "X-Total-Lines": str(len(lines)),
+            "X-Start": str(start),
+            "X-Max-Col": str(max_col),
+        },
+    )
+
+
+async def api_termsnap_search(request: web.Request) -> web.Response:
+    """全量关键字搜索（大小写不敏感），返回命中行号列表供上一处/下一处遍历。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    q = request.query.get("q", "")
+    try:
+        result = term_snapshot.search(SNAP_ROOT, host, name, q)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    return json_ok(result)
+
+
+async def api_termsnap_export(request: web.Request) -> web.Response:
+    """把快照导出为纯文本到用户另存为选择的本地路径。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = str(body.get("host", ""))
+    name = str(body.get("name", ""))
+    dest = str(body.get("dest", ""))
+    if not dest:
+        return json_err("缺少保存路径")
+    try:
+        written = term_snapshot.export_to(SNAP_ROOT, host, name, dest)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"导出失败：{e}")
+    boot_log(f"终端快照导出：{host}/{name} → {dest}（{written} 字节）")
+    return json_ok({"written": written, "path": dest})
+
+
 async def api_termsnap_cleanup(request: web.Request) -> web.Response:
     """手动触发清理（保留 30 天 + 总量 2GB）。"""
     result = term_snapshot.cleanup(SNAP_ROOT)
@@ -2493,6 +2550,9 @@ def build_app() -> web.Application:
     app.router.add_get("/api/termsnap/list", api_termsnap_list)
     app.router.add_get("/api/termsnap/raw", api_termsnap_raw)
     app.router.add_get("/api/termsnap/text", api_termsnap_text)
+    app.router.add_get("/api/termsnap/lines", api_termsnap_lines)      # v2.22 行范围分页
+    app.router.add_get("/api/termsnap/search", api_termsnap_search)    # v2.22 全量搜索
+    app.router.add_post("/api/termsnap/export", api_termsnap_export)   # v2.22 另存为导出
     app.router.add_get("/api/termsnap/toggle", api_termsnap_toggle)
     app.router.add_post("/api/termsnap/toggle", api_termsnap_toggle)
     app.router.add_post("/api/termsnap/cleanup", api_termsnap_cleanup)

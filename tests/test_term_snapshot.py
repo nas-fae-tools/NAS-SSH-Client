@@ -100,6 +100,36 @@ class TermSnapshotTests(unittest.TestCase):
         self.assertEqual(ts._safe_name('a/b\\c:d*e?"<>|'), "a_b_c_d_e_")
         self.assertEqual(ts._safe_name(""), "unknown")
 
+    def test_get_lines_and_search(self):
+        rec = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec.write(b"first line\nERROR something\nsecond\nerror again\nlast \x1b[31mline\x1b[0m")
+        rec.close()
+        lines, total = ts.get_lines(self.root, "hostA-aaaa1111", rec.name)
+        self.assertEqual(total, 5)
+        self.assertEqual(lines[1], b"ERROR something")
+        res = ts.search(self.root, "hostA-aaaa1111", rec.name, "error")
+        self.assertEqual(res["total"], 2)
+        self.assertEqual(res["hits"][0]["line_no"], 2)
+        self.assertEqual(res["hits"][1]["line_no"], 4)
+
+    def test_export_to_writes_clean_text(self):
+        rec = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec.write(b"\x1b[31mred\x1b[0m plain\nline2")
+        rec.close()
+        dest = self.root / "out" / "export.txt"
+        written = ts.export_to(self.root, "hostA-aaaa1111", rec.name, str(dest))
+        self.assertGreater(written, 0)
+        data = dest.read_bytes()
+        self.assertIn(b"red plain", data)
+        self.assertNotIn(b"\x1b", data)
+
+    def test_export_rejects_relative_path(self):
+        rec = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec.write(b"data")
+        rec.close()
+        with self.assertRaises(ValueError):
+            ts.export_to(self.root, "hostA-aaaa1111", rec.name, "relative/path.txt")
+
 
 if __name__ == "__main__":
     unittest.main()
