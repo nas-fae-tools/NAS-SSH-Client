@@ -133,6 +133,36 @@ const SnapMgr = (() => {
       } catch (e) {}
     }
   });
+  const snapCleanGo = document.getElementById("snap-clean-go");
+  if (snapCleanGo) snapCleanGo.addEventListener("click", async () => {
+    const msg = document.getElementById("snap-clean-msg");
+    const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
+    if (!confirm("确定删除 " + days + " 天前的所有快照段？此操作不可恢复。")) return;
+    try {
+      const r = await fetch("/api/termsnap/cleanup", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ days }),
+      });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "清理失败");
+      const d = j.data || {};
+      if (msg) msg.textContent = "清理完成：删除 " + (d.removed || 0) + " 个快照段";
+      loadList();
+      setTimeout(() => { if (msg) msg.textContent = ""; }, 5000);
+    } catch (e) {
+      if (msg) msg.textContent = "清理失败：" + e.message;
+    }
+  });
+  const snapOpenFolder = document.getElementById("snap-open-folder");
+  if (snapOpenFolder) snapOpenFolder.addEventListener("click", async () => {
+    try {
+      const r = await fetch("/api/termsnap/open-folder", { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "打开失败");
+    } catch (e) {
+      if (window.Status && Status.toast) Status.toast("打开目录失败", e.message, "err");
+    }
+  });
   const snapExcludeSave = document.getElementById("snap-exclude-save");
   if (snapExcludeSave) snapExcludeSave.addEventListener("click", async () => {
     const msg = document.getElementById("snap-exclude-msg");
@@ -199,7 +229,7 @@ const SnapMgr = (() => {
         + '<span class="snap-dim">' + h.segs.length + " 段 · " + fmtSize(h.total) + "</span></li>";
       h.segs.forEach((s) => {
         html += '<li class="snap-seg" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '" title="' + esc(labelOf(h.dir)) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + '">'
-          + '<span class="snap-t">⏺ ' + esc(fmtStart(s.start)) + "</span>"
+          + '<span class="snap-t">' + esc(fmtStart(s.start)) + "</span>"
           + '<span class="snap-dim">' + fmtSize(s.size) + "</span></li>";
       });
     });

@@ -2082,9 +2082,31 @@ async def api_termsnap_config_set(request: web.Request) -> web.Response:
 
 
 async def api_termsnap_cleanup(request: web.Request) -> web.Response:
-    """手动触发清理（保留 30 天 + 总量 2GB）。"""
-    result = term_snapshot.cleanup(SNAP_ROOT)
+    """手动清理：body 可选 {"days": N}——删除 N 天前的段（默认 30）；总量 2GB 上限始终生效。"""
+    days = None
+    try:
+        body = await request.json()
+        days = int(body.get("days") or 0) or None
+    except Exception:  # noqa: BLE001
+        days = None
+    try:
+        if days:
+            result = term_snapshot.cleanup(SNAP_ROOT, keep_days=max(1, min(3650, days)))
+        else:
+            result = term_snapshot.cleanup(SNAP_ROOT)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"清理失败：{e}")
     return json_ok(result)
+
+
+async def api_termsnap_open_folder(request: web.Request) -> web.Response:
+    """在 Windows 资源管理器中打开快照存储目录（用户可手动清理文件）。"""
+    try:
+        SNAP_ROOT.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(SNAP_ROOT))  # noqa: S606 本机受控路径
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"打开目录失败：{e}")
+    return json_ok({"path": str(SNAP_ROOT)})
 
 
 async def api_btrfs_balance_start(request: web.Request) -> web.Response:
@@ -2632,6 +2654,7 @@ def build_app() -> web.Application:
     app.router.add_post("/api/termsnap/cleanup", api_termsnap_cleanup)
     app.router.add_get("/api/termsnap/config", api_termsnap_config_get)   # v2.22.1 排除 IP 列表读取
     app.router.add_post("/api/termsnap/config", api_termsnap_config_set)  # v2.22.1 排除 IP 列表保存
+    app.router.add_post("/api/termsnap/open-folder", api_termsnap_open_folder)  # v2.22.1 资源管理器打开快照目录
     app.router.add_post("/api/btrfs/balance/start", api_btrfs_balance_start)
     app.router.add_get("/api/btrfs/balance/status", api_btrfs_balance_status)
     app.router.add_post("/api/btrfs/balance/cancel", api_btrfs_balance_cancel)
