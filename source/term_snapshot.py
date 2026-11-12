@@ -17,6 +17,7 @@ SNAP_DIRNAME = "term-snapshots"
 KEEP_DAYS = 30
 DEFAULT_CAP_GB = 10
 DEFAULT_CAP_BYTES = DEFAULT_CAP_GB * 1024 * 1024 * 1024  # 默认容量上限 10 GB（可配置）
+DEFAULT_EXCLUDE_IPS = ["192.168.101.0/24", "192.168.75.0/24"]  # 首次使用默认排除的内网网段（保存后以用户配置为准）
 MAX_SEG_BYTES = 256 * 1024 * 1024         # 单段超 256MB 强制封段（异常灌屏保护）
 
 _CSI_RE = re.compile(rb"\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]")
@@ -52,6 +53,9 @@ def _load_cfg(root: Path) -> dict:
                 return json.loads(data)
             except Exception:  # noqa: BLE001
                 return {}
+        # v2.22.5: 首次使用（无任何配置文件）——默认排除两个内网网段；
+        # 返回默认值但不落盘，用户保存后以用户配置为准
+        return {"exclude_ips": list(DEFAULT_EXCLUDE_IPS), "cap_gb": DEFAULT_CAP_GB}
         return {}
     try:
         return json.loads(p.read_text("utf-8"))

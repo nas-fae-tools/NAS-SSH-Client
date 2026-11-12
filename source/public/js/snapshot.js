@@ -206,19 +206,46 @@ const SnapMgr = (() => {
       if (window.Status && Status.toast) Status.toast("打开目录失败", e.message, "err");
     }
   });
+  // v2.22.5: 排除 IP 前端校验——非法行标红提示，不再静默删除
+  function isValidIpOrCidr(s) {
+    const parts = s.split("/");
+    if (parts.length > 2) return false;
+    const oct = parts[0].split(".");
+    if (oct.length !== 4) return false;
+    for (let i = 0; i < 4; i++) {
+      if (!/^\d{1,3}$/.test(oct[i]) || parseInt(oct[i], 10) > 255) return false;
+    }
+    if (parts.length === 2) {
+      if (!/^\d{1,2}$/.test(parts[1]) || parseInt(parts[1], 10) > 32) return false;
+    }
+    return true;
+  }
+  const snapExcludeEl = document.getElementById("snap-exclude");
+  if (snapExcludeEl) snapExcludeEl.addEventListener("input", () => snapExcludeEl.classList.remove("invalid"));
   const snapExcludeSave = document.getElementById("snap-exclude-save");
   if (snapExcludeSave) snapExcludeSave.addEventListener("click", async () => {
-    const items = document.getElementById("snap-exclude").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const lines = snapExcludeEl.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    for (let i = 0; i < lines.length; i++) {
+      if (!isValidIpOrCidr(lines[i])) {
+        snapExcludeEl.classList.add("invalid");
+        if (window.Status && Status.toast) {
+          Status.toast("排除 IP 格式错误", "第 " + (i + 1) + " 行「" + lines[i] + "」不是合法的 IPv4 或 CIDR 段（示例：192.168.101.5 或 192.168.101.0/24），请修正后保存", "err");
+        }
+        snapExcludeEl.focus();
+        return;
+      }
+    }
+    if (snapExcludeEl) snapExcludeEl.classList.remove("invalid");
     const capEl = document.getElementById("snap-cap-gb");
     const capGb = capEl ? parseInt(capEl.value, 10) : 0;
     try {
       const r = await fetch("/api/termsnap/config", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ exclude_ips: items, cap_gb: capGb || undefined }),
+        body: JSON.stringify({ exclude_ips: lines, cap_gb: capGb || undefined }),
       });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "保存失败");
-      document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+      snapExcludeEl.value = (j.data.exclude_ips || []).join("\n");
       if (capEl) capEl.value = j.data.cap_gb || 10;
       // v2.22.2: 配置更新右下角提示
       if (window.Status && Status.toast) {
