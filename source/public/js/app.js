@@ -1701,13 +1701,40 @@
       return { x: nx, y: ny, w: nw, h: nh };
     }
 
+    // v2.22.2: 窗口几何/拖动 HTTP 优先——pywebview 桥在个别实例上间歇失灵（v2.04 记录的坑，
+    // 表现即窗口拖不动），页面本身由本地服务器服务，HTTP 端点永远可用；桥作为兜底。
+    async function winHttp(path) {
+      const r = await fetch(path, { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "window api failed");
+      return j.data;
+    }
+    async function winGetGeometry() {
+      try {
+        return await winHttp("/api/window/geometry");
+      } catch (e) {
+        return await window.pywebview.api.get_window_geometry();
+      }
+    }
+    async function winDragPrepare() {
+      try {
+        return await winHttp("/api/window/drag_prepare");
+      } catch (e) {
+        return await window.pywebview.api.window_drag_prepare();
+      }
+    }
+    function winResize(dir, x, y, w, h) {
+      const q = "/api/window/resize?dir=" + encodeURIComponent(dir)
+        + "&x=" + x + "&y=" + y + "&w=" + w + "&h=" + h;
+      fetch(q, { method: "POST" }).catch(() => {
+        try { window.pywebview.api.resize_from_edge(dir, x, y, w, h); } catch (e2) {}
+      });
+    }
+
     function sendResize(dx, dy) {
       rafId = null;
       const g = computeGeometry(dx, dy);
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
-      } catch (e2) {}
+      winResize(dir, g.x, g.y, g.w, g.h);
     }
 
     document.addEventListener("mousemove", (e) => {
@@ -1740,10 +1767,7 @@
 
     function sendDragMove(nx, ny) {
       dragRaf = null;
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-          window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
-      } catch (e2) {}
+      winResize("move", nx, ny, dragW, dragH);
     }
 
     document.addEventListener("mousedown", async (e) => {
@@ -1761,7 +1785,7 @@
         startScreenX = e.screenX; startScreenY = e.screenY;
         document.body.classList.add("resizing");
         try {
-          const g = await window.pywebview.api.get_window_geometry();
+          const g = await winGetGeometry();
           startX = g.x || 0; startY = g.y || 0;
           startOW = g.w || window.innerWidth; startOH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1782,7 +1806,7 @@
           // v1.87：mousedown 只取当前几何作基准，不做最大化还原——
           // 还原改到 mousemove 首次超阈值时走 window_drag_prepare（光标锚定），
           // 避免单击标题栏就触发还原（Windows 惯例：点击不还原，拖动才还原）
-          const g = await window.pywebview.api.get_window_geometry();
+          const g = await winGetGeometry();
           dragBaseX = g.x || 0; dragBaseY = g.y || 0;
           dragW = g.w || window.innerWidth; dragH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1802,8 +1826,8 @@
           const ev = e;
           (async () => {
             try {
-              if (window.pywebview && window.pywebview.api && window.pywebview.api.window_drag_prepare) {
-                const g2 = await window.pywebview.api.window_drag_prepare();
+              {
+                const g2 = await winDragPrepare();
                 if (dragging && g2 && g2.w
                     && (g2.x !== dragBaseX || g2.y !== dragBaseY || g2.w !== dragW || g2.h !== dragH)) {
                   // 最大化 → 已还原：以还原几何为新基准，拖动起点重置为当前光标
@@ -1840,10 +1864,7 @@
         // 松手时确保最终位置精确落点（覆盖最后一帧节流丢的位移）
         const nx = dragBaseX + (e.screenX - dragStartSX);
         const ny = dragBaseY + (e.screenY - dragStartSY);
-        try {
-          if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-            window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
-        } catch (e2) {}
+        winResize("move", nx, ny, dragW, dragH);
         document.body.style.cursor = "";
         return;
       }
@@ -1854,10 +1875,7 @@
       const dx = e.screenX - startScreenX;
       const dy = e.screenY - startScreenY;
       const g = computeGeometry(dx, dy);
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
-      } catch (e2) {}
+      winResize(dir, g.x, g.y, g.w, g.h);
       dir = "";
       document.body.style.cursor = "";
       try {
