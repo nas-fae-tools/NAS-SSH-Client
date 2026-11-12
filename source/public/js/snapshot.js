@@ -197,11 +197,10 @@ const SnapMgr = (() => {
   const snapOpenFolder = document.getElementById("snap-open-folder");
   if (snapOpenFolder) snapOpenFolder.addEventListener("click", async () => {
     try {
+      // v2.22.5: 只调起资源管理器窗口，不再在弹窗里显示路径
       const r = await fetch("/api/termsnap/open-folder", { method: "POST" });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "打开失败");
-      const pathEl = document.getElementById("snap-config-path");
-      if (pathEl) pathEl.textContent = j.data.path || "";
     } catch (e) {
       if (window.Status && Status.toast) Status.toast("打开目录失败", e.message, "err");
     }
@@ -258,6 +257,15 @@ const SnapMgr = (() => {
 
 
   // ---------- 左栏：视图切换 ----------
+  // v2.22.5: 补定义 updateSidebarCount——30fc881 数量联动调用了本函数但从未实现，
+  // loadList 写徽标时抛 ReferenceError 炸断后续列表渲染（表现为：徽标有数、列表却停在"暂无记录"）。
+  // 会话记录视图显示记录段总数；历史连接视图显示历史连接数（app.js renderSaved 同步，此处兜底）。
+  function updateSidebarCount() {
+    const count = document.getElementById("saved-count");
+    if (!count) return;
+    if (snapViewOn) count.textContent = String(recordTotal);
+    else if (window.getSavedCount) count.textContent = String(window.getSavedCount());
+  }
   function showSavedView() {
     sideTabSaved.classList.add("on");
     sideTabSnap.classList.remove("on");
