@@ -100,6 +100,39 @@ class TermSnapshotTests(unittest.TestCase):
         self.assertEqual(ts._safe_name('a/b\\c:d*e?"<>|'), "a_b_c_d_e_")
         self.assertEqual(ts._safe_name(""), "unknown")
 
+    def test_smart_utf8_gbk_fallback(self):
+        # 纯 UTF-8 原样返回
+        self.assertEqual(ts._smart_utf8("中文abc".encode("utf-8")), "中文abc".encode("utf-8"))
+        # 纯 GBK（"哈维尔"）重编码为 UTF-8
+        gbk = "哈维尔·瓦尔洪尔".encode("gbk")
+        self.assertEqual(ts._smart_utf8(gbk).decode("utf-8"), "哈维尔·瓦尔洪尔")
+        # 混合行：UTF-8 中文 + GBK 段共存
+        mixed = "目录:".encode("utf-8") + "摄影大师".encode("gbk") + b" /volume1"
+        self.assertEqual(ts._smart_utf8(mixed).decode("utf-8"), "目录:摄影大师 /volume1")
+        # 非法字节（GBK 首字节配不上的尾字节）替换 U+FFFD，不抛异常
+        bad = b"ok \xff\xfe end"
+        out = ts._smart_utf8(bad).decode("utf-8")
+        self.assertTrue(out.startswith("ok "))
+        # GBK 序列不含换行/ESC（行级处理安全性前提）
+        for enc in ("gbk", "gb2312"):
+            for ch in "哈维尔摄影大师":
+                b = ch.encode(enc)
+                self.assertNotIn(0x0A, b)
+                self.assertNotIn(0x1B, b)
+
+    def test_get_lines_gbk_correction(self):
+        rec = ts.Recorder(self.root, "bbbb2222", "hostB")
+        rec.write(b"082 " + "摄影大师".encode("gbk") + b" 453\nplain utf8 \xe4\xb8\xad\xe6\x96\x87\n")
+        rec.close()
+        lines, total = ts.get_lines(self.root, "hostB-bbbb2222", rec.name)
+        self.assertEqual(total, 3)  # 尾部空段
+        self.assertEqual(lines[0].decode("utf-8"), "082 摄影大师 453")
+        self.assertEqual(lines[1].decode("utf-8"), "plain utf8 中文")
+        # 搜索也能命中修正后的中文
+        res = ts.search(self.root, "hostB-bbbb2222", rec.name, "摄影大师")
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["hits"][0], 1)
+
     def test_get_lines_and_search(self):
         rec = ts.Recorder(self.root, "aaaa1111", "hostA")
         rec.write(b"first line\nERROR something\nsecond\nerror again\nlast \x1b[31mline\x1b[0m")

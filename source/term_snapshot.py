@@ -163,7 +163,105 @@ def to_text(raw: bytes) -> str:
     b = _OSC_RE.sub(b"", b)
     b = _ESC_RE.sub(b"", b)
     b = _CTRL_RE.sub(b"", b)
-    return b.decode("utf-8", "replace")
+    # v2.22.1: UTF-8 优先/GBK 回退混合解码（GBK 序列不含 ESC，清洗后再修正安全）
+    return _smart_utf8(b).decode("utf-8", "replace")
+
+
+def _gbk_run(b: bytes, start: int):
+    """从 start 起 GBK 双字节贪心解码，直到 ASCII 字节或行尾。
+
+    返回 (utf8_bytes, next_i, bad_count)；bad_count 为无法配对的 FFFD 替换数。
+    """
+    out = bytearray()
+    i, n = start, len(b)
+    bad = 0
+    while i < n:
+        c = b[i]
+        if c < 0x80:
+            break
+        if i + 1 < n and 0x40 <= b[i + 1] <= 0xFE and b[i + 1] != 0x7F:
+            try:
+                out += b[i : i + 2].decode("gbk").encode("utf-8")
+                i += 2
+                continue
+            except UnicodeDecodeError:
+                pass
+        out += b"\xef\xbf\xbd"
+        bad += 1
+        i += 1
+    return bytes(out), i, bad
+
+
+def _smart_utf8(b: bytes) -> bytes:
+    """UTF-8 优先、GBK 回退的混合字节修正。
+
+    NAS 磁盘上可能存在从 Windows 拷入的 GBK 编码文件名（ext4/btrfs 字节不透明），
+    终端输出（ls、程序报错内嵌路径等）会携带 GBK 字节序列（如 0xb9 0xfe）。
+    三级策略：
+    1. 整段合法 UTF-8：原样返回（绝大多数行，零开销）。
+    2. 非法字节占比高（>=0.3，典型为整行 GBK 路径）：整段按 GBK 严格解码。
+    3. 低占比（典型为 ASCII/UTF-8 文本中嵌入 GBK 路径段，如数据库报错行）：
+       逐段扫描，遇非法 UTF-8 时回溯本段（自最近 ASCII 起）做 GBK 贪心——
+       仅当整段可无替换解出（真实 GBK 段总被 ASCII 引号/空格包围）才采用，
+       否则保留 UTF-8 结果并对非法字节替换 U+FFFD。
+    GBK 首字节 0x81-0xFE、尾字节 0x40-0xFE（不含 0x7F）均不含 0x0A/0x1B，
+    行级处理不会截断序列、不影响 ANSI 控制。
+    """
+    try:
+        b.decode("utf-8", "strict")
+        return b
+    except UnicodeDecodeError:
+        pass
+    # 非法占比高 → 整段 GBK（典型：整行 GBK 文件名路径）
+    try:
+        decoded = b.decode("utf-8", "replace")
+        if decoded.count("\ufffd") >= 0.3 * len(decoded):
+            try:
+                return b.decode("gbk", "strict").encode("utf-8")
+            except UnicodeDecodeError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+    # 逐段：合法 UTF-8 暂缓提交；遇非法时回溯本段尝试 GBK 整段贪心
+    out = bytearray()
+    pending = bytearray()  # 本段内暂缓提交的合法 UTF-8 字节
+    i, n = 0, len(b)
+    run_open = False
+    while i < n:
+        c = b[i]
+        if c < 0x80:
+            out += pending
+            pending = bytearray()
+            out.append(c)
+            i += 1
+            run_open = False
+            continue
+        if not run_open:
+            run_open = True
+            pending = bytearray()
+        ln = 2 if c < 0xE0 else (3 if c < 0xF0 else (4 if c < 0xF5 else 1))
+        seg = b[i : i + ln]
+        try:
+            seg.decode("utf-8")
+            pending += seg
+            i += ln
+            continue
+        except (UnicodeDecodeError, ValueError):
+            pass
+        # 非法 UTF-8：回溯本段（run 起点 = i - pending 长度）尝试 GBK 整段解码
+        run_begin = i - len(pending)
+        gbk_txt, next_i, bad = _gbk_run(b, run_begin)
+        if bad == 0 and next_i > run_begin:
+            out += gbk_txt
+            i = next_i
+        else:
+            out += pending
+            out += b"\xef\xbf\xbd"
+            i += 1
+        pending = bytearray()
+        run_open = False
+    out += pending
+    return bytes(out)
 
 
 # 行数组缓存：(host, name, mtime, size) -> list[bytes]；超大段 split 一次复用
@@ -171,7 +269,11 @@ _lines_cache: dict = {}
 
 
 def get_lines(root: Path, host: str, name: str):
-    """返回 (raw 行数组 bytes, 总行数)。行以 \\n 分割（原始字节，含 ANSI）。"""
+    """返回 (行数组 bytes, 总行数)。行以 \\n 分割；已做 UTF-8 优先/GBK 回退修正。
+
+    返回的行字节保证是合法 UTF-8（GBK 序列重编码为 UTF-8），
+    xterm 回放、搜索、导出全链路中文显示一致。
+    """
     path = (root / _safe_name(host) / _safe_name(name))
     if not path.is_file() or path.suffix != ".snap":
         raise FileNotFoundError("快照不存在")
@@ -181,7 +283,8 @@ def get_lines(root: Path, host: str, name: str):
     if cached is not None:
         return cached
     raw = path.read_bytes()
-    lines = raw.split(b"\n")
+    # v2.22.1: 逐行 UTF-8/GBK 混合修正（GBK 序列不含 0x0A，行级处理安全）
+    lines = [_smart_utf8(seg) for seg in raw.split(b"\n")]
     if len(_lines_cache) > 4:
         _lines_cache.clear()
     _lines_cache[key] = (lines, len(lines))
