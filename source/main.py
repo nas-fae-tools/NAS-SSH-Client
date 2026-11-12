@@ -2579,6 +2579,17 @@ def _after_update_loaded(*_args) -> None:
 
 
 @web.middleware
+async def _no_store_page(request, handler):
+    """页面资源（/ 与 /static）禁缓存——WebView2 对无 Cache-Control 的 200 响应
+    走启发式缓存（按 Last-Modified 新鲜度，可达数天），升级 exe 后端口/源不变
+    仍会命中旧 HTML/JS，表现为"换了 exe 界面还是旧的"。"""
+    resp = await handler(request)
+    if request.path == "/" or request.path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@web.middleware
 async def _preview_update_guard(request, handler):
     if UI_PREVIEW and request.path.startswith("/api/update/"):
         if request.method == "GET" and request.path == "/api/update/status":
@@ -2593,7 +2604,7 @@ async def _preview_update_guard(request, handler):
 
 def build_app() -> web.Application:
     global _update_runtime
-    app = web.Application(middlewares=[_preview_update_guard] if UI_PREVIEW else [])
+    app = web.Application(middlewares=[_no_store_page, _preview_update_guard] if UI_PREVIEW else [_no_store_page])
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
