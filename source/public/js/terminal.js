@@ -106,6 +106,8 @@ const TermMgr = (() => {
     ws.onclose = () => {
       if (s.ws !== ws) return;
       onWsClose(s, sid);
+      // v2.22.13: 会话结束 → 刷新会话记录列表（"记录中"绿标待后台收尾完成后由轮询去除）
+      setTimeout(() => { if (window.SnapMgr) { try { SnapMgr.refreshList(); } catch (e) {} } }, 1500);
     };
     ws.onerror = () => { /* 由 onclose 统一处理重连 */ };
   }

@@ -1339,4 +1339,8 @@ body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
 .snap-toolbar .snap-gear { flex-shrink: 0; }
 /* v2.22.1: 当前会话区快照卡片——沿用普通 session-item 块样式，仅橙色圆点 + 快照徽标区分 */
 .session-item .dot.snap-dot { background: #d29922; }
+/* v2.22.13: 段仍在写入 → 绿色圆点 + "记录中"小徽标（收尾完成由轮询自动移除） */
+.session-item .dot.snap-dot-live { background: #2ea043; animation: snap-live-pulse 1.6s ease-in-out infinite; }
+@keyframes snap-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.session-item .snap-live { display: inline-block; font-size: 10px; line-height: 16px; color: #2ea043; border: 1px solid #2ea043; border-radius: 4px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
 .session-item .snap-badge { display: inline-block; font-size: 10px; line-height: 16px; color: #d29922; border: 1px solid #d29922; border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }

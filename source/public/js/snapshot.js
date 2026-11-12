@@ -338,11 +338,12 @@ const SnapMgr = (() => {
       const hostLabel = labelOf(h.dir);
       h.segs.forEach((s) => {
         const on = active === keyOf(h.dir, s.name);
+        const live = !!s.active;  // v2.22.13: 段仍在写入（会话未收尾）→ 绿色"记录中"
         html += '<li class="session-item snap-seg-card' + (on ? " active" : "") + '" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '"'
-          + ' title="' + esc(hostLabel) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + '">'
-          + '<span class="dot snap-dot"></span>'
-          + '<div class="meta"><div class="name"><span class="snap-badge">记录</span>' + esc(hostLabel) + "</div>"
-          + '<div class="sub">' + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + "</div></div>"
+          + ' title="' + esc(hostLabel) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + (live ? " · 记录中" : "") + '">'
+          + '<span class="dot snap-dot' + (live ? " snap-dot-live" : "") + '"></span>'
+          + '<div class="meta"><div class="name"><span class="snap-badge">记录</span>' + esc(hostLabel) + (live ? '<span class="snap-live">记录中</span>' : "") + "</div>"
+          + '<div class="sub">' + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + (live ? " · 记录中" : "") + "</div></div>"
           + "</li>";
       });
     });
@@ -792,6 +793,11 @@ const SnapMgr = (() => {
   }
 
   function refreshList() { loadList(); }
+  // v2.22.13: 记录视图可见时轻量轮询（5s）——"记录中"绿标随后台收尾完成自动消失，
+  // 新会话开始记录也自动出现；轮询仅在会话记录 tab 打开时进行
+  setInterval(() => {
+    if (snapViewOn && snapListEl && snapListEl.offsetParent !== null) loadList();
+  }, 5000);
   function currentKey() { return active; }
   function isSnapshotMode() { return !!active; }
   function activeInfo() {

@@ -167,6 +167,10 @@ def stats(root: Path) -> dict:
 class Recorder:
     """一次 WS 终端连接 = 一个快照段。原始字节持续 append，close 时落完成时间。"""
 
+    # v2.22.13: 正在写入的段集合（(host_dir, seg_name)），供列表"记录中"绿标；
+    # Recorder 创建时加入，封段/关闭时移除
+    ACTIVE: set = set()
+
     def __init__(self, root: Path, sid8: str, label: str):
         self.root = root
         self.dir = root / _safe_name(f"{label}-{sid8}")
@@ -189,6 +193,9 @@ class Recorder:
             raise OSError("快照文件名分配失败")
         self.bytes = 0
         self.overflowed = False
+        self._last_flush = time.time()
+        self.key = (self.dir.name, self.name)
+        Recorder.ACTIVE.add(self.key)
 
     def write(self, data: bytes) -> None:
         if not self._fh or self._fh.closed or self.overflowed:
@@ -196,11 +203,17 @@ class Recorder:
         try:
             self._fh.write(data)
             self.bytes += len(data)
+            # v2.22.13: 周期 flush（≥1s 一次）——让列表里"记录中"段的大小实时可见
+            now = time.time()
+            if now - self._last_flush >= 1.0:
+                self._fh.flush()
+                self._last_flush = now
             if self.bytes > MAX_SEG_BYTES:
                 # 异常灌屏保护：本段停止写入（文件保持有效，回看仍可用）
                 self._fh.flush()
                 self._fh.close()
                 self.overflowed = True
+                Recorder.ACTIVE.discard(self.key)
         except Exception:  # noqa: BLE001
             try:
                 self._fh.close()
@@ -208,6 +221,7 @@ class Recorder:
                 pass
 
     def close(self) -> None:
+        Recorder.ACTIVE.discard(self.key)
         try:
             if self._fh and not self._fh.closed:
                 self._fh.flush()
@@ -236,6 +250,7 @@ def list_all(root: Path) -> dict:
                 "start": f.stem,
                 "mtime": int(st.st_mtime),
                 "size": st.st_size,
+                "active": (d.name, f.name) in Recorder.ACTIVE,
             })
         if not segs:
             continue

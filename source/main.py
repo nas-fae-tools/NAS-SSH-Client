@@ -173,6 +173,37 @@ def _snap_cleanup_throttled() -> None:
     except Exception:  # noqa: BLE001
         pass
 
+
+async def _finalize_recorder(rec: "term_snapshot.Recorder", session) -> None:
+    """v2.22.13: WS 关闭后的记录收尾——SSH 仍存活时把剩余输出在后台读完再落盘。
+
+    用户关闭会话时 pump 立即退出，此时 NAS 可能还在持续输出（日志洪流），
+    直接 close 会截掉尾巴。这里继续从 stdout 读取写入记录，EOF 或超时（兜底
+    5 秒，避免卡死会话资源）后再 close。收尾期间该段保持"记录中"状态。
+    """
+    try:
+        stdout = getattr(session, "stdout", None)
+        if stdout is not None and getattr(session, "status", "") != "closed":
+            deadline = time.time() + 5.0
+            while time.time() < deadline and not rec.overflowed:
+                try:
+                    data = await asyncio.wait_for(stdout.read(8192), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
+                except (EOFError, Exception):  # noqa: BLE001
+                    break
+                if not data:
+                    break
+                rec.write(data)
+        await asyncio.sleep(0.05)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        try:
+            rec.close()
+        except Exception:  # noqa: BLE001
+            pass
+
 # UI 状态默认值：窗口尺寸、界面百分比、已保存连接高度比例、终端缓冲行数。
 # 这些值在启动时读取并注入前端；用户调整后增量持久化到 settings.json。
 _SETTINGS_DEFAULTS = {
@@ -2450,10 +2481,11 @@ async def ws_terminal(request: web.Request) -> web.Response:
             except Exception:  # noqa: BLE001
                 pass
         finally:
-            # v2.22 终端快照：WS 连接结束 = 段结束，落盘并触发节流清理
+            # v2.22.13: WS 连接结束 ≠ 段立即结束——SSH 仍存活时由 _finalize_recorder
+            # 在后台把剩余输出读完再落盘（EOF 或 5 秒兜底），防止尾巴丢失；
+            # 收尾期间该段保持"记录中"状态。之后触发节流清理。
             if snap_rec is not None:
-                snap_rec.close()
-                spawn_background(asyncio.to_thread(_snap_cleanup_throttled))
+                spawn_background(_finalize_recorder(snap_rec, session))
             try:
                 await ws.close()
             except Exception:  # noqa: BLE001
