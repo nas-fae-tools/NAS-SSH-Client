@@ -36,8 +36,30 @@ const SnapMgr = (() => {
     const s = tabs[active];
     try { s.fit.fit(); } catch (e) {}
     s.cols = Math.max(40, s.term.cols);
+    alignScrollGrid(s);
     // 已有内容时按新列宽重渲染当前页（wrap 变化 → bufMap 与高亮都需重算）
     if (s.loaded) renderPage(s);
+  }
+
+  // v2.22.10: 行网格对齐——xterm 滚动区高度含小数修正项（syncScrollArea 加了
+  // viewportH-canvasH），视口高度也非行高整数倍；两者 mod 行高余数不一致时，
+  // 滚到底底边会切进行中间（"下面有一行一半的字体"）。把视口与滚动区都钳到
+  // 行高整数倍，最大滚动量即恒为行高整数倍，底边永远落在行边界上。
+  function alignScrollGrid(s) {
+    try {
+      const vp = s.div.querySelector(".xterm-viewport");
+      const sa = s.div.querySelector(".xterm-scroll-area");
+      const rowEl = s.div.querySelector(".xterm-rows > div");
+      if (!vp || !sa || !rowEl) return;
+      const rowH = rowEl.offsetHeight || 15;
+      if (rowH < 5) return;
+      const vh = vp.clientHeight;
+      const alignedVh = Math.floor(vh / rowH) * rowH;
+      if (alignedVh > 0 && alignedVh !== vh) vp.style.height = alignedVh + "px";
+      const sh = parseInt(sa.style.height, 10) || 0;
+      const alignedSh = Math.round(sh / rowH) * rowH;
+      if (alignedSh > 0 && alignedSh !== sh) sa.style.height = alignedSh + "px";
+    } catch (e) {}
   }
   window.addEventListener("resize", () => {
     if (!active) return;
@@ -536,6 +558,7 @@ const SnapMgr = (() => {
       try { s.fit.fit(); } catch (e) {}
       s.cols = Math.max(40, s.term.cols);
       s.term.resize(s.cols, Math.max(10, s.term.rows));
+      alignScrollGrid(s);
       const chunk = await r.arrayBuffer();
       const text = TD.decode(chunk);
       const lines = text.split("\n");
