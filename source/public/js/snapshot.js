@@ -335,6 +335,9 @@ const SnapMgr = (() => {
         out.push(injectHi(lines[i], curSpec, focus));
       }
       s.bufMap = bufMap;
+      // 动态 scrollback：本页软换行后的物理行数可能远超逻辑行数（长行×窄窗口），
+      // 固定容量会裁掉页首内容导致 scrollToLine 失效——按实际物理行数扩容，整页必在缓冲内
+      try { s.term.options.scrollback = acc + 300; } catch (e) {}
       s.term.reset();
       s.term.write(out.join("\n"));
       s.loaded = true;
