@@ -1314,13 +1314,9 @@ body.focus-workspace {
 .tab.snap-tab { color: var(--muted); }
 .tab.snap-tab.active { color: var(--text); }
 .tab.snap-tab .tdot.snap { background: #d29922; }
-/* 快照激活时右侧面板遮罩 */
-#snap-shield { position: absolute; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--bg) 78%, transparent); backdrop-filter: blur(1px); }
-#snap-shield[hidden] { display: none; }
-.snap-shield-card { text-align: center; padding: 18px 26px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel-solid); }
-.snap-shield-icon { color: #d29922; font-size: 20px; margin-bottom: 6px; }
-.snap-shield-title { font-weight: 500; font-size: 14px; color: var(--text); margin-bottom: 6px; }
-.snap-shield-desc { font-size: 12px; color: var(--muted); line-height: 1.7; }
+/* 快照激活：右侧文件/设备/工具面板整块隐藏，回放铺满工作区 */
+body.snap-active .sftp-pane, body.snap-active .pane-resizer { display: none !important; }
+body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
 /* 快照回放头部搜索条（注入 terminal-pane 的 pane-head） */
 .snap-headbar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; flex-wrap: wrap; }
 .snap-headbar input { width: 170px; font-size: 11.5px; padding: 3px 8px; }

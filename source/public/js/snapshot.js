@@ -8,17 +8,31 @@ const SnapMgr = (() => {
   const tabsEl = document.getElementById("tabs");
   const titleEl = document.getElementById("term-title");
   const welcomeEl = document.getElementById("terminal-welcome");
-  const shield = document.getElementById("snap-shield");
   const snapListEl = document.getElementById("snap-list");
   const savedListEl = document.getElementById("saved-list");
   const sideTabSaved = document.getElementById("side-tab-saved");
   const sideTabSnap = document.getElementById("side-tab-snap");
 
-  const tabs = {};        // key -> { div, term, host, name, label, loaded }
+  const tabs = {};        // key -> { div, term, fit, host, name, label, loaded }
   let active = null;      // 当前激活的快照 key（null = 真实会话模式）
   let lastSession = null; // 从快照切回时恢复的会话 sid
   let headbar = null;     // 快照激活时注入 pane-head 的搜索/导出条
+  let resizeTimer = null;
   const SESSION_KEY_PREFIX = "__snap__";
+
+  // ---------- 尺寸自适应：跟随容器与窗口缩放（xterm reflow 自动重排长行） ----------
+  function refit() {
+    if (!active || !tabs[active]) return;
+    const s = tabs[active];
+    try { s.fit.fit(); } catch (e) {}
+  }
+
+  function onWindowResize() {
+    if (!active) return;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(refit, 150);
+  }
+  window.addEventListener("resize", onWindowResize);
 
   // ---------- 回放头部搜索条（注入 terminal-pane 的 pane-head） ----------
   function ensureHeadbar() {
@@ -233,18 +247,18 @@ const SnapMgr = (() => {
     markListSel(s.host, s.name);
     if (titleEl) titleEl.textContent = "快照回放（只读） — " + labelOf(s.host) + " · " + fmtStart(s.name.replace(".snap", ""));
     document.body.classList.add("snap-active");
-    if (shield) shield.hidden = false;
     const hb = ensureHeadbar();
     if (hb) hb.hidden = false;
+    // 容器就绪后自适应尺寸（首帧布局完成再 fit，避免 rows/cols 估算偏差）
+    requestAnimationFrame(() => { refit(); setTimeout(refit, 60); });
     if (!s.loaded) loadReplay(s);
   }
 
   function deactivate() {
-    // 切回真实会话：隐藏快照 div、解除遮罩与搜索条
+    // 切回真实会话：隐藏快照 div、解除快照态与搜索条
     if (active && tabs[active]) tabs[active].div.style.display = "none";
     active = null;
     document.body.classList.remove("snap-active");
-    if (shield) shield.hidden = true;
     if (headbar) headbar.hidden = true;
     if (welcomeEl) welcomeEl.hidden = false; // 有会话时随后的 render 会立即修正
     if (tabsEl) tabsEl.querySelectorAll(".snap-tab").forEach((el) => el.classList.remove("active"));
@@ -289,9 +303,10 @@ const SnapMgr = (() => {
         fontFamily: 'Consolas, "Courier New", monospace',
         theme: theme(),
       });
+      const fit = new FitAddon.FitAddon();
+      term.loadAddon(fit);
       term.open(div);
-      try { term.resize(120, Math.max(24, Math.floor(div.clientHeight / 16) || 30)); } catch (e) {}
-      tabs[key] = { div, term, host: hostDir, name, label: labelOf(hostDir), loaded: false };
+      tabs[key] = { div, term, fit, host: hostDir, name, label: labelOf(hostDir), loaded: false };
     }
     activate(key);
     renderTabs(); // 立即在顶部补出/刷新快照标签
