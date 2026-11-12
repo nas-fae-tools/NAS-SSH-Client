@@ -302,12 +302,16 @@ const SnapMgr = (() => {
   }
 
   // ---------- 分页渲染 ----------
-  async function renderPage(s) {
+  async function renderPage(s, seq) {
+    // 请求序号守卫：并发触发（快速上一处/下一处、搜索+翻页、窗口缩放）时，
+    // 后完成但已过期的响应一律丢弃，保证内容/页码/计数三者一致
+    const mySeq = (seq === undefined) ? ++s.renderSeq : seq;
     const start = s.page * PAGE;
     const statusEl = document.getElementById("snap-status");
     try {
       const r = await fetch("/api/termsnap/lines?host=" + encodeURIComponent(s.host)
         + "&name=" + encodeURIComponent(s.name) + "&start=" + start + "&count=" + PAGE);
+      if (mySeq !== s.renderSeq) return; // 已有更新请求接管，本次作废
       if (!r.ok) throw new Error("HTTP " + r.status);
       const total = r.headers.get("X-Total-Lines");
       if (total !== null) s.totalLines = parseInt(total, 10) || s.totalLines;
@@ -376,9 +380,11 @@ const SnapMgr = (() => {
 
   async function initTotal(s) {
     // 先取总行数 → 默认显示末页（最新内容在文件尾部）
+    const mySeq = ++s.renderSeq;
     try {
       const r = await fetch("/api/termsnap/lines?host=" + encodeURIComponent(s.host)
         + "&name=" + encodeURIComponent(s.name) + "&start=0&count=1");
+      if (mySeq !== s.renderSeq) return; // 期间用户已搜索/翻页，本结果过期作废
       s.totalLines = parseInt(r.headers.get("X-Total-Lines") || "0", 10) || 0;
     } catch (e) { s.totalLines = 0; }
     const totalPages = Math.max(1, Math.ceil(s.totalLines / PAGE));
@@ -493,7 +499,7 @@ const SnapMgr = (() => {
         if (atTop && ev.deltaY < 0) { wheelTimer = now; turnPage(st, -1); }
         else if (atBottom && ev.deltaY > 0) { wheelTimer = now; turnPage(st, 1); }
       }, { passive: true });
-      tabs[key] = { div, term, fit, host: hostDir, name, label: labelOf(hostDir), loaded: false, page: 0, totalLines: 0, cols: 160 };
+      tabs[key] = { div, term, fit, host: hostDir, name, label: labelOf(hostDir), loaded: false, page: 0, totalLines: 0, cols: 160, renderSeq: 0 };
     }
     activate(key);
     renderTabs();
