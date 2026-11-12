@@ -2059,13 +2059,14 @@ async def api_termsnap_npp_open(request: web.Request) -> web.Response:
 
 
 async def api_termsnap_config_get(request: web.Request) -> web.Response:
-    """读快照配置：记录开关 + IP 排除列表（精确 IP / CIDR 段）。"""
+    """读快照配置：记录开关 + IP 排除列表（精确 IP / CIDR 段）+ 容量上限 GB。"""
     return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT),
-                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT)})
+                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT),
+                    "cap_gb": term_snapshot.get_cap_gb(SNAP_ROOT)})
 
 
 async def api_termsnap_config_set(request: web.Request) -> web.Response:
-    """写快照配置：exclude_ips（数组，非法条目丢弃）/ enabled（可选）。"""
+    """写快照配置：exclude_ips（数组，非法条目丢弃）/ enabled（可选）/ cap_gb（可选）。"""
     try:
         body = await request.json()
     except Exception:  # noqa: BLE001
@@ -2073,27 +2074,36 @@ async def api_termsnap_config_set(request: web.Request) -> web.Response:
     try:
         if "exclude_ips" in body:
             clean = term_snapshot.set_exclude_ips(SNAP_ROOT, body.get("exclude_ips"))
+        if "cap_gb" in body:
+            cap_gb = term_snapshot.set_cap_gb(SNAP_ROOT, body.get("cap_gb"))
         if "enabled" in body:
             term_snapshot.set_enabled(SNAP_ROOT, bool(body.get("enabled")))
     except Exception as e:  # noqa: BLE001
         return json_err(f"保存配置失败：{e}")
     return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT),
-                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT)})
+                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT),
+                    "cap_gb": term_snapshot.get_cap_gb(SNAP_ROOT)})
 
 
 async def api_termsnap_cleanup(request: web.Request) -> web.Response:
-    """手动清理：body 可选 {"days": N}——删除 N 天前的段（默认 30）；总量 2GB 上限始终生效。"""
+    """手动清理：body 可选 {"days": N}——删除 N 天前的段（默认 30）；容量上限读配置（body 可带 cap_gb 临时覆盖）。"""
     days = None
+    cap_gb = None
     try:
         body = await request.json()
         days = int(body.get("days") or 0) or None
+        if body.get("cap_gb") is not None:
+            cap_gb = max(1, min(1024, int(body.get("cap_gb"))))
     except Exception:  # noqa: BLE001
         days = None
+        cap_gb = None
     try:
+        max_total = term_snapshot.get_cap_gb(SNAP_ROOT) * 1024 * 1024 * 1024 if cap_gb is None \
+            else cap_gb * 1024 * 1024 * 1024
         if days:
-            result = term_snapshot.cleanup(SNAP_ROOT, keep_days=max(1, min(3650, days)))
+            result = term_snapshot.cleanup(SNAP_ROOT, keep_days=max(1, min(3650, days)), max_total=max_total)
         else:
-            result = term_snapshot.cleanup(SNAP_ROOT)
+            result = term_snapshot.cleanup(SNAP_ROOT, max_total=max_total)
     except Exception as e:  # noqa: BLE001
         return json_err(f"清理失败：{e}")
     return json_ok(result)

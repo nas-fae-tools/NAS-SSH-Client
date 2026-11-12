@@ -15,7 +15,8 @@ from pathlib import Path
 
 SNAP_DIRNAME = "term-snapshots"
 KEEP_DAYS = 30
-MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB
+DEFAULT_CAP_GB = 10
+DEFAULT_CAP_BYTES = DEFAULT_CAP_GB * 1024 * 1024 * 1024  # 默认容量上限 10 GB（可配置）
 MAX_SEG_BYTES = 256 * 1024 * 1024         # 单段超 256MB 强制封段（异常灌屏保护）
 
 _CSI_RE = re.compile(rb"\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]")
@@ -67,6 +68,33 @@ def set_enabled(root: Path, enabled: bool) -> None:
     cfg = _load_cfg(root)
     cfg["enabled"] = bool(enabled)
     _cfg_path(root).write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
+
+
+def get_cap_gb(root: Path) -> int:
+    """记录容量上限（GB），配置缺省 10；允许 1-1024，非法回退默认。"""
+    try:
+        v = int(_load_cfg(root).get("cap_gb", DEFAULT_CAP_GB))
+    except (TypeError, ValueError):
+        v = DEFAULT_CAP_GB
+    return max(1, min(1024, v))
+
+
+def set_cap_gb(root: Path, cap_gb) -> int:
+    """保存容量上限（GB），返回清洗后的值。"""
+    try:
+        v = int(cap_gb)
+    except (TypeError, ValueError):
+        raise ValueError("容量上限必须是整数 GB")
+    v = max(1, min(1024, v))
+    root.mkdir(parents=True, exist_ok=True)
+    cfg = _load_cfg(root)
+    cfg["cap_gb"] = v
+    _cfg_path(root).write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
+    return v
+
+
+def get_cap_bytes(root: Path) -> int:
+    return get_cap_gb(root) * 1024 * 1024 * 1024
 
 
 def get_exclude_ips(root: Path) -> list:
@@ -130,7 +158,7 @@ def stats(root: Path) -> dict:
                 segs += 1
     except Exception:  # noqa: BLE001
         pass
-    return {"total": total, "cap": MAX_TOTAL_BYTES, "segments": segs, "hosts": hosts}
+    return {"total": total, "cap": get_cap_bytes(root), "segments": segs, "hosts": hosts}
 
 
 class Recorder:
@@ -405,8 +433,10 @@ def export_to(root: Path, host: str, name: str, dest: str) -> int:
     return len(data)
 
 
-def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = MAX_TOTAL_BYTES) -> dict:
-    """删除过期段；若总量超上限，从最旧开始删到上限以内。"""
+def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = None) -> dict:
+    """删除过期段；若总量超上限（未传入则读配置 cap_gb），从最旧开始删到上限以内。"""
+    if max_total is None:
+        max_total = get_cap_bytes(root)
     now = time.time()
     removed = 0
     segs = []  # (mtime, size, path)

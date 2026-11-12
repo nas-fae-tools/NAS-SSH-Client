@@ -23,6 +23,7 @@ const SnapMgr = (() => {
   let active = null;
   let lastSession = null;
   let snapViewOn = false;         // v2.22.3: 补声明——此前只有赋值无声明，isSnapViewOn() 在首次切视图前调用会抛 ReferenceError，炸断 app.js init（拖动监听注册不了，窗口拖不动）
+  let recordTotal = 0;            // v2.22.3: 补声明——同型坑，立即清理按钮引用时若无记录列表会抛 ReferenceError
   let headbar = null;
   let resizeTimer = null;
   let wheelTimer = 0;
@@ -122,12 +123,17 @@ const SnapMgr = (() => {
   function openConfigModal() {
     if (!snapConfigModal) return;
     snapConfigModal.classList.add("show");
+    disarmClean();
     fetch("/api/termsnap/config").then((r) => r.json()).then((j) => {
-      if (j.ok) document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+      if (!j.ok) return;
+      document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+      const capEl = document.getElementById("snap-cap-gb");
+      if (capEl) capEl.value = j.data.cap_gb || 10;
     }).catch(() => {});
   }
   function closeConfigModal() {
     if (snapConfigModal) snapConfigModal.classList.remove("show");
+    disarmClean();
   }
   if (snapGearEl) snapGearEl.addEventListener("click", openConfigModal);
   const snapConfigClose = document.getElementById("snap-config-close");
@@ -137,46 +143,57 @@ const SnapMgr = (() => {
   if (snapConfigModal) snapConfigModal.addEventListener("mousedown", (e) => {
     if (e.target === snapConfigModal) closeConfigModal(); // 点遮罩关闭（与客户端其它弹窗一致）
   });
-  // v2.22.2: 清理两段式确认——弹窗内警示条确认，不用 web confirm
+  // v2.22.3: 清理二次确认改为按钮自身状态变化（不做弹窗/警示条）——
+  // 首次点击进入确认态（变红、文字改"再次点击确认清理"），再次点击才执行；4 秒无操作或关闭弹窗自动复位。
   const snapCleanGo = document.getElementById("snap-clean-go");
-  const snapCleanConfirm = document.getElementById("snap-clean-confirm");
-  const snapCleanConfirmTxt = document.getElementById("snap-clean-confirm-txt");
-  function resetCleanConfirm() {
-    if (snapCleanConfirm) snapCleanConfirm.hidden = true;
-    if (snapCleanGo) snapCleanGo.hidden = false;
+  let cleanArmed = false, cleanArmTimer = null;
+  function disarmClean() {
+    cleanArmed = false;
+    if (cleanArmTimer) { clearTimeout(cleanArmTimer); cleanArmTimer = null; }
+    if (snapCleanGo) {
+      snapCleanGo.textContent = "立即清理";
+      snapCleanGo.classList.remove("btn-danger");
+      snapCleanGo.classList.add("btn-warn");
+    }
+  }
+  function armClean() {
+    cleanArmed = true;
+    if (snapCleanGo) {
+      snapCleanGo.textContent = "再次点击确认清理";
+      snapCleanGo.classList.remove("btn-warn");
+      snapCleanGo.classList.add("btn-danger");
+    }
+    cleanArmTimer = setTimeout(disarmClean, 4000);
   }
   if (snapCleanGo) snapCleanGo.addEventListener("click", () => {
-    const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
-    if (snapCleanConfirmTxt) snapCleanConfirmTxt.textContent = "将删除 " + days + " 天前的所有记录段（" + recordTotal + " 段中超出部分），不可恢复！";
-    if (snapCleanConfirm) snapCleanConfirm.hidden = false;
-    if (snapCleanGo) snapCleanGo.hidden = true;
+    if (!cleanArmed) { armClean(); return; }
+    disarmClean();
+    runCleanup();
   });
-  const snapCleanNo = document.getElementById("snap-clean-no");
-  if (snapCleanNo) snapCleanNo.addEventListener("click", resetCleanConfirm);
-  const snapCleanYes = document.getElementById("snap-clean-yes");
-  if (snapCleanYes) snapCleanYes.addEventListener("click", async () => {
+  async function runCleanup() {
     const days = parseInt(document.getElementById("snap-clean-days").value, 10) || 30;
-    const btn = snapCleanYes;
-    if (btn) btn.disabled = true;
+    const capEl = document.getElementById("snap-cap-gb");
+    const capGb = capEl ? (parseInt(capEl.value, 10) || 0) : 0;
+    if (snapCleanGo) snapCleanGo.disabled = true;
     try {
       const r = await fetch("/api/termsnap/cleanup", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ days }),
+        body: JSON.stringify({ days, cap_gb: capGb || undefined }),
       });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "清理失败");
       const d = j.data || {};
+      const st = (d.stats && d.stats.total) || 0;
       if (window.Status && Status.toast) {
-        Status.toast("记录清理", "清理完成：删除 " + (d.removed || 0) + " 个记录段", "ok");
+        Status.toast("记录清理", "清理完成：删除 " + (d.removed || 0) + " 个记录段，当前总量 " + (st / 1024 / 1024 / 1024).toFixed(2) + " GB", "ok");
       }
       loadList();
-      resetCleanConfirm();
     } catch (e) {
       if (window.Status && Status.toast) Status.toast("清理失败", e.message, "err");
     } finally {
-      if (btn) btn.disabled = false;
+      if (snapCleanGo) snapCleanGo.disabled = false;
     }
-  });
+  }
   const snapOpenFolder = document.getElementById("snap-open-folder");
   if (snapOpenFolder) snapOpenFolder.addEventListener("click", async () => {
     try {
@@ -192,17 +209,20 @@ const SnapMgr = (() => {
   const snapExcludeSave = document.getElementById("snap-exclude-save");
   if (snapExcludeSave) snapExcludeSave.addEventListener("click", async () => {
     const items = document.getElementById("snap-exclude").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const capEl = document.getElementById("snap-cap-gb");
+    const capGb = capEl ? parseInt(capEl.value, 10) : 0;
     try {
       const r = await fetch("/api/termsnap/config", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ exclude_ips: items }),
+        body: JSON.stringify({ exclude_ips: items, cap_gb: capGb || undefined }),
       });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "保存失败");
       document.getElementById("snap-exclude").value = (j.data.exclude_ips || []).join("\n");
+      if (capEl) capEl.value = j.data.cap_gb || 10;
       // v2.22.2: 配置更新右下角提示
       if (window.Status && Status.toast) {
-        Status.toast("会话记录设置", "配置已更新：排除 IP 共 " + (j.data.exclude_ips || []).length + " 条，新会话生效", "ok");
+        Status.toast("会话记录设置", "配置已更新：排除 IP 共 " + (j.data.exclude_ips || []).length + " 条，容量上限 " + (j.data.cap_gb || 10) + " GB，新会话生效", "ok");
       }
     } catch (e) {
       if (window.Status && Status.toast) Status.toast("保存失败", e.message, "err");
