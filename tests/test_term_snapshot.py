@@ -1,0 +1,105 @@
+"""v2.22 终端快照模块单测：Recorder / list_all / to_text / cleanup / 开关。"""
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "source"))
+import term_snapshot as ts  # noqa: E402
+
+
+class TermSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="termsnap-test-"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_recorder_write_and_close(self):
+        rec = ts.Recorder(self.root, "abcd1234", "kfnas-6800 (.33)")
+        rec.write(b"hello ")
+        rec.write(b"\x1b[31mworld\x1b[0m\r\n")
+        rec.close()
+        raw = rec.path.read_bytes()
+        self.assertEqual(raw, b"hello \x1b[31mworld\x1b[0m\r\n")
+        self.assertEqual(rec.path.parent.name, "kfnas-6800 (.33)-abcd1234")
+        self.assertTrue(rec.name.endswith(".snap"))
+
+    def test_recorder_zero_bytes_removed_on_close(self):
+        rec = ts.Recorder(self.root, "abcd1234", "host")
+        rec.close()
+        self.assertFalse(rec.path.exists())
+
+    def test_recorder_overflow_protection(self):
+        rec = ts.Recorder(self.root, "abcd1234", "host")
+        chunk = b"x" * (1024 * 1024)
+        for _ in range(ts.MAX_SEG_BYTES // (1024 * 1024) + 1):
+            rec.write(chunk)
+        rec.close()
+        self.assertTrue(rec.overflowed)
+        self.assertLessEqual(rec.path.stat().st_size, ts.MAX_SEG_BYTES + 1024 * 1024)
+
+    def test_list_all_groups_and_sorts(self):
+        r1 = ts.Recorder(self.root, "aaaa1111", "hostA")
+        r1.write(b"one")
+        r1.close()
+        time.sleep(0.02)
+        r2 = ts.Recorder(self.root, "aaaa1111", "hostA")
+        r2.write(b"two")
+        r2.close()
+        r3 = ts.Recorder(self.root, "bbbb2222", "hostB")
+        r3.write(b"three")
+        r3.close()
+        data = ts.list_all(self.root)
+        hosts = {h["dir"]: h for h in data["hosts"]}
+        self.assertEqual(len(hosts), 2)
+        self.assertEqual(len(hosts["hostA-aaaa1111"]["segs"]), 2)
+        # 最新段排前
+        segs = hosts["hostA-aaaa1111"]["segs"]
+        self.assertTrue(segs[0]["start"] >= segs[1]["start"])
+        self.assertEqual(data["stats"]["segments"], 3)
+
+    def test_to_text_strips_ansi(self):
+        raw = b"\x1b[32mPASSED\x1b[0m  plain\r\n\x1b[1;33mwarn\x1b[0m\tx\x07"
+        text = ts.to_text(raw)
+        self.assertIn("PASSED", text)
+        self.assertIn("warn", text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+
+    def test_enabled_toggle_default_on(self):
+        self.assertTrue(ts.is_enabled(self.root))
+        ts.set_enabled(self.root, False)
+        self.assertFalse(ts.is_enabled(self.root))
+        ts.set_enabled(self.root, True)
+        self.assertTrue(ts.is_enabled(self.root))
+
+    def test_cleanup_by_age(self):
+        rec = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec.write(b"old")
+        rec.close()
+        old = time.time() - (ts.KEEP_DAYS + 1) * 86400
+        os.utime(rec.path, (old, old))
+        rec2 = ts.Recorder(self.root, "aaaa1111", "hostA")
+        rec2.write(b"new")
+        rec2.close()
+        result = ts.cleanup(self.root)
+        self.assertEqual(result["removed"], 1)
+        self.assertTrue(rec2.path.exists())
+        self.assertFalse(rec.path.exists())
+
+    def test_read_raw_rejects_traversal(self):
+        with self.assertRaises(Exception):
+            ts.read_raw(self.root, "..%2F..", "x.snap")
+
+    def test_safe_name(self):
+        # 连续非法字符合并为单个下划线
+        self.assertEqual(ts._safe_name('a/b\\c:d*e?"<>|'), "a_b_c_d_e_")
+        self.assertEqual(ts._safe_name(""), "unknown")
+
+
+if __name__ == "__main__":
+    unittest.main()

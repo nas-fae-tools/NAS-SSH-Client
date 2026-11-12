@@ -1277,3 +1277,23 @@ body.focus-workspace {
   .focus-workspace .pane-tab-indicator, .focus-workspace .pane-tabs .pane-tab { transition: none; }
   .focus-workspace .saved-item .actions { transition: none; }
 }
+
+/* v2.22: 终端快照模块 */
+.ts-wrap { display: flex; gap: 12px; height: 100%; min-height: 420px; }
+.ts-side { width: 230px; flex-shrink: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow-y: auto; padding: 6px 0; }
+.ts-host { padding: 9px 12px 3px; font-weight: 500; font-size: 12.5px; color: var(--text); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.ts-seg { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px 6px 20px; cursor: pointer; font-size: 12px; color: var(--text); border-left: 2px solid transparent; }
+.ts-seg:hover { background: var(--hover); }
+.ts-seg.on { background: var(--hover); border-left-color: var(--primary); }
+.ts-seg .ts-t { font-family: Consolas, "Courier New", monospace; }
+.ts-dim { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.ts-empty { color: var(--muted); font-size: 12.5px; line-height: 1.7; padding: 14px 12px; }
+.ts-loading { color: var(--muted); font-size: 12.5px; padding: 14px 12px; }
+.ts-main { flex: 1; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.ts-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; background: var(--panel); }
+.ts-bar input#ts-q { flex: 0 0 200px; font-size: 12px; }
+.ts-ck { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }
+.ts-stat { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.ts-term { flex: 1; min-height: 0; position: relative; background: #0d1117; overflow: hidden; }
+.ts-term .xterm { height: 100%; }
+.ts-status { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); background: var(--panel); }

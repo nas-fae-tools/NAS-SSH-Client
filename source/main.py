@@ -26,6 +26,7 @@ if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--update-he
 
 from update_runtime import UpdateRuntime
 from updater import UpdateError, pe_version, write_health
+import term_snapshot  # v2.22 终端快照：持续记录终端输出供回看
 
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
 from aiohttp import web, WSMsgType
@@ -154,6 +155,21 @@ def _app_data_dir() -> Path:
 SAVED_CONN_FILE = _app_data_dir() / "saved_connections.json"
 THEME_FILE = _app_data_dir() / "theme.json"
 SETTINGS_FILE = _app_data_dir() / "settings.json"
+
+# v2.22 终端快照存储根目录
+SNAP_ROOT = _app_data_dir() / term_snapshot.SNAP_DIRNAME
+_snap_last_cleanup = [0.0]  # 清理节流：至少间隔 10 分钟
+
+
+def _snap_cleanup_throttled() -> None:
+    now = time.time()
+    if now - _snap_last_cleanup[0] < 600:
+        return
+    _snap_last_cleanup[0] = now
+    try:
+        term_snapshot.cleanup(SNAP_ROOT)
+    except Exception:  # noqa: BLE001
+        pass
 
 # UI 状态默认值：窗口尺寸、界面百分比、已保存连接高度比例、终端缓冲行数。
 # 这些值在启动时读取并注入前端；用户调整后增量持久化到 settings.json。
@@ -1894,6 +1910,54 @@ async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+# ---- v2.22 终端快照 API ----
+
+async def api_termsnap_list(request: web.Request) -> web.Response:
+    """快照总览：按主机分组的时段列表 + 统计 + 开关状态。"""
+    return json_ok(term_snapshot.list_all(SNAP_ROOT))
+
+
+async def api_termsnap_raw(request: web.Request) -> web.Response:
+    """快照原始字节（含 ANSI），前端只读 xterm 回放直接 write。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    try:
+        raw = term_snapshot.read_raw(SNAP_ROOT, host, name)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    return web.Response(body=raw, content_type="application/octet-stream")
+
+
+async def api_termsnap_text(request: web.Request) -> web.Response:
+    """ANSI 清洗后的纯文本，供搜索/复制/导出。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    try:
+        raw = term_snapshot.read_raw(SNAP_ROOT, host, name)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    return web.json_response({"ok": True, "text": term_snapshot.to_text(raw)})
+
+
+async def api_termsnap_toggle(request: web.Request) -> web.Response:
+    """读取或设置快照记录开关。"""
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return json_err("请求体不是合法 JSON")
+        enabled = bool(body.get("enabled", True))
+        term_snapshot.set_enabled(SNAP_ROOT, enabled)
+        boot_log(f"终端快照记录开关：{'开' if enabled else '关'}")
+    return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT)})
+
+
+async def api_termsnap_cleanup(request: web.Request) -> web.Response:
+    """手动触发清理（保留 30 天 + 总量 2GB）。"""
+    result = term_snapshot.cleanup(SNAP_ROOT)
+    return json_ok(result)
+
+
 async def api_btrfs_balance_start(request: web.Request) -> web.Response:
     """后台启动 btrfs balance：dusage 必填（1-100），musage=1 时同步平衡元数据，full=1 全量。"""
     mount = request.query.get("mount", "")
@@ -2083,6 +2147,17 @@ async def ws_terminal(request: web.Request) -> web.Response:
     stderr_chunks: list[bytes] = []
     boot_log(f"terminal {sid[:8]}: shell 已启动，准备双向转发（auto_sudo={session.auto_sudo}）")
 
+    # v2.22 终端快照：shell 启动成功即开一段持续记录（原始字节 append）
+    snap_rec = None
+    if term_snapshot.is_enabled(SNAP_ROOT):
+        try:
+            label = (session.name or session.host or "unknown").strip()
+            snap_rec = term_snapshot.Recorder(SNAP_ROOT, sid[:8], label)
+            boot_log(f"terminal {sid[:8]}: 快照记录开始 {label} / {snap_rec.name}")
+        except Exception as e:  # noqa: BLE001
+            boot_log(f"terminal {sid[:8]}: 快照记录启动失败（不影响终端）：{e!r}")
+            snap_rec = None
+
     # 自动 sudo -i：改为「提示符驱动」——先发 `sudo -i`，再在输出流里检测到
     # `[sudo] password` 提示后才注入登录密码。不再使用固定延时，避免绿联 NAS
     # sudo 提示节奏对不上时密码发早/发晚导致 sudo 失败、shell 退出、终端秒断。
@@ -2178,6 +2253,9 @@ async def ws_terminal(request: web.Request) -> web.Response:
                     break
                 if data:
                     shell_bytes += len(data)
+                    # v2.22 终端快照：tee 一份原始字节到本地（同线程同步写，开销极小）
+                    if snap_rec is not None:
+                        snap_rec.write(data)
                     # 首次收到真实 shell 输出：连接真正可用，立即推送一次设备信息
                     if not devinfo["requested"]:
                         devinfo["requested"] = True
@@ -2210,6 +2288,10 @@ async def ws_terminal(request: web.Request) -> web.Response:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # v2.22 终端快照：WS 连接结束 = 段结束，落盘并触发节流清理
+            if snap_rec is not None:
+                snap_rec.close()
+                spawn_background(asyncio.to_thread(_snap_cleanup_throttled))
             try:
                 await ws.close()
             except Exception:  # noqa: BLE001
@@ -2407,6 +2489,13 @@ def build_app() -> web.Application:
     app.router.add_get("/api/btrfs/info", api_btrfs_info)
     app.router.add_get("/api/btrfs/overview", api_btrfs_overview)  # v1.81 每卷健康度 + balance 进度总览
     app.router.add_get("/api/btrfs/balance/overview", api_btrfs_balance_overview)  # v2.14 轻量 balance 总览（20s watch）
+    # v2.22 终端快照
+    app.router.add_get("/api/termsnap/list", api_termsnap_list)
+    app.router.add_get("/api/termsnap/raw", api_termsnap_raw)
+    app.router.add_get("/api/termsnap/text", api_termsnap_text)
+    app.router.add_get("/api/termsnap/toggle", api_termsnap_toggle)
+    app.router.add_post("/api/termsnap/toggle", api_termsnap_toggle)
+    app.router.add_post("/api/termsnap/cleanup", api_termsnap_cleanup)
     app.router.add_post("/api/btrfs/balance/start", api_btrfs_balance_start)
     app.router.add_get("/api/btrfs/balance/status", api_btrfs_balance_status)
     app.router.add_post("/api/btrfs/balance/cancel", api_btrfs_balance_cancel)
