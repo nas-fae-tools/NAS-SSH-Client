@@ -1,4 +1,4 @@
-"""八主题专项回归：仅用标准库与真实源码 AST，不导入 main、不启动 GUI/服务。"""
+"""十一主题专项回归：仅用标准库与真实源码 AST，不导入 main、不启动 GUI/服务。"""
 import ast
 import asyncio
 import copy
@@ -17,9 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / 'source/main.py'
 PUBLIC = ROOT / 'source/public'
 THEMES = {'light', 'dark', 'carbonfox', 'kanagawa', 'rosepine',
-          'edge', 'obsidian', 'porcelain'}
+          'edge', 'obsidian', 'porcelain', 'linen', 'mist', 'sage'}
 DARK = {'dark', 'carbonfox', 'kanagawa', 'rosepine', 'obsidian'}
-LIGHT = {'light', 'edge', 'porcelain'}
+LIGHT = {'light', 'edge', 'porcelain', 'linen', 'mist', 'sage'}
 MIGRATION = {
     'catppuccin': 'carbonfox', 'dracula': 'carbonfox', 'nord': 'carbonfox',
     'tokyonight': 'carbonfox', 'teal': 'carbonfox',
@@ -138,14 +138,14 @@ class ThemePersistenceTests(unittest.TestCase):
         # 重建函数全局命名空间，确保不是内存缓存伪装重启读取。
         return theme_namespace(self.path)['_load_theme']()
 
-    def test_exact_eight_names_and_eight_legacy_mappings(self):
+    def test_exact_eleven_names_and_eight_legacy_mappings(self):
         self.assertEqual(self.ns['_THEME_NAMES'], THEMES)
         self.assertEqual(self.ns['_THEME_MIGRATION'], MIGRATION)
-        self.assertEqual(len(THEMES), 8)
+        self.assertEqual(len(THEMES), 11)
         self.assertEqual(len(MIGRATION), 8)
         self.assertTrue(THEMES.isdisjoint(MIGRATION))
 
-    def test_all_eight_theme_names_survive_save_and_restart(self):
+    def test_all_theme_names_survive_save_and_restart(self):
         for name in sorted(THEMES):
             with self.subTest(theme=name):
                 self.ns['WindowApi']().set_theme(name)
@@ -227,21 +227,21 @@ class FrontendThemeTests(unittest.TestCase):
         cls.palettes, _ = js_constant(cls.terminal, 'TERM_THEMES', r'\{.*?\}')
         cls.rules = css_rules(cls.css)
 
-    def test_dropdown_css_js_backend_and_terminal_have_same_exact_eight(self):
+    def test_dropdown_css_js_backend_and_terminal_have_same_exact_eleven(self):
         parser = ThemeSelect(self.html)
         self.assertEqual(parser.count, 1)
-        self.assertEqual(len(parser.options), 8)
+        self.assertEqual(len(parser.options), 11)
         self.assertEqual(set(parser.options), THEMES)
         roots = [selector for selector, _ in self.rules
                  if selector == ':root' or re.fullmatch(r'\[data-theme="[\w-]+"\]', selector)]
-        self.assertEqual(len(roots), 8)
+        self.assertEqual(len(roots), 11)
         self.assertEqual(set(roots), {':root'} | {f'[data-theme="{t}"]' for t in THEMES - {'light'}})
         self.assertEqual(set(re.findall(r'\[data-theme="([\w-]+)"\]', self.css)), THEMES - {'light'})
         dark, _ = js_constant(self.app, 'DARK_THEMES', r'\[.*?\]')
         light, _ = js_constant(self.app, 'LIGHT_THEMES', r'\[.*?\]')
         self.assertEqual(set(dark), DARK)
         self.assertEqual(set(light), LIGHT)
-        self.assertEqual(len(dark) + len(light), 8)
+        self.assertEqual(len(dark) + len(light), 11)
         self.assertTrue(set(dark).isdisjoint(light))
         self.assertEqual(set(self.palettes), THEMES)
         self.assertEqual(ast.literal_eval(assignment(tree(), '_THEME_NAMES').value), THEMES)
@@ -268,7 +268,7 @@ class FrontendThemeTests(unittest.TestCase):
                 if node.value in MIGRATION:
                     self.fail(f'迁移表外残留旧主题常量：{node.value}，行 {node.lineno}')
 
-    def test_six_new_terminal_palettes_have_full_ansi_and_match_ui(self):
+    def test_custom_terminal_palettes_have_full_ansi_and_match_ui(self):
         for name in THEMES - {'light', 'dark'}:
             with self.subTest(theme=name):
                 palette = self.palettes[name]

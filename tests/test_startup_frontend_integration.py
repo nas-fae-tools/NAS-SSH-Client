@@ -154,7 +154,7 @@ class StartupFrontendIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         async def fixture(request):
             data = {'/api/health': {'status': 'ok'}, '/api/version': {'short': '2.15.1', 'full': '2.15.1'},
-                    '/api/sessions': [], '/api/saved': []}[request.path]
+                    '/api/sessions': [], '/api/saved': [], '/api/termsnap/list': {'hosts': []}}[request.path]
             return web.json_response({'ok': True, 'data': data})
 
         async def favicon(request):
@@ -193,7 +193,7 @@ class StartupFrontendIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 app.router.add_get('/', index)
                 app.router.add_get('/favicon.ico', favicon)
                 app.router.add_get('/fixture/latest.json', manifest)
-                for route in ['/api/health', '/api/version', '/api/sessions', '/api/saved']:
+                for route in ['/api/health', '/api/version', '/api/sessions', '/api/saved', '/api/termsnap/list']:
                     app.router.add_get(route, fixture)
                 app.router.add_static('/static/', ROOT / 'source/public', follow_symlinks=False)
                 app.router.add_route('*', '/{tail:.*}', forbidden)

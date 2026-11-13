@@ -2,15 +2,17 @@
 
 - 捕获点：main.py 的 pump_ssh_to_ws（stdout→WS 转发处 tee 一份原始字节）
 - 存储：<数据根>/term-snapshots/<主机标签>-<sid8>/<yyyymmdd-HHMMSS>.snap（纯原始字节，含 ANSI）
-- 回放：前端只读 xterm 直接 write 原始字节，颜色/排版完整还原
+- 查看：独立只读文本，ANSI 清洗后保留行号，支持逐处高亮
 - 搜索/导出：ANSI 清洗为纯文本（read_text），前端高亮定位 + Blob 下载
 - 清理：保留 30 天 + 总量 2GB，超限删最旧段
 - 开关：term-snapshots/config.json {"enabled": true}，默认开
 """
+import asyncio
 import json
 import os
 import re
 import time
+import regex as text_regex
 from pathlib import Path
 
 SNAP_DIRNAME = "term-snapshots"
@@ -165,11 +167,12 @@ def stats(root: Path) -> dict:
 
 
 class Recorder:
-    """一次 WS 终端连接 = 一个快照段。原始字节持续 append，close 时落完成时间。"""
+    """原始字节写入器；SessionRecording 将多次连接串接到同一文件。"""
 
     # v2.22.13: 正在写入的段集合（(host_dir, seg_name)），供列表"记录中"绿标；
     # Recorder 创建时加入，封段/关闭时移除
     ACTIVE: set = set()
+    PINNED: set = set()  # 临时会话尚未关闭：断线期间也不得被清理掉。
 
     def __init__(self, root: Path, sid8: str, label: str):
         self.root = root
@@ -215,6 +218,7 @@ class Recorder:
                 self.overflowed = True
                 Recorder.ACTIVE.discard(self.key)
         except Exception:  # noqa: BLE001
+            Recorder.ACTIVE.discard(self.key)
             try:
                 self._fh.close()
             except Exception:  # noqa: BLE001
@@ -230,6 +234,92 @@ class Recorder:
                 self.path.unlink(missing_ok=True)
         except Exception:  # noqa: BLE001
             pass
+
+    def resume(self) -> bool:
+        if self.overflowed:
+            return False
+        # 只重开本对象自己创建的路径；外部删除后不新建另一段，也不覆盖已有字节。
+        self._fh = self.path.open("ab")
+        self.bytes = self.path.stat().st_size
+        self._last_flush = time.time()
+        Recorder.ACTIVE.add(self.key)
+        return True
+
+
+class SessionRecording:
+    """与临时会话同寿命；连接之间保留文件身份，串行收尾以隔离迟到的旧 WS。"""
+    def __init__(self, root: Path, sid: str, label: str):
+        self.root, self.sid, self.label = root, sid, label
+        self.recorder = None
+        self._lock = asyncio.Lock()
+        self._owner = None
+        self._closing = False
+        self._claim = 0
+        self._started = False
+        self._interrupted = None
+        self._endpoint = ""
+        self.finished = False
+
+    async def acquire(self) -> None:
+        self._claim += 1
+        claim = self._claim
+        owner = self._owner
+        if (owner is not None and owner is not asyncio.current_task()
+                and not owner.done() and not owner.cancelling() and not self._closing):
+            owner.cancel()
+        await self._lock.acquire()
+        if self.finished or claim != self._claim:
+            self._lock.release()
+            raise ValueError("会话已关闭或已被新的终端连接接替")
+        self._owner = asyncio.current_task()
+        self._closing = False
+
+    def begin_cleanup(self) -> None:
+        # 新桥接可中止转发，但不能再次打断已开始的末尾输出保存。
+        if self._owner is asyncio.current_task():
+            self._closing = True
+
+    def begin(self, endpoint: str, enabled: bool = True):
+        if not enabled or self.finished:
+            return None
+        if self.recorder is None:
+            self.recorder = Recorder(self.root, self.sid[:8], self.label)
+            Recorder.PINNED.add(self.recorder.key)
+        elif not self.recorder.resume():
+            return None
+        endpoint = re.sub(r'[\x00-\x1f\x7f]', ' ', endpoint)
+        if self._interrupted:
+            self.recorder.write(("\r\n[SSH 重新连接 · " + time.strftime("%Y-%m-%d %H:%M:%S")
+                + " · " + self._endpoint + " → " + endpoint + "]\r\n").encode("utf-8"))
+            self.recorder._fh.flush()
+        self._endpoint = endpoint
+        self._started = True
+        return self.recorder
+
+    def release(self) -> None:
+        # 仅持有者收尾，晚到的旧连接不能关闭新连接的记录文件。
+        if self._owner is not asyncio.current_task():
+            return
+        try:
+            if self._started:
+                self._interrupted = time.strftime("%Y-%m-%d %H:%M:%S")
+                event = "会话已关闭" if self.finished else "连接中断"
+                self.recorder.write(("\r\n[SSH " + event + " · " + self._interrupted
+                    + " · " + self._endpoint + "]\r\n").encode("utf-8"))
+                self.recorder.close()
+        finally:
+            self._started = False
+            if self.finished and self.recorder:
+                Recorder.PINNED.discard(self.recorder.key)
+            self._owner = None
+            self._closing = False
+            self._lock.release()
+
+    def finish(self) -> None:
+        self.finished = True
+        if self.recorder and not self._lock.locked():
+            self.recorder.close()
+            Recorder.PINNED.discard(self.recorder.key)
 
 
 def list_all(root: Path) -> dict:
@@ -391,7 +481,7 @@ def get_lines(root: Path, host: str, name: str):
     if not path.is_file() or path.suffix != ".snap":
         raise FileNotFoundError("快照不存在")
     st = path.stat()
-    key = (host, name, int(st.st_mtime), st.st_size)
+    key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
     cached = _lines_cache.get(key)
     if cached is not None:
         return cached
@@ -404,38 +494,61 @@ def get_lines(root: Path, host: str, name: str):
     return lines, len(lines)
 
 
-def search(root: Path, host: str, name: str, q: str, regex: bool = False, limit: int = 20000) -> dict:
-    """全量行搜索。
+def text_page(root: Path, host: str, name: str, start=0, count=1000) -> dict:
+    """显示与搜索使用同一种 ANSI 清洗、编码和行号；不执行终端控制序列。"""
+    lines, total = get_lines(root, host, name)
+    last_page = max(0, (total - 1) // count) * count
+    start = last_page if start < 0 else min(start, last_page)
+    return {"lines": [to_text(ln) for ln in lines[start:start + count]],
+            "start": start, "total_lines": total}
 
-    - regex=False：空格分隔多关键字，行内全部命中才算匹配（AND，大小写不敏感）。
-      例："app serv" 会命中含 app_serv 的行（行里同时含 app 与 serv 两个子串）。
-    - regex=True：整串按正则解释（大小写不敏感），无效正则抛 ValueError。
-    - hits：命中行号数组（1-based，升序，最多 limit 条）；total：真实命中总数（可能大于 limit）。
+
+def search(root: Path, host: str, name: str, q: str, regex: bool = False,
+           limit: int = 20000, case_sensitive: bool = False, timeout: float = 2.0) -> dict:
+    """逐处查找可见文本。普通模式保留空格，正则按 Unicode 解释。
+
+    matches 的 start/end 是 UTF-16 偏移，直接对应浏览器 String.slice。
+    hits/total 保留命中行统计；match_total 为逐处统计。正则有总时间预算，
+    concurrent=True 释放 GIL，恶意回溯不会阻塞 SSH 所在的事件循环。
     """
-    lines, _total = get_lines(root, host, name)
-    if regex:
-        if not q.strip():
-            return {"total": 0, "hits": [], "total_lines": _total, "limited": False}
+    if len(q) > 4096:
+        raise ValueError("搜索内容过长（最多 4096 个字符）")
+    try:
+        rx = text_regex.compile(q if regex else text_regex.escape(q),
+                                0 if case_sensitive else text_regex.IGNORECASE)
+    except text_regex.error as e:
+        raise ValueError(f"正则表达式无效：{e}") from e
+    lines, total_lines = get_lines(root, host, name)
+    hits, matches = [], []
+    hit_total = match_total = 0
+    deadline = time.monotonic() + timeout
+    if q:
         try:
-            rx = re.compile(q.encode("utf-8", "ignore"), re.I)
-        except re.error as e:  # noqa: BLE001
-            raise ValueError(f"正则表达式无效：{e}") from e
-        hit_idx = [i for i, ln in enumerate(lines) if rx.search(ln)]
-    else:
-        kws = [k.encode("utf-8", "ignore").lower() for k in q.split() if k]
-        if not kws:
-            return {"total": 0, "hits": [], "total_lines": _total, "limited": False}
-        hit_idx = []
-        for i, ln in enumerate(lines):
-            low = ln.lower()
-            if all(k in low for k in kws):
-                hit_idx.append(i)
-    return {
-        "total": len(hit_idx),
-        "hits": [i + 1 for i in hit_idx[:limit]],
-        "total_lines": _total,
-        "limited": len(hit_idx) > limit,
-    }
+            for i, raw in enumerate(lines):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError
+                line = to_text(raw)
+                found = False
+                for match in rx.finditer(line, timeout=remaining, concurrent=True):
+                    if time.monotonic() > deadline:
+                        raise TimeoutError
+                    if not found:
+                        hit_total += 1
+                        if len(hits) < limit:
+                            hits.append(i + 1)
+                        found = True
+                    match_total += 1
+                    if len(matches) < limit:
+                        start, end = match.span()
+                        matches.append({"line": i + 1,
+                                        "start": len(line[:start].encode("utf-16-le")) // 2,
+                                        "end": len(line[:end].encode("utf-16-le")) // 2})
+        except TimeoutError as e:
+            raise ValueError("搜索超时，请缩短记录范围或简化表达式") from e
+    return {"total": hit_total, "hits": hits, "matches": matches,
+            "match_total": match_total, "total_lines": total_lines,
+            "limited": match_total > len(matches)}
 
 
 def export_to(root: Path, host: str, name: str, dest: str) -> int:
@@ -472,16 +585,18 @@ def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = None) -> di
     segs.sort(key=lambda x: x[0])
     total = sum(s for _, s, _ in segs)
     for mtime, size, path in segs:
+        if (path.parent.name, path.name) in Recorder.PINNED | Recorder.ACTIVE:
+            continue
         expired = mtime < now - keep_days * 86400
         over = total > max_total
         if not expired and not over:
             break
         try:
-            total -= size
             path.unlink()
         except OSError:
             continue
         removed += 1
+        total -= size
     # 空目录顺手清掉
     for d in dirs:
         try:

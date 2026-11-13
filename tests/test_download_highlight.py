@@ -16,9 +16,22 @@ ACTIVE = BUTTON + ':active:not(:disabled)'
 FOCUS = BUTTON + ':focus-visible'
 DISABLED = BUTTON + ':disabled'
 SELECTORS = {BUTTON, HOVER, ACTIVE, FOCUS, DISABLED}
-NEW_THEME_SCOPE = (':is([data-theme="carbonfox"],[data-theme="kanagawa"],'
+LEGACY_THEME_SCOPE = (':is([data-theme="carbonfox"],[data-theme="kanagawa"],'
                    '[data-theme="rosepine"],[data-theme="edge"],'
                    '[data-theme="obsidian"],[data-theme="porcelain"]) ')
+NEW_THEME_SCOPE = LEGACY_THEME_SCOPE.replace(']) ', '],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) ')
+SOFT_THEME_ROOTS = {'[data-theme="linen"]', '[data-theme="mist"]', '[data-theme="sage"]'}
+FEATURE_BUTTON_RULES = {
+    '#body-tool .tool-actions > .btn:not(.ibtn)': {'flex': '1 1 160px', 'white-space': 'normal'},
+    '.snap-headbar .btn': {'white-space': 'nowrap', 'flex-shrink': '0'},
+    '.snap-headbar .btn.on': {'border-color': 'var(--primary)',
+        'background': 'color-mix(in srgb, var(--primary) 16%, var(--panel-solid))'},
+}
+
+
+def legacy_theme_selector(selector):
+    return selector.replace(NEW_THEME_SCOPE.strip(), LEGACY_THEME_SCOPE.strip())
+
 # 已审查的新主题规则仅在 :not 中提及下载按钮，必须逐条锁定而非忽略主题覆盖。
 THEME_EXCLUSIONS = {
     NEW_THEME_SCOPE + '.btn-primary:not(:where(.btn-danger, #update-download))':
@@ -320,10 +333,12 @@ class DownloadHighlightTests(unittest.TestCase):
     def test_reviewed_eight_theme_variable_snapshot(self):
         # 八个根规则、旧 WebView2 的语义状态实色回退及支持混色时的增强块。
         # dark/light 与 git HEAD 的逐项比较由 test_ui_themes 单独锁定。
-        themes = [(selector, {name: value for name, value in declarations.items()
+        # New soft palettes have separate contrast/persistence tests. Preserve the
+        # reviewed eight-theme digest after removing only the three new scopes.
+        themes = [(legacy_theme_selector(selector), {name: value for name, value in declarations.items()
                               if name.startswith('--')})
                   for selector, declarations in self.legacy_rules
-                  if any(name.startswith('--') for name in declarations)]
+                  if any(name.startswith('--') for name in declarations) and selector not in SOFT_THEME_ROOTS]
         self.assertEqual(len(themes), 10)
         self.assertEqual(digest(themes),
                          '6e5a500055a3c3b0e2de23fc2e33f3856ad1aa8f3568c70a16700fad9c9a90ba')
@@ -340,8 +355,11 @@ class DownloadHighlightTests(unittest.TestCase):
             'white-space': 'nowrap', 'padding': '6px 9px', 'font-size': '13px'})
         # Customer-copy toast adds its own click target without changing existing buttons.
         self.assertEqual(self.rule('.toast .t-actions .btn', exact=True), {'min-height': '32px'})
-        buttons = [(selector, declarations) for selector, declarations in self.legacy_rules
-                   if ('btn' in selector or 'button' in selector) and selector != '.toast .t-actions .btn']
+        for selector, expected in FEATURE_BUTTON_RULES.items():
+            self.assertEqual(self.rule(selector, exact=True), expected)
+        buttons = [(legacy_theme_selector(selector), declarations) for selector, declarations in self.legacy_rules
+                   if ('btn' in selector or 'button' in selector) and selector != '.toast .t-actions .btn'
+                   and selector not in FEATURE_BUTTON_RULES]
         self.assertEqual(len(buttons), 39)
         self.assertEqual(digest(buttons),
                          '9de890801d43aee85455c5d6dd4834e8da03c79c7a946752d22d72f65cf841c3')

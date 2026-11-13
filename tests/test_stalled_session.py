@@ -272,6 +272,7 @@ class RealHttpAndTerminalTests(unittest.IsolatedAsyncioTestCase):
         old = await self.client.ws_connect('/ws/terminal?sid=one')
         old_writer = self.session.stdin
         current = await self.client.ws_connect('/ws/terminal?sid=one')
+        await self.wait_until(lambda: self.session.stdin is not None and self.session.stdin is not old_writer)
         current_writer = self.session.stdin
         await old.close()
         await asyncio.sleep(0.02)

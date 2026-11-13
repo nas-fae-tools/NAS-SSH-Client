@@ -103,7 +103,7 @@ async function scenario(mode, root) {
       return route.abort('blockedbyclient');
     }
     if (integrated) {
-      const allowed = ['/', '/favicon.ico', '/api/health', '/api/version', '/api/saved', '/api/sessions', '/api/update/status'];
+      const allowed = ['/', '/favicon.ico', '/api/health', '/api/version', '/api/saved', '/api/sessions', '/api/update/status', '/api/termsnap/list'];
       if (!allowed.includes(url.pathname) && !url.pathname.startsWith('/static/')) {
         s.violations.push('未知路由: ' + url.pathname); return route.abort('blockedbyclient');
       }
@@ -115,6 +115,7 @@ async function scenario(mode, root) {
         case '/api/health': data = { status: 'ok' }; break;
         case '/api/version': data = { short: current, full: current }; break;
         case '/api/sessions': case '/api/saved': data = []; break;
+        case '/api/termsnap/list': data = {hosts:[]}; break;
         case '/api/update/status':
           if (firstAt === undefined) {
             firstAt = performance.now();

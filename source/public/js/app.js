@@ -635,7 +635,7 @@
   }
   // v2.22.1: 快照激活/关闭时由 SnapMgr 调用，同步左下角当前会话卡片
   window.renderSessionsUI = render;
-  // v2.22.2: 数量联动——SnapMgr 切回历史连接视图时取历史连接数
+  // 历史连接总数独立于当前侧栏视图与筛选条件。
   window.getSavedCount = () => savedConns.length;
 
   // 原生关闭请求先进入主题弹窗；一次性凭据由后端校验，取消不会销毁窗口。
@@ -1267,18 +1267,40 @@
     // 简化：删除由后端单次 delete 完成，无需整体回写。
     renderSaved();
   }
+  const savedFilterEl = document.getElementById("saved-filter");
+  let savedFilterText = "";
+  if (savedFilterEl) savedFilterEl.addEventListener("input", () => {
+    savedFilterText = savedFilterEl.value.trim().toLowerCase();
+    renderSaved();
+    document.getElementById("saved-list").scrollTop = 0;
+  });
   function renderSaved() {
     const list = document.getElementById("saved-list");
     if (!list) return;
     const count = document.getElementById("saved-count");
-    // v2.22.2: 数量联动——会话记录视图下徽标由 SnapMgr 显示记录段总数，此处不覆盖
-    if (count && !(window.SnapMgr && SnapMgr.isSnapViewOn && SnapMgr.isSnapViewOn())) count.textContent = String(savedConns.length);
-    if (!savedConns.length) {
-      list.innerHTML = '<li class="empty">暂无保存连接。</li>';
+    const total = savedConns.length;
+    if (count) {
+      count.textContent = total > 999 ? "999+" : String(total);
+      count.title = "共 " + total.toLocaleString() + " 个连接";
+      const tab = document.getElementById("side-tab-saved");
+      tab.title = "历史连接 · " + count.title;
+      tab.setAttribute("aria-label", "历史连接，" + count.title);
+    }
+    const matches = savedConns.filter(c => !savedFilterText
+      || [c.name, c.host, c.username].some(value => String(value || "").toLowerCase().includes(savedFilterText)));
+    const matchingConns = new Set(matches);
+    const summary = document.getElementById("saved-filter-summary");
+    if (summary) {
+      summary.hidden = !savedFilterText;
+      summary.textContent = `匹配 ${matches.length.toLocaleString()} / 共 ${total.toLocaleString()} 个连接`;
+    }
+    if (!matches.length) {
+      list.innerHTML = '<li class="empty">' + (savedFilterText ? "无匹配的历史连接。" : "暂无保存连接。") + '</li>';
       return;
     }
     list.innerHTML = "";
     savedConns.forEach((c, idx) => {
+      if (!matchingConns.has(c)) return;
       const li = document.createElement("li");
       li.className = "saved-item";
       li.draggable = true;
@@ -1523,49 +1545,72 @@
   function initSidebarResizer() {
     const sidebar = document.getElementById("sidebar");
     const savedList = document.getElementById("saved-list");
+    const snapList = document.getElementById("snap-list");
+    const sessionList = document.getElementById("session-list");
     const resizer = document.getElementById("saved-list-resizer");
     if (!sidebar || !savedList || !resizer) return;
+
+    const setRatio = ratio => {
+      savedList.style.flexBasis = ratio + "%";
+      if (snapList) snapList.style.flexBasis = ratio + "%";
+    };
 
     // 恢复上次保存的比例（已保存连接区域占左侧栏高度百分比）
     try {
       const s = readAppSettings();
-      if (typeof s.saved_ratio === "number") {
-        savedList.style.flexBasis = s.saved_ratio + "%";
+      if (Number.isFinite(s.saved_ratio)) {
+        setRatio(Math.max(1, Math.min(90, s.saved_ratio)));
       }
     } catch (e) {}
 
-    let isDragging = false;
-    resizer.addEventListener("mousedown", (e) => {
-      isDragging = true;
+    let drag = null;
+    resizer.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || drag) return;
+      const list = savedList.hidden ? snapList : savedList;
+      if (!list) return;
+      drag = { id: e.pointerId, y: e.clientY, height: list.getBoundingClientRect().height,
+        fixed: sidebar.clientHeight - list.getBoundingClientRect().height - (sessionList?.getBoundingClientRect().height || 0),
+        cursor: document.body.style.cursor, select: document.body.style.userSelect };
+      resizer.setPointerCapture(e.pointerId);
       resizer.classList.add("dragging");
       document.body.style.cursor = "row-resize";
+      document.body.style.userSelect = "none";
       e.preventDefault();
     });
 
-    document.addEventListener("mousemove", (e) => {
-      if (!isDragging) return;
-      const rect = sidebar.getBoundingClientRect();
-      // 计算鼠标在 sidebar 内的相对位置百分比，限制在 15%~60% 之间
-      const ratio = ((e.clientY - rect.top) / rect.height) * 100;
-      const clamped = Math.max(15, Math.min(60, ratio));
-      savedList.style.flexBasis = clamped + "%";
+    resizer.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      // 用实际列表高度 + 鼠标位移，标题、筛选栏和抓取偏移都不计入列表高度。
+      // clientY 与布局均为 CSS 像素，Windows DPI / WebView 缩放不会造成坐标偏差。
+      const available = sidebar.clientHeight;
+      const max = Math.max(0, available - drag.fixed - 80);
+      const min = Math.min(80, max);
+      const height = Math.max(min, Math.min(max, drag.height + e.clientY - drag.y));
+      setRatio(height / Math.max(1, available) * 100);
     });
 
-    document.addEventListener("mouseup", () => {
-      if (!isDragging) return;
-      isDragging = false;
+    function finishDrag() {
+      if (!drag) return;
+      const previous = drag;
+      drag = null;
       resizer.classList.remove("dragging");
-      document.body.style.cursor = "";
+      document.body.style.cursor = previous.cursor;
+      document.body.style.userSelect = previous.select;
+      if (resizer.hasPointerCapture(previous.id)) resizer.releasePointerCapture(previous.id);
       try {
         const cur = parseFloat(savedList.style.flexBasis);
         if (!isNaN(cur)) saveUiState({ saved_ratio: cur });
       } catch (e) {}
-    });
+    }
+    resizer.addEventListener("pointerup", finishDrag);
+    resizer.addEventListener("pointercancel", finishDrag);
+    resizer.addEventListener("lostpointercapture", finishDrag);
+    window.addEventListener("blur", finishDrag);
   }
 
   // 主题由 Python 从 theme.json 注入；旧配置迁移后继续通过原接口持久化。
   const DARK_THEMES = ["dark", "carbonfox", "kanagawa", "rosepine", "obsidian"];
-  const LIGHT_THEMES = ["light", "edge", "porcelain"];
+  const LIGHT_THEMES = ["light", "edge", "porcelain", "linen", "mist", "sage"];
   const LEGACY_THEMES = {
     catppuccin: "carbonfox", dracula: "carbonfox", nord: "carbonfox",
     tokyonight: "carbonfox", teal: "carbonfox",

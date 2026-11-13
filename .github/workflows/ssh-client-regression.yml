@@ -51,6 +51,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "NODE_PATH=$prefix/node_modules" >> $env:GITHUB_ENV
           "PLAYWRIGHT_MODULE=$module" >> $env:GITHUB_ENV
+          $browser = node -e "process.stdout.write(require(process.argv[1]).chromium.executablePath())" "$module"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "EDGE_PATH=$browser" >> $env:GITHUB_ENV
       - name: 下载并核验真实 v2.15、v2.15.1、v2.16 只读测试基底（不需要私钥）
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,7 +114,7 @@ jobs:
         id: workspace-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          node tests/focus_workspace_ui.cjs --app-version 2.21 --update-version 2.22 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
+          node tests/focus_workspace_ui.cjs --app-version 2.23 --update-version 2.24 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
             Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/workspace-tests.log"
           $testExitCode = $LASTEXITCODE
           if ($testExitCode -eq 0) {
@@ -124,6 +127,19 @@ jobs:
           }
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
           exit $testExitCode
+      - name: 会话记录、侧栏与工具专项回归
+        id: feature-tests
+        if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
+        run: |
+          foreach ($suite in @('snapshot_text', 'sidebar_badges', 'sidebar_resizer', 'soft_themes', 'tool_navigation', 'tool_probe_navigation')) {
+            node "tests/${suite}_ui.cjs" --app-version 2.23 --update-version 2.24 --output-dir "$env:REGRESSION_OUTPUT_DIR/$suite" 2>&1 |
+              Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/$suite.log"
+            if ($LASTEXITCODE -ne 0) {
+              "exit_code=$LASTEXITCODE" >> $env:GITHUB_OUTPUT
+              exit $LASTEXITCODE
+            }
+          }
+          'exit_code=0' >> $env:GITHUB_OUTPUT
       - name: 检查全部测试结果
         if: ${{ !cancelled() }}
         env:
@@ -131,16 +147,19 @@ jobs:
           NODE_RESULT: ${{ steps.node-tests.outcome }}
           BROWSER_RESULT: ${{ steps.browser-tests.outcome }}
           WORKSPACE_RESULT: ${{ steps.workspace-tests.outcome }}
+          FEATURE_RESULT: ${{ steps.feature-tests.outcome }}
           PYTHON_EXIT_CODE: ${{ steps.python-tests.outputs.exit_code }}
           NODE_EXIT_CODE: ${{ steps.node-tests.outputs.exit_code }}
           BROWSER_EXIT_CODE: ${{ steps.browser-tests.outputs.exit_code }}
           WORKSPACE_EXIT_CODE: ${{ steps.workspace-tests.outputs.exit_code }}
+          FEATURE_EXIT_CODE: ${{ steps.feature-tests.outputs.exit_code }}
         run: |
           $results = @(
             @{ Name = 'Python'; Outcome = $env:PYTHON_RESULT; Code = $env:PYTHON_EXIT_CODE },
             @{ Name = 'Node'; Outcome = $env:NODE_RESULT; Code = $env:NODE_EXIT_CODE },
             @{ Name = 'Browser'; Outcome = $env:BROWSER_RESULT; Code = $env:BROWSER_EXIT_CODE },
-            @{ Name = 'Workspace'; Outcome = $env:WORKSPACE_RESULT; Code = $env:WORKSPACE_EXIT_CODE }
+            @{ Name = 'Workspace'; Outcome = $env:WORKSPACE_RESULT; Code = $env:WORKSPACE_EXIT_CODE },
+            @{ Name = 'Features'; Outcome = $env:FEATURE_RESULT; Code = $env:FEATURE_EXIT_CODE }
           )
           '## 回归测试结果' >> $env:GITHUB_STEP_SUMMARY
           '| 测试 | 步骤结果 | 原始退出码 |' >> $env:GITHUB_STEP_SUMMARY

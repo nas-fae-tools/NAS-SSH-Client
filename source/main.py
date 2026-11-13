@@ -174,35 +174,25 @@ def _snap_cleanup_throttled() -> None:
         pass
 
 
-async def _finalize_recorder(rec: "term_snapshot.Recorder", session) -> None:
-    """v2.22.13: WS 关闭后的记录收尾——SSH 仍存活时把剩余输出在后台读完再落盘。
-
-    用户关闭会话时 pump 立即退出，此时 NAS 可能还在持续输出（日志洪流），
-    直接 close 会截掉尾巴。这里继续从 stdout 读取写入记录，EOF 或超时（兜底
-    5 秒，避免卡死会话资源）后再 close。收尾期间该段保持"记录中"状态。
-    """
+async def _finalize_recorder(rec: "term_snapshot.Recorder", stdout) -> None:
+    """读取已关闭的原 shell 缓冲；不访问 session.stdout，以免读到重连后的新流。"""
     try:
-        stdout = getattr(session, "stdout", None)
-        if stdout is not None and getattr(session, "status", "") != "closed":
-            deadline = time.time() + 5.0
-            while time.time() < deadline and not rec.overflowed:
+        if stdout is not None:
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and not rec.overflowed:
                 try:
-                    data = await asyncio.wait_for(stdout.read(8192), timeout=1.0)
+                    data = await asyncio.wait_for(stdout.read(8192), timeout=0.1)
                 except asyncio.TimeoutError:
-                    continue
-                except (EOFError, Exception):  # noqa: BLE001
+                    break
+                except Exception:  # noqa: BLE001
                     break
                 if not data:
                     break
+                if isinstance(data, str):
+                    data = data.encode("utf-8", "replace")
                 rec.write(data)
-        await asyncio.sleep(0.05)
     except Exception:  # noqa: BLE001
         pass
-    finally:
-        try:
-            rec.close()
-        except Exception:  # noqa: BLE001
-            pass
 
 # UI 状态默认值：窗口尺寸、界面百分比、已保存连接高度比例、终端缓冲行数。
 # 这些值在启动时读取并注入前端；用户调整后增量持久化到 settings.json。
@@ -803,7 +793,7 @@ def _find_existing_instance_url(ports: list[int], timeout: float = 1.5) -> str |
 
 
 # 与前端下拉、CSS 和终端调色板保持一致；旧主题不再作为可选皮肤。
-_THEME_NAMES = {"light", "dark", "carbonfox", "kanagawa", "rosepine", "edge", "obsidian", "porcelain"}
+_THEME_NAMES = {"light", "dark", "carbonfox", "kanagawa", "rosepine", "edge", "obsidian", "porcelain", "linen", "mist", "sage"}
 _THEME_MIGRATION = {
     "catppuccin": "carbonfox", "dracula": "carbonfox", "nord": "carbonfox",
     "tokyonight": "carbonfox", "teal": "carbonfox",
@@ -1947,7 +1937,11 @@ async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
 
 async def api_termsnap_list(request: web.Request) -> web.Response:
     """快照总览：按主机分组的时段列表 + 统计 + 开关状态。"""
-    return json_ok(term_snapshot.list_all(SNAP_ROOT))
+    try:
+        result = await _snap_read_job(term_snapshot.list_all, SNAP_ROOT)
+    except (ValueError, OSError) as e:
+        return json_err(str(e))
+    return json_ok(result)
 
 
 async def api_termsnap_raw(request: web.Request) -> web.Response:
@@ -1985,16 +1979,40 @@ async def api_termsnap_toggle(request: web.Request) -> web.Response:
     return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT)})
 
 
+_snap_read_tasks = set()
+
+
+async def _snap_read_job(fn, *args, **kwargs):
+    # 已断开的 HTTP 请求仍占用槽位直至线程结束，避免取消请求绕过并发上限。
+    if len(_snap_read_tasks) >= 2:
+        raise ValueError("记录正在读取，请稍后重试")
+    task = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
+    _snap_read_tasks.add(task)
+    def done(t):
+        _snap_read_tasks.discard(t)
+        if not t.cancelled():
+            t.exception()  # 请求取消后仍取回异常，避免未处理任务警告。
+    task.add_done_callback(done)
+    return await asyncio.shield(task)
+
+
 async def api_termsnap_lines(request: web.Request) -> web.Response:
     """快照行范围（原始字节含 ANSI）：分页浏览 + 全量行数（X-Total-Lines 头）。"""
     host = request.query.get("host", "")
     name = request.query.get("name", "")
-    start = max(0, int(request.query.get("start", "0")))
-    count = min(20000, max(1, int(request.query.get("count", "4000"))))
     try:
-        lines = term_snapshot.get_lines(SNAP_ROOT, host, name)[0]
+        start = max(0, int(request.query.get("start", "0")))
+        count = min(20000, max(1, int(request.query.get("count", "1000"))))
+        if request.query.get("format") == "text":
+            if request.query.get("tail") == "1":
+                start = -1
+            result = await _snap_read_job(term_snapshot.text_page, SNAP_ROOT, host, name, start, count)
+            return json_ok(result)
+        lines = (await _snap_read_job(term_snapshot.get_lines, SNAP_ROOT, host, name))[0]
     except FileNotFoundError:
         return json_err("快照不存在", code=404)
+    except ValueError as e:
+        return json_err(str(e))
     chunk = b"\n".join(lines[start : start + count])
     # 全段最长行（字节宽，截断到 5000 防极端），前端据此固定回放列宽，保证行号映射稳定
     max_col = min(5000, max((len(ln) for ln in lines), default=0))
@@ -2010,13 +2028,14 @@ async def api_termsnap_lines(request: web.Request) -> web.Response:
 
 
 async def api_termsnap_search(request: web.Request) -> web.Response:
-    """全量关键字搜索：空格分隔多关键字（AND）或正则模式；返回真实总数与命中行号数组。"""
+    """全段可见文本逐处查找；后台线程执行，正则有时间预算。"""
     host = request.query.get("host", "")
     name = request.query.get("name", "")
     q = request.query.get("q", "")
     regex = request.query.get("regex") == "1"
     try:
-        result = term_snapshot.search(SNAP_ROOT, host, name, q, regex=regex)
+        result = await _snap_read_job(term_snapshot.search, SNAP_ROOT, host, name, q,
+                                      regex=regex, case_sensitive=request.query.get("case") == "1")
     except FileNotFoundError:
         return json_err("快照不存在", code=404)
     except ValueError as e:
@@ -2321,10 +2340,25 @@ async def ws_terminal(request: web.Request) -> web.Response:
     ws = web.WebSocketResponse(heartbeat=30)
     await ws.prepare(request)
 
+    # 同一临时会话先收拢旧桥接，再创建 shell，防止旧任务争读新 stdout。
+    recording = getattr(session, "recording", None)
+    if recording is None:
+        label = (getattr(session, "name", "") or getattr(session, "host", "") or "unknown").strip()
+        recording = session.recording = term_snapshot.SessionRecording(SNAP_ROOT, sid, label)
+    try:
+        await recording.acquire()
+    except (ValueError, asyncio.CancelledError):
+        await ws.close()
+        return ws
     rows, cols = 24, 80
     try:
         stdout, stdin = await session.ensure_shell(rows, cols)
+    except asyncio.CancelledError:
+        recording.release()
+        await ws.close()
+        raise
     except Exception as e:  # noqa: BLE001
+        recording.release()
         boot_log(f"terminal {sid[:8]}: shell 启动失败：{e}")
         # 若 SSH 连接已彻底断开，向前端发送 session_gone，避免前端无限重连刷屏
         if session.status == "closed":
@@ -2339,14 +2373,13 @@ async def ws_terminal(request: web.Request) -> web.Response:
     stderr_chunks: list[bytes] = []
     boot_log(f"terminal {sid[:8]}: shell 已启动，准备双向转发（auto_sudo={session.auto_sudo}）")
 
-    # v2.22 终端快照：shell 启动成功即开一段持续记录（原始字节 append）
-    # v2.22.1: 命中排除列表（精确 IP / CIDR 段）的会话不记录
+    # 文件属于临时会话：重连、改 IP/端口均续写，排除策略仍逐次检查。
     snap_rec = None
     if term_snapshot.is_enabled(SNAP_ROOT) and not term_snapshot.host_excluded(SNAP_ROOT, session.host):
         try:
-            label = (session.name or session.host or "unknown").strip()
-            snap_rec = term_snapshot.Recorder(SNAP_ROOT, sid[:8], label)
-            boot_log(f"terminal {sid[:8]}: 会话记录开始 {label} / {snap_rec.name}")
+            snap_rec = recording.begin(f"{session.username}@{session.host}:{session.port}")
+            if snap_rec is not None:
+                boot_log(f"terminal {sid[:8]}: 会话记录续写 {snap_rec.name}")
         except Exception as e:  # noqa: BLE001
             boot_log(f"terminal {sid[:8]}: 会话记录启动失败（不影响终端）：{e!r}")
             snap_rec = None
@@ -2480,17 +2513,6 @@ async def ws_terminal(request: web.Request) -> web.Response:
                 await ws.send_json({"type": "closed", "reason": f"error: {e}"})
             except Exception:  # noqa: BLE001
                 pass
-        finally:
-            # v2.22.13: WS 连接结束 ≠ 段立即结束——SSH 仍存活时由 _finalize_recorder
-            # 在后台把剩余输出读完再落盘（EOF 或 5 秒兜底），防止尾巴丢失；
-            # 收尾期间该段保持"记录中"状态。之后触发节流清理。
-            if snap_rec is not None:
-                spawn_background(_finalize_recorder(snap_rec, session))
-            try:
-                await ws.close()
-            except Exception:  # noqa: BLE001
-                pass
-
     async def pump_stderr_to_log():
         if stderr is None:
             return
@@ -2548,12 +2570,18 @@ async def ws_terminal(request: web.Request) -> web.Response:
         # stderr 可能先 EOF，只有任一主方向结束才收拢终端桥接。
         await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in {t1, t2, t3} | background:
-            task.cancel()
-        await asyncio.gather(t1, t2, t3, *background, return_exceptions=True)
-        if session.stdin is stdin:
-            await session._close_shell()
-        await ws.close()
+        recording.begin_cleanup()
+        try:
+            for task in {t1, t2, t3} | background:
+                task.cancel()
+            await asyncio.gather(t1, t2, t3, *background, return_exceptions=True)
+            if session.stdin is stdin:
+                await session._close_shell()
+            if snap_rec is not None:
+                await _finalize_recorder(snap_rec, stdout)
+        finally:
+            recording.release()
+            await ws.close()
     return ws
 
 
