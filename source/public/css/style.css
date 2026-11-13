@@ -532,7 +532,11 @@ button, input, select, textarea { font-family: inherit; }
 .sftp-view-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; margin-right: 4px; }
 .sftp-view-toggle input { margin: 0; }
 
-.term-wrap { flex: 1; background: var(--term-bg); min-height: 0; padding: 6px; overflow: hidden; }
+.term-wrap { flex: 1; background: var(--term-bg); min-height: 0; --term-pad: 6px; padding: var(--term-pad); position: relative; overflow: hidden; }
+/* v2.22.12: 终端容器原生隔离——实况终端与回放 div 都是 #term-host 的流式子元素
+   （height:100%），两个同时可见时会纵向叠出一条缝（底部露出半个字）。
+   全部改为绝对定位铺满同一区域：谁可见谁覆盖，即使显隐时序有偏差也只会完全重叠。 */
+#term-host > div { position: absolute !important; inset: var(--term-pad); height: auto !important; width: auto !important; margin: 0 !important; }
 .term-wrap .xterm { height: 100%; width: 100%; }
 
 /* SFTP */
@@ -1136,8 +1140,9 @@ body.focus-workspace {
 .focus-workspace .session-actions .stop svg { fill: currentColor; stroke: none; }
 .focus-workspace .session-action-divider { width: 13px; height: 20px; flex-shrink: 0; background: linear-gradient(to right, transparent 6px, var(--focus-rule) 6px, var(--focus-rule) 7px, transparent 7px); }
 @container (max-width: 235px) {
-  .focus-workspace .session-item { display: grid; grid-template-columns: 10px 6px minmax(0, 1fr); }
-  .focus-workspace .session-item .session-actions { grid-column: 2 / 4; justify-self: end; }
+  /* v2.22.8: 废除三列 grid（10px/6px/1fr）——卡片 DOM 子元素数不一（记录卡 2 个、
+     回放卡 3 个、会话卡 4 个），自动布局会把 meta 塞进 6px 中列，文字被裁成单字符。
+     统一保持 .session-item 的 flex 布局（meta min-width:0 省略号、session-actions 已 flex-shrink:0）。 */
 }
 .focus-workspace :is(.saved-item, .session-item) .drag-grip { flex-shrink: 0; width: 10px; padding: 0; letter-spacing: -3px; opacity: .45; }
 .focus-workspace .session-item .dot { width: 6px; height: 6px; }
@@ -1168,7 +1173,7 @@ body.focus-workspace {
 .focus-workspace .terminal-pane > .pane-head { background: var(--term-bg); color: var(--term-fg); border: 0; padding: 9px 14px; min-height: 34px; flex-wrap: nowrap; font-weight: 400; font-size: 11px; opacity: .78; }
 .focus-workspace #term-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .focus-workspace .terminal-pane .hint { margin-left: auto; white-space: nowrap; font-size: 11px; color: inherit; }
-.focus-workspace .term-wrap { padding: 5px 13px 10px; }
+.focus-workspace .term-wrap { --term-pad: 5px 13px 10px; }
 .focus-workspace .terminal-status { flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 14px; border-top: 1px solid var(--border); background: var(--term-bg); color: var(--term-fg); font-size: 11px; }
 @supports (color: color-mix(in srgb, red, blue)) {
   .focus-workspace :is(.saved-item, .session-item).active { border-color: color-mix(in srgb, var(--focus-accent) 55%, var(--border)); }
@@ -1249,7 +1254,8 @@ body.focus-workspace {
 .focus-workspace .scrollback-ctrl input[type="range"] { width: auto; min-width: 60px; flex: 1; }
 .focus-workspace .scrollback-ctrl .sb-value { min-width: 65px; }
 .focus-workspace :is(.btn, .tab, .pane-tab, .saved-item button, .session-item button):not(:where(#update-download)):focus-visible { outline: 2px solid var(--focus-accent); outline-offset: 2px; }
-.focus-workspace:has(.modal-mask.show) .toast-container { bottom: auto; top: 52px; max-height: calc(100vh - 160px); overflow-y: auto; pointer-events: none; }
+/* v2.22.5: 移除 v2.17 的"弹窗打开时 toast 挪到顶部"规则——提示统一右下角（与常规提示一致） */
+#snap-exclude.invalid { border-color: var(--danger) !important; box-shadow: 0 0 0 1px var(--danger) !important; }
 @container (max-width: 280px) {
   .focus-workspace .dev-row { flex-wrap: wrap; gap: 2px 8px; }
   .focus-workspace .dev-row .k { width: 62px; }
@@ -1277,3 +1283,64 @@ body.focus-workspace {
   .focus-workspace .pane-tab-indicator, .focus-workspace .pane-tabs .pane-tab { transition: none; }
   .focus-workspace .saved-item .actions { transition: none; }
 }
+
+/* v2.22: 终端快照模块 */
+.ts-wrap { display: flex; gap: 12px; height: 100%; min-height: 420px; }
+.ts-side { width: 230px; flex-shrink: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow-y: auto; padding: 6px 0; }
+.ts-host { padding: 9px 12px 3px; font-weight: 500; font-size: 12.5px; color: var(--text); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.ts-seg { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px 6px 20px; cursor: pointer; font-size: 12px; color: var(--text); border-left: 2px solid transparent; }
+.ts-seg:hover { background: var(--hover); }
+.ts-seg.on { background: var(--hover); border-left-color: var(--primary); }
+.ts-seg .ts-t { font-family: Consolas, "Courier New", monospace; }
+.ts-dim { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.ts-empty { color: var(--muted); font-size: 12.5px; line-height: 1.7; padding: 14px 12px; }
+.ts-loading { color: var(--muted); font-size: 12.5px; padding: 14px 12px; }
+.ts-main { flex: 1; min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.ts-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); flex-wrap: wrap; background: var(--panel); }
+.ts-bar input#ts-q { flex: 0 0 200px; font-size: 12px; }
+.ts-ck { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }
+.ts-stat { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.ts-term { flex: 1; min-height: 0; position: relative; background: #0d1117; overflow: hidden; }
+.ts-term .xterm { height: 100%; }
+.ts-status { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); background: var(--panel); }
+
+/* v2.22: 终端快照——左栏双 tab + 快照列表 + 回放遮罩 */
+.side-tabs-head { gap: 8px; }
+.side-tabs { display: flex; gap: 2px; background: var(--panel-2); border-radius: 8px; padding: 2px; flex: 1; min-width: 0; }
+.side-tab { flex: 1; border: none; background: transparent; color: var(--muted); font-size: 12.5px; padding: 4px 8px; border-radius: 6px; cursor: pointer; text-align: center; }
+.side-tab:hover { color: var(--text); }
+.side-tab.on { background: var(--panel-solid); color: var(--text); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.snap-list { list-style: none; margin: 0; padding: 8px; overflow-y: auto; }
+.snap-list .session-item { margin-bottom: 8px; cursor: pointer; }
+.snap-list .session-item .meta { flex: 1; min-width: 0; }
+.snap-list .session-item .name { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snap-list .session-item .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.snap-dim { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+.tab.snap-tab { color: var(--muted); }
+.tab.snap-tab.active { color: var(--text); }
+.tab.snap-tab .tdot.snap { background: #d29922; }
+/* 快照激活：右侧文件/设备/工具面板整块隐藏，回放铺满工作区 */
+body.snap-active .sftp-pane, body.snap-active .pane-resizer { display: none !important; }
+body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
+/* 快照回放头部搜索条（注入 terminal-pane 的 pane-head） */
+.snap-headbar { display: inline-flex; align-items: center; gap: 6px; margin-left: 10px; flex-wrap: wrap; }
+.snap-headbar input { width: 170px; font-size: 11.5px; padding: 3px 8px; }
+.snap-headbar .snap-hint { font-size: 11px; color: #d29922; }
+/* v2.22: 快照回放——列宽跟随窗口，长行自动软换行（bufMap 保证行号定位精准） */
+.snap-replay { overflow: hidden; }
+
+/* v2.22.1: 快照搜索条 hidden 强制生效（真实会话时不显示） */
+.snap-headbar[hidden] { display: none !important; }
+/* v2.22.1: 左栏快照区顶部工具行（按主机搜索 + 设置；仅快照视图显示） */
+.snap-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 2px; }
+.snap-toolbar[hidden] { display: none !important; }
+.snap-toolbar input { flex: 1; min-width: 0; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; font-size: 13px; font-family: inherit; background: var(--input-bg); color: var(--text); }
+.snap-toolbar input:focus { outline: none; border-color: var(--primary); }
+.snap-toolbar .snap-gear { flex-shrink: 0; }
+/* v2.22.1: 当前会话区快照卡片——沿用普通 session-item 块样式，仅橙色圆点 + 快照徽标区分 */
+.session-item .dot.snap-dot { background: #d29922; }
+/* v2.22.13: 段仍在写入 → 绿色圆点 + "记录中"小徽标（收尾完成由轮询自动移除） */
+.session-item .dot.snap-dot-live { background: #2ea043; animation: snap-live-pulse 1.6s ease-in-out infinite; }
+@keyframes snap-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.session-item .snap-live { display: inline-block; font-size: 10px; line-height: 16px; color: #2ea043; border: 1px solid #2ea043; border-radius: 4px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+.session-item .snap-badge { display: inline-block; font-size: 10px; line-height: 16px; color: #d29922; border: 1px solid #d29922; border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }

@@ -13,6 +13,8 @@ import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -26,6 +28,7 @@ if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--update-he
 
 from update_runtime import UpdateRuntime
 from updater import UpdateError, pe_version, write_health
+import term_snapshot  # v2.22 终端快照：持续记录终端输出供回看
 
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
 from aiohttp import web, WSMsgType
@@ -154,6 +157,52 @@ def _app_data_dir() -> Path:
 SAVED_CONN_FILE = _app_data_dir() / "saved_connections.json"
 THEME_FILE = _app_data_dir() / "theme.json"
 SETTINGS_FILE = _app_data_dir() / "settings.json"
+
+# v2.22 终端快照存储根目录
+SNAP_ROOT = _app_data_dir() / term_snapshot.SNAP_DIRNAME
+_snap_last_cleanup = [0.0]  # 清理节流：至少间隔 10 分钟
+
+
+def _snap_cleanup_throttled() -> None:
+    now = time.time()
+    if now - _snap_last_cleanup[0] < 600:
+        return
+    _snap_last_cleanup[0] = now
+    try:
+        term_snapshot.cleanup(SNAP_ROOT)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def _finalize_recorder(rec: "term_snapshot.Recorder", session) -> None:
+    """v2.22.13: WS 关闭后的记录收尾——SSH 仍存活时把剩余输出在后台读完再落盘。
+
+    用户关闭会话时 pump 立即退出，此时 NAS 可能还在持续输出（日志洪流），
+    直接 close 会截掉尾巴。这里继续从 stdout 读取写入记录，EOF 或超时（兜底
+    5 秒，避免卡死会话资源）后再 close。收尾期间该段保持"记录中"状态。
+    """
+    try:
+        stdout = getattr(session, "stdout", None)
+        if stdout is not None and getattr(session, "status", "") != "closed":
+            deadline = time.time() + 5.0
+            while time.time() < deadline and not rec.overflowed:
+                try:
+                    data = await asyncio.wait_for(stdout.read(8192), timeout=1.0)
+                except asyncio.TimeoutError:
+                    continue
+                except (EOFError, Exception):  # noqa: BLE001
+                    break
+                if not data:
+                    break
+                rec.write(data)
+        await asyncio.sleep(0.05)
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        try:
+            rec.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 # UI 状态默认值：窗口尺寸、界面百分比、已保存连接高度比例、终端缓冲行数。
 # 这些值在启动时读取并注入前端；用户调整后增量持久化到 settings.json。
@@ -1894,6 +1943,213 @@ async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+# ---- v2.22 终端快照 API ----
+
+async def api_termsnap_list(request: web.Request) -> web.Response:
+    """快照总览：按主机分组的时段列表 + 统计 + 开关状态。"""
+    return json_ok(term_snapshot.list_all(SNAP_ROOT))
+
+
+async def api_termsnap_raw(request: web.Request) -> web.Response:
+    """快照原始字节（含 ANSI），前端只读 xterm 回放直接 write。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    try:
+        raw = term_snapshot.read_raw(SNAP_ROOT, host, name)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    return web.Response(body=raw, content_type="application/octet-stream")
+
+
+async def api_termsnap_text(request: web.Request) -> web.Response:
+    """ANSI 清洗后的纯文本，供搜索/复制/导出。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    try:
+        raw = term_snapshot.read_raw(SNAP_ROOT, host, name)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    return web.json_response({"ok": True, "text": term_snapshot.to_text(raw)})
+
+
+async def api_termsnap_toggle(request: web.Request) -> web.Response:
+    """读取或设置快照记录开关。"""
+    if request.method == "POST":
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            return json_err("请求体不是合法 JSON")
+        enabled = bool(body.get("enabled", True))
+        term_snapshot.set_enabled(SNAP_ROOT, enabled)
+        boot_log(f"终端快照记录开关：{'开' if enabled else '关'}")
+    return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT)})
+
+
+async def api_termsnap_lines(request: web.Request) -> web.Response:
+    """快照行范围（原始字节含 ANSI）：分页浏览 + 全量行数（X-Total-Lines 头）。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    start = max(0, int(request.query.get("start", "0")))
+    count = min(20000, max(1, int(request.query.get("count", "4000"))))
+    try:
+        lines = term_snapshot.get_lines(SNAP_ROOT, host, name)[0]
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    chunk = b"\n".join(lines[start : start + count])
+    # 全段最长行（字节宽，截断到 5000 防极端），前端据此固定回放列宽，保证行号映射稳定
+    max_col = min(5000, max((len(ln) for ln in lines), default=0))
+    return web.Response(
+        body=chunk,
+        content_type="application/octet-stream",
+        headers={
+            "X-Total-Lines": str(len(lines)),
+            "X-Start": str(start),
+            "X-Max-Col": str(max_col),
+        },
+    )
+
+
+async def api_termsnap_search(request: web.Request) -> web.Response:
+    """全量关键字搜索：空格分隔多关键字（AND）或正则模式；返回真实总数与命中行号数组。"""
+    host = request.query.get("host", "")
+    name = request.query.get("name", "")
+    q = request.query.get("q", "")
+    regex = request.query.get("regex") == "1"
+    try:
+        result = term_snapshot.search(SNAP_ROOT, host, name, q, regex=regex)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    except ValueError as e:
+        return json_err(str(e))
+    return json_ok(result)
+
+
+async def api_termsnap_export(request: web.Request) -> web.Response:
+    """把快照导出为纯文本到用户另存为选择的本地路径。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = str(body.get("host", ""))
+    name = str(body.get("name", ""))
+    dest = str(body.get("dest", ""))
+    if not dest:
+        return json_err("缺少保存路径")
+    try:
+        written = term_snapshot.export_to(SNAP_ROOT, host, name, dest)
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"导出失败：{e}")
+    boot_log(f"终端快照导出：{host}/{name} → {dest}（{written} 字节）")
+    return json_ok({"written": written, "path": dest})
+
+
+async def api_termsnap_npp_open(request: web.Request) -> web.Response:
+    """把快照导出为固定名临时 txt 并用 Notepad++ 打开/跳行（-n 参数）。
+
+    借助 Notepad++ 强大的全文查找：界面回放保持不变，深度搜索/定位交给 Notepad++。
+    临时文件名固定 → Notepad++ 重复调用时复用同一文件并跳到指定行。
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    host = str(body.get("host", ""))
+    name = str(body.get("name", ""))
+    line = max(1, int(body.get("line", 1) or 1))
+    label = str(body.get("label") or host)
+    # 导出固定名临时文件
+    safe_label = re.sub(r'[\\/:*?"<>|\s]+', "_", label)[:40]
+    safe_name = re.sub(r"[^\w.-]", "_", name)[:60]
+    dest = Path(os.environ.get("TEMP", ".")) / f"ugreen-ssh-snapshot-{safe_label}-{safe_name}.txt"
+    try:
+        written = term_snapshot.export_to(SNAP_ROOT, host, name, str(dest))
+    except FileNotFoundError:
+        return json_err("快照不存在", code=404)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"临时导出失败：{e}")
+    # 探测 Notepad++
+    npp = shutil.which("notepad++.exe")
+    if not npp:
+        for cand in (
+            r"C:\Program Files\Notepad++\notepad++.exe",
+            r"C:\Program Files (x86)\Notepad++\notepad++.exe",
+        ):
+            if os.path.isfile(cand):
+                npp = cand
+                break
+    if not npp:
+        return json_err("未找到 Notepad++（请安装后重试，或使用「导出 txt」）")
+    try:
+        subprocess.Popen([npp, f"-n{line}", str(dest)], close_fds=True)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"启动 Notepad++ 失败：{e}")
+    boot_log(f"会话记录 Notepad++ 打开：{dest} 行 {line}")
+    return json_ok({"path": str(dest), "npp": npp, "written": written, "line": line})
+
+
+async def api_termsnap_config_get(request: web.Request) -> web.Response:
+    """读快照配置：记录开关 + IP 排除列表（精确 IP / CIDR 段）+ 容量上限 GB。"""
+    return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT),
+                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT),
+                    "cap_gb": term_snapshot.get_cap_gb(SNAP_ROOT)})
+
+
+async def api_termsnap_config_set(request: web.Request) -> web.Response:
+    """写快照配置：exclude_ips（数组，非法条目丢弃）/ enabled（可选）/ cap_gb（可选）。"""
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return json_err("请求体不是合法 JSON")
+    try:
+        if "exclude_ips" in body:
+            clean = term_snapshot.set_exclude_ips(SNAP_ROOT, body.get("exclude_ips"))
+        if "cap_gb" in body:
+            cap_gb = term_snapshot.set_cap_gb(SNAP_ROOT, body.get("cap_gb"))
+        if "enabled" in body:
+            term_snapshot.set_enabled(SNAP_ROOT, bool(body.get("enabled")))
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"保存配置失败：{e}")
+    return json_ok({"enabled": term_snapshot.is_enabled(SNAP_ROOT),
+                    "exclude_ips": term_snapshot.get_exclude_ips(SNAP_ROOT),
+                    "cap_gb": term_snapshot.get_cap_gb(SNAP_ROOT)})
+
+
+async def api_termsnap_cleanup(request: web.Request) -> web.Response:
+    """手动清理：body 可选 {"days": N}——删除 N 天前的段（默认 30）；容量上限读配置（body 可带 cap_gb 临时覆盖）。"""
+    days = None
+    cap_gb = None
+    try:
+        body = await request.json()
+        days = int(body.get("days") or 0) or None
+        if body.get("cap_gb") is not None:
+            cap_gb = max(1, min(1024, int(body.get("cap_gb"))))
+    except Exception:  # noqa: BLE001
+        days = None
+        cap_gb = None
+    try:
+        max_total = term_snapshot.get_cap_gb(SNAP_ROOT) * 1024 * 1024 * 1024 if cap_gb is None \
+            else cap_gb * 1024 * 1024 * 1024
+        if days:
+            result = term_snapshot.cleanup(SNAP_ROOT, keep_days=max(1, min(3650, days)), max_total=max_total)
+        else:
+            result = term_snapshot.cleanup(SNAP_ROOT, max_total=max_total)
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"清理失败：{e}")
+    return json_ok(result)
+
+
+async def api_termsnap_open_folder(request: web.Request) -> web.Response:
+    """在 Windows 资源管理器中打开快照存储目录（用户可手动清理文件）。"""
+    try:
+        SNAP_ROOT.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(SNAP_ROOT))  # noqa: S606 本机受控路径
+    except Exception as e:  # noqa: BLE001
+        return json_err(f"打开目录失败：{e}")
+    return json_ok({"path": str(SNAP_ROOT)})
+
+
 async def api_btrfs_balance_start(request: web.Request) -> web.Response:
     """后台启动 btrfs balance：dusage 必填（1-100），musage=1 时同步平衡元数据，full=1 全量。"""
     mount = request.query.get("mount", "")
@@ -2083,6 +2339,18 @@ async def ws_terminal(request: web.Request) -> web.Response:
     stderr_chunks: list[bytes] = []
     boot_log(f"terminal {sid[:8]}: shell 已启动，准备双向转发（auto_sudo={session.auto_sudo}）")
 
+    # v2.22 终端快照：shell 启动成功即开一段持续记录（原始字节 append）
+    # v2.22.1: 命中排除列表（精确 IP / CIDR 段）的会话不记录
+    snap_rec = None
+    if term_snapshot.is_enabled(SNAP_ROOT) and not term_snapshot.host_excluded(SNAP_ROOT, session.host):
+        try:
+            label = (session.name or session.host or "unknown").strip()
+            snap_rec = term_snapshot.Recorder(SNAP_ROOT, sid[:8], label)
+            boot_log(f"terminal {sid[:8]}: 会话记录开始 {label} / {snap_rec.name}")
+        except Exception as e:  # noqa: BLE001
+            boot_log(f"terminal {sid[:8]}: 会话记录启动失败（不影响终端）：{e!r}")
+            snap_rec = None
+
     # 自动 sudo -i：改为「提示符驱动」——先发 `sudo -i`，再在输出流里检测到
     # `[sudo] password` 提示后才注入登录密码。不再使用固定延时，避免绿联 NAS
     # sudo 提示节奏对不上时密码发早/发晚导致 sudo 失败、shell 退出、终端秒断。
@@ -2178,6 +2446,9 @@ async def ws_terminal(request: web.Request) -> web.Response:
                     break
                 if data:
                     shell_bytes += len(data)
+                    # v2.22 终端快照：tee 一份原始字节到本地（同线程同步写，开销极小）
+                    if snap_rec is not None:
+                        snap_rec.write(data)
                     # 首次收到真实 shell 输出：连接真正可用，立即推送一次设备信息
                     if not devinfo["requested"]:
                         devinfo["requested"] = True
@@ -2210,6 +2481,11 @@ async def ws_terminal(request: web.Request) -> web.Response:
             except Exception:  # noqa: BLE001
                 pass
         finally:
+            # v2.22.13: WS 连接结束 ≠ 段立即结束——SSH 仍存活时由 _finalize_recorder
+            # 在后台把剩余输出读完再落盘（EOF 或 5 秒兜底），防止尾巴丢失；
+            # 收尾期间该段保持"记录中"状态。之后触发节流清理。
+            if snap_rec is not None:
+                spawn_background(_finalize_recorder(snap_rec, session))
             try:
                 await ws.close()
             except Exception:  # noqa: BLE001
@@ -2335,6 +2611,17 @@ def _after_update_loaded(*_args) -> None:
 
 
 @web.middleware
+async def _no_store_page(request, handler):
+    """页面资源（/ 与 /static）禁缓存——WebView2 对无 Cache-Control 的 200 响应
+    走启发式缓存（按 Last-Modified 新鲜度，可达数天），升级 exe 后端口/源不变
+    仍会命中旧 HTML/JS，表现为"换了 exe 界面还是旧的"。"""
+    resp = await handler(request)
+    if request.path == "/" or request.path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@web.middleware
 async def _preview_update_guard(request, handler):
     if UI_PREVIEW and request.path.startswith("/api/update/"):
         if request.method == "GET" and request.path == "/api/update/status":
@@ -2349,7 +2636,7 @@ async def _preview_update_guard(request, handler):
 
 def build_app() -> web.Application:
     global _update_runtime
-    app = web.Application(middlewares=[_preview_update_guard] if UI_PREVIEW else [])
+    app = web.Application(middlewares=[_no_store_page, _preview_update_guard] if UI_PREVIEW else [_no_store_page])
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
@@ -2407,6 +2694,20 @@ def build_app() -> web.Application:
     app.router.add_get("/api/btrfs/info", api_btrfs_info)
     app.router.add_get("/api/btrfs/overview", api_btrfs_overview)  # v1.81 每卷健康度 + balance 进度总览
     app.router.add_get("/api/btrfs/balance/overview", api_btrfs_balance_overview)  # v2.14 轻量 balance 总览（20s watch）
+    # v2.22 终端快照
+    app.router.add_get("/api/termsnap/list", api_termsnap_list)
+    app.router.add_get("/api/termsnap/raw", api_termsnap_raw)
+    app.router.add_get("/api/termsnap/text", api_termsnap_text)
+    app.router.add_get("/api/termsnap/lines", api_termsnap_lines)      # v2.22 行范围分页
+    app.router.add_get("/api/termsnap/search", api_termsnap_search)    # v2.22 全量搜索
+    app.router.add_post("/api/termsnap/export", api_termsnap_export)   # v2.22 另存为导出
+    app.router.add_post("/api/termsnap/npp-open", api_termsnap_npp_open)  # v2.22 Notepad++ 打开/跳行
+    app.router.add_get("/api/termsnap/toggle", api_termsnap_toggle)
+    app.router.add_post("/api/termsnap/toggle", api_termsnap_toggle)
+    app.router.add_post("/api/termsnap/cleanup", api_termsnap_cleanup)
+    app.router.add_get("/api/termsnap/config", api_termsnap_config_get)   # v2.22.1 排除 IP 列表读取
+    app.router.add_post("/api/termsnap/config", api_termsnap_config_set)  # v2.22.1 排除 IP 列表保存
+    app.router.add_post("/api/termsnap/open-folder", api_termsnap_open_folder)  # v2.22.1 资源管理器打开快照目录
     app.router.add_post("/api/btrfs/balance/start", api_btrfs_balance_start)
     app.router.add_get("/api/btrfs/balance/status", api_btrfs_balance_status)
     app.router.add_post("/api/btrfs/balance/cancel", api_btrfs_balance_cancel)

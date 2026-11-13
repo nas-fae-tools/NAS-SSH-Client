@@ -106,6 +106,8 @@ const TermMgr = (() => {
     ws.onclose = () => {
       if (s.ws !== ws) return;
       onWsClose(s, sid);
+      // v2.22.13: 会话结束 → 刷新会话记录列表（"记录中"绿标待后台收尾完成后由轮询去除）
+      setTimeout(() => { if (window.SnapMgr) { try { SnapMgr.refreshList(); } catch (e) {} } }, 1500);
     };
     ws.onerror = () => { /* 由 onclose 统一处理重连 */ };
   }
@@ -436,5 +438,8 @@ const TermMgr = (() => {
 
   return { attach, show, refitAll, stop, reconnect, dispose, setFontSize, setScrollback, termTheme, setTheme };
 })();
+// v2.22.11: const 声明不挂 window——snapshot.js hideAllRealTerms 里 window.TermMgr
+// 永远 undefined，实况终端从不被藏起：选中会话看日志后再点开记录回放，两终端叠加显示。
+window.TermMgr = TermMgr;
 
 window.addEventListener("resize", () => TermMgr.refitAll());

@@ -527,6 +527,8 @@
   function render() {
     const ids = orderedIds();
     const list = document.getElementById("session-list");
+    // v2.22.13: 全局唯一选中——回放激活时实时会话卡不亮绿框（与顶部 tab 互斥规则一致）
+    const snapMode = window.SnapMgr && SnapMgr.isSnapshotMode();
     if (!ids.length) {
       list.innerHTML = '<li class="empty" id="session-empty">从历史连接选择设备，或新建 SSH 连接。</li>';
     } else {
@@ -534,7 +536,7 @@
       ids.forEach((sid) => {
         const s = sessions[sid];
         const li = document.createElement("li");
-        li.className = "session-item" + (sid === current ? " active" : "");
+        li.className = "session-item" + (sid === current && !snapMode ? " active" : "");
         li.dataset.sid = sid;
         li.draggable = true;
         const showStop = s.status === "connected" || s.status === "connecting";
@@ -582,9 +584,10 @@
     tabs.innerHTML = "";
     ids.forEach((sid) => {
       const s = sessions[sid];
+      const snapMode = window.SnapMgr && SnapMgr.isSnapshotMode();
       const t = document.createElement("button");
       t.type = "button";
-      t.className = "tab" + (sid === current ? " active" : "");
+      t.className = "tab" + (sid === current && !snapMode ? " active" : "");
       t.dataset.sid = sid;
       t.setAttribute("aria-pressed", String(sid === current));
       t.title = `${s.name} · ${s.username}@${s.host}:${s.port}`;
@@ -598,8 +601,42 @@
     Status.setSessions(total, connected);
     const count = document.getElementById("session-count");
     if (count) count.textContent = String(total);
+    // v2.22.1: 快照回放激活时，在「当前会话」区追加快照卡片（橙色特殊标记 + 关闭按钮）
+    // v2.22.8: 列出全部打开中的回放（此前只画 activeInfo 一张，多开时下面只显示一个）
+    const snapInfos = (window.SnapMgr && SnapMgr.openedInfos) ? SnapMgr.openedInfos() : (window.SnapMgr && SnapMgr.activeInfo() ? [Object.assign({ active: true }, SnapMgr.activeInfo())] : []);
+    snapInfos.forEach((snapInfo) => {
+      const emptyEl = document.getElementById("session-empty");
+      if (emptyEl) emptyEl.remove();
+      const li = document.createElement("li");
+      li.className = "session-item snap-item" + (snapInfo.active ? " active" : "");
+      li.innerHTML =
+        `<span class="dot snap-dot"></span>` +
+        `<div class="meta"><button type="button" class="name"></button><div class="sub"></div></div>` +
+        `<div class="session-actions"><button type="button" class="close" title="关闭记录回放" aria-label="关闭记录回放"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>`;
+      const nameBtn = li.querySelector(".name");
+      nameBtn.innerHTML = '<span class="snap-badge">记录</span>';
+      nameBtn.appendChild(document.createTextNode(snapInfo.label));
+      li.querySelector(".sub").textContent = "⏺ " + snapInfo.time + " · 会话记录回放 · 只读";
+      li.title = "会话记录回放（只读） · " + snapInfo.label + " · " + snapInfo.time + "。点击回到回放，× 关闭。";
+      li.addEventListener("click", (e) => {
+        if (e.target.closest(".session-actions")) return;
+        SnapMgr.activate(snapInfo.key);
+      });
+      li.querySelector(".close").addEventListener("click", (e) => {
+        e.stopPropagation();
+        SnapMgr.close(snapInfo.key);
+      });
+      list.appendChild(li);
+    });
+    if (snapInfos.length && count) count.textContent = String(total + snapInfos.length);
+    // v2.22：真实会话标签画完后，把打开中的快照回放标签补到末尾
+    if (window.SnapMgr) SnapMgr.renderTabs();
     renderWorkspaceContext();
   }
+  // v2.22.1: 快照激活/关闭时由 SnapMgr 调用，同步左下角当前会话卡片
+  window.renderSessionsUI = render;
+  // v2.22.2: 数量联动——SnapMgr 切回历史连接视图时取历史连接数
+  window.getSavedCount = () => savedConns.length;
 
   // 原生关闭请求先进入主题弹窗；一次性凭据由后端校验，取消不会销毁窗口。
   (() => {
@@ -702,11 +739,9 @@
     const state = document.querySelector("#workspace-state .dot");
     if (state) state.className = "dot " + dotClass(s && s.status);
     const welcome = document.getElementById("terminal-welcome");
-    if (welcome) welcome.hidden = !!s;
-    document.querySelectorAll(".saved-item").forEach((row) => {
-      const c = savedConns[Number(row.dataset.idx)];
-      row.classList.toggle("active", !!(s && c && s.host === c.host && String(s.port) === String(c.port) && s.username === c.username));
-    });
+    // v2.22：快照回放激活时隐藏欢迎页（中间显示快照回放）
+    if (welcome) welcome.hidden = !!s || !!(window.SnapMgr && SnapMgr.isSnapshotMode());
+    // v2.22.13: 用户要求历史连接列表不显示绿色选中态（全局取消，仅"当前会话"区保留选中）
   }
 
   function initFocusWorkspace() {
@@ -1018,6 +1053,8 @@
   function selectSession(sid) {
     current = sid;
     window.__currentSid = sid;
+    // v2.22：从快照回放切回真实会话时解除快照态（遮罩/只读标签）
+    if (window.SnapMgr) SnapMgr.onSessionSelected(sid);
     render();
     const s = sessions[sid];
     document.getElementById("term-title").textContent = `终端 — ${s.name} (${s.username}@${s.host}:${s.port})`;
@@ -1045,6 +1082,8 @@
     try { Tool.show(sid); } catch (e) {}  // 切换会话时恢复该会话独立的工具面板（保留各自进度）
     try { smartOnSessionChange(); } catch (e) {}  // v1.43：硬盘健康弹窗跟随切换到当前机器的数据
   }
+  // v2.22：供快照标签关闭后恢复真实会话
+  window.__selectSessionExternal = selectSession;
 
   // v1.70：文件面板「SFTP 未连接」态（设置关闭了默认连接的新会话）
   function renderSftpNotConnected(sid) {
@@ -1232,7 +1271,8 @@
     const list = document.getElementById("saved-list");
     if (!list) return;
     const count = document.getElementById("saved-count");
-    if (count) count.textContent = String(savedConns.length);
+    // v2.22.2: 数量联动——会话记录视图下徽标由 SnapMgr 显示记录段总数，此处不覆盖
+    if (count && !(window.SnapMgr && SnapMgr.isSnapViewOn && SnapMgr.isSnapViewOn())) count.textContent = String(savedConns.length);
     if (!savedConns.length) {
       list.innerHTML = '<li class="empty">暂无保存连接。</li>';
       return;
@@ -1661,13 +1701,40 @@
       return { x: nx, y: ny, w: nw, h: nh };
     }
 
+    // v2.22.2: 窗口几何/拖动 HTTP 优先——pywebview 桥在个别实例上间歇失灵（v2.04 记录的坑，
+    // 表现即窗口拖不动），页面本身由本地服务器服务，HTTP 端点永远可用；桥作为兜底。
+    async function winHttp(path) {
+      const r = await fetch(path, { method: "POST" });
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.message || "window api failed");
+      return j.data;
+    }
+    async function winGetGeometry() {
+      try {
+        return await winHttp("/api/window/geometry");
+      } catch (e) {
+        return await window.pywebview.api.get_window_geometry();
+      }
+    }
+    async function winDragPrepare() {
+      try {
+        return await winHttp("/api/window/drag_prepare");
+      } catch (e) {
+        return await window.pywebview.api.window_drag_prepare();
+      }
+    }
+    function winResize(dir, x, y, w, h) {
+      const q = "/api/window/resize?dir=" + encodeURIComponent(dir)
+        + "&x=" + x + "&y=" + y + "&w=" + w + "&h=" + h;
+      fetch(q, { method: "POST" }).catch(() => {
+        try { window.pywebview.api.resize_from_edge(dir, x, y, w, h); } catch (e2) {}
+      });
+    }
+
     function sendResize(dx, dy) {
       rafId = null;
       const g = computeGeometry(dx, dy);
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
-      } catch (e2) {}
+      winResize(dir, g.x, g.y, g.w, g.h);
     }
 
     document.addEventListener("mousemove", (e) => {
@@ -1700,10 +1767,7 @@
 
     function sendDragMove(nx, ny) {
       dragRaf = null;
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-          window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
-      } catch (e2) {}
+      winResize("move", nx, ny, dragW, dragH);
     }
 
     document.addEventListener("mousedown", async (e) => {
@@ -1721,7 +1785,7 @@
         startScreenX = e.screenX; startScreenY = e.screenY;
         document.body.classList.add("resizing");
         try {
-          const g = await window.pywebview.api.get_window_geometry();
+          const g = await winGetGeometry();
           startX = g.x || 0; startY = g.y || 0;
           startOW = g.w || window.innerWidth; startOH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1742,7 +1806,7 @@
           // v1.87：mousedown 只取当前几何作基准，不做最大化还原——
           // 还原改到 mousemove 首次超阈值时走 window_drag_prepare（光标锚定），
           // 避免单击标题栏就触发还原（Windows 惯例：点击不还原，拖动才还原）
-          const g = await window.pywebview.api.get_window_geometry();
+          const g = await winGetGeometry();
           dragBaseX = g.x || 0; dragBaseY = g.y || 0;
           dragW = g.w || window.innerWidth; dragH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1762,8 +1826,8 @@
           const ev = e;
           (async () => {
             try {
-              if (window.pywebview && window.pywebview.api && window.pywebview.api.window_drag_prepare) {
-                const g2 = await window.pywebview.api.window_drag_prepare();
+              {
+                const g2 = await winDragPrepare();
                 if (dragging && g2 && g2.w
                     && (g2.x !== dragBaseX || g2.y !== dragBaseY || g2.w !== dragW || g2.h !== dragH)) {
                   // 最大化 → 已还原：以还原几何为新基准，拖动起点重置为当前光标
@@ -1800,10 +1864,7 @@
         // 松手时确保最终位置精确落点（覆盖最后一帧节流丢的位移）
         const nx = dragBaseX + (e.screenX - dragStartSX);
         const ny = dragBaseY + (e.screenY - dragStartSY);
-        try {
-          if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-            window.pywebview.api.resize_from_edge("move", nx, ny, dragW, dragH);
-        } catch (e2) {}
+        winResize("move", nx, ny, dragW, dragH);
         document.body.style.cursor = "";
         return;
       }
@@ -1814,10 +1875,7 @@
       const dx = e.screenX - startScreenX;
       const dy = e.screenY - startScreenY;
       const g = computeGeometry(dx, dy);
-      try {
-        if (window.pywebview && window.pywebview.api && window.pywebview.api.resize_from_edge)
-          window.pywebview.api.resize_from_edge(dir, g.x, g.y, g.w, g.h);
-      } catch (e2) {}
+      winResize(dir, g.x, g.y, g.w, g.h);
       dir = "";
       document.body.style.cursor = "";
       try {

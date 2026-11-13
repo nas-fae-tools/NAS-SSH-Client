@@ -75,11 +75,24 @@
   </header>
 
   <div class="layout">
-    <!-- 左侧：已保存连接 + 当前会话 -->
+    <!-- 左侧：历史连接 / 快照 + 当前会话 -->
     <aside class="sidebar" id="sidebar">
-      <div class="sidebar-head"><span>历史连接</span><span class="sidebar-count" id="saved-count">0</span></div>
+      <div class="sidebar-head side-tabs-head">
+        <div class="side-tabs" role="group" aria-label="侧栏视图切换">
+          <button type="button" class="side-tab on" id="side-tab-saved">历史连接</button>
+          <button type="button" class="side-tab" id="side-tab-snap">会话记录</button>
+        </div>
+        <span class="sidebar-count" id="saved-count">0</span>
+      </div>
       <ul class="saved-list" id="saved-list">
         <li class="empty" id="saved-empty">暂无保存连接。</li>
+      </ul>
+      <div class="snap-toolbar" id="snap-toolbar">
+        <input id="snap-filter" placeholder="按会话名称搜索…" autocomplete="off">
+        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置">⚙</button>
+      </div>
+      <ul class="saved-list snap-list" id="snap-list" hidden>
+        <li class="empty">暂无记录。终端输出会自动全程保留，断开重连后可在此回看。</li>
       </ul>
       <div class="saved-list-resizer" id="saved-list-resizer" title="上下拖动调整已保存连接区域高度"></div>
       <div class="sidebar-head session-heading"><span>当前会话</span><span class="sidebar-count" id="session-count">0</span></div>
@@ -189,6 +202,48 @@
   </footer>
 
   <!-- 保存连接确认弹窗 -->
+  <div class="modal-mask" id="snap-config-modal">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <span>会话记录设置</span>
+        <button class="modal-close" id="snap-config-close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="fld" style="margin-bottom: 14px;">
+          <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">排除 IP 列表（每行一条，命中会话不加入记录保留；支持精确 IP 或 CIDR 段，示例：192.168.101.5 或 192.168.101.0/24）</label>
+          <textarea id="snap-exclude"></textarea>
+        </div>
+        <div class="fld" style="margin-bottom: 4px;">
+          <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">记录清理：超过保留天数或容量上限的记录段，从最早的开始自动清理（容量上限默认 10GB，超出多少即清多少最早的记录段）</label>
+        </div>
+        <div class="row2" style="margin-bottom: 8px;">
+          <div class="fld" style="flex: 1;">
+            <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">保留最近（天）</label>
+            <input type="number" id="snap-clean-days" value="30" min="1" max="3650">
+          </div>
+          <div class="fld" style="flex: 1;">
+            <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">容量上限（GB）</label>
+            <input type="number" id="snap-cap-gb" value="10" min="1" max="1024">
+          </div>
+        </div>
+        <div class="row2" style="margin-bottom: 0;">
+          <div class="fld" style="flex: 1;">
+            <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">&nbsp;</label>
+            <button type="button" class="btn btn-warn" id="snap-clean-go" style="width:100%;">立即清理</button>
+          </div>
+          <div class="fld" style="flex: 1;">
+            <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">&nbsp;</label>
+            <button type="button" class="btn" id="snap-open-folder" title="在资源管理器中打开记录目录，可手动删除文件" style="width:100%;">打开记录目录</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="snap-config-cancel">关闭</button>
+        <button class="btn btn-primary" id="snap-exclude-save">保存配置</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-mask" id="save-modal">
     <div class="modal modal-sm">
       <div class="modal-head">
@@ -490,6 +545,7 @@
   <script src="/static/js/sftp.js"></script>
   <script src="/static/js/device.js"></script>
   <script src="/static/js/tool.js"></script>
+  <script src="/static/js/snapshot.js"></script>
   <script src="/static/js/app.js"></script>
 </body>
 </html>
