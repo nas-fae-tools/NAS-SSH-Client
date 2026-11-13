@@ -20,6 +20,20 @@ def handlers(session, timeout=0.08):
     tree = ast.parse(MAIN.read_text(encoding='utf-8-sig'))
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
     assert len(nodes) == len(names)
+    # v2.22: ws_terminal 引入终端快照（term_snapshot 模块 + SNAP_ROOT + _finalize_recorder）。
+    # 受限命名空间补真实模块与空临时根：无配置 → 记录关闭，行为与 v2.21 一致；
+    # _finalize_recorder 只在 snap_rec 非 None 时被 spawn，不会执行。
+    import sys
+    import tempfile
+    if str(MAIN.parent) not in sys.path:
+        sys.path.insert(0, str(MAIN.parent))
+    import term_snapshot
+    # 配置读取位置是快照根的父目录（_cfg_path），必须用专用容器目录隔离，
+    # 避免把禁用配置写进 %TEMP% 根污染 TermSnapshotTests 的临时快照根
+    container = Path(tempfile.mkdtemp(prefix='stalled-snap-'))
+    snap_root = container / 'term-snapshots'
+    (container / 'term-snapshot.json').write_text(
+        json.dumps({'enabled': False}), encoding='utf-8')
     manager = SimpleNamespace(get=lambda sid: session if sid == 'one' else None,
                               stop=AsyncMock(side_effect=lambda sid: session.close()),
                               remove=AsyncMock(side_effect=lambda sid: session.close()), reconnect=AsyncMock())
@@ -30,6 +44,7 @@ def handlers(session, timeout=0.08):
     manager.stop.side_effect = stop
     manager.remove.side_effect = stop
     env = dict(asyncio=asyncio, web=web, WSMsgType=WSMsgType, time=__import__('time'), re=__import__('re'),
+               SNAP_ROOT=snap_root, term_snapshot=term_snapshot, _finalize_recorder=None,
                _DEVICE_INFO_TIMEOUT=timeout, manager=manager, get_session=lambda sid: session,
                boot_log=Mock(), json_ok=lambda data: web.json_response({'ok': True, 'data': data}),
                json_err=lambda message, code=400: web.json_response({'ok': False, 'message': message}, status=code))
