@@ -155,14 +155,14 @@ class TermSnapshotTests(unittest.TestCase):
         self.assertEqual(res["total"], 2)
         self.assertEqual(res["hits"], [2, 4])
 
-    def test_search_multi_keyword_and_regex(self):
+    def test_search_literal_phrase_and_regex(self):
         rec = ts.Recorder(self.root, "aaaa1111", "hostA")
-        rec.write(b"app_serv INFO a\nINFO b\napp INFO serv c\nserv INFO d")
+        rec.write(b"app_serv INFO a\nINFO b\napp INFO serv c\nserv INFO d\napp serv exact")
         rec.close()
-        # 空格分隔多关键字 AND：行须同时含 app 与 serv
+        # 普通查找按文本短语处理，空格不再被拆成 AND 条件。
         res = ts.search(self.root, "hostA-aaaa1111", rec.name, "app serv")
-        self.assertEqual(res["total"], 2)
-        self.assertEqual(res["hits"], [1, 3])
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["hits"], [5])
         # 正则：app_.*?INFO
         res2 = ts.search(self.root, "hostA-aaaa1111", rec.name, r"app_\w+ INFO", regex=True)
         self.assertEqual(res2["total"], 1)

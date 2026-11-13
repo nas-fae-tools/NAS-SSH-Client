@@ -94,6 +94,7 @@ class Session:
         self.status = "init"       # init | connecting | connected | error | closed
         self.last_error: Optional[str] = None
         self.created_at = time.time()
+        self.recording = None  # 临时会话级记录，停止/重连保留，关闭卡片才结束。
         # v1.94：快照还原后台合并任务状态（dm snapshot-merge 进度监视）
         self.restore_job: dict = {}
 
@@ -4093,14 +4094,25 @@ class SessionManager:
         new.status = "connecting"
         try:
             await new.connect()
+        except asyncio.CancelledError:
+            await new.close()
+            raise
         except Exception as e:  # noqa: BLE001
+            await new.close()
             new.status = "error"
             new.last_error = str(e)
             return None, f"连接失败：{e}"
+        if self._sessions.get(sid) is not old:
+            await new.close()
+            return None, "会话已关闭或连接信息已更新"
         try:
             await old.close()
         except Exception:  # noqa: BLE001
             pass
+        if self._sessions.get(sid) is not old:
+            await new.close()
+            return None, "会话已关闭或连接信息已更新"
+        new.recording = old.recording
         self._sessions[sid] = new
         new.sid = sid   # 沿用旧 sid：前端终端/面板/右键复制全部无感切换
         return new, None
@@ -4109,10 +4121,14 @@ class SessionManager:
         s = self._sessions.pop(sid, None)
         if s:
             await s.close()
+            if s.recording is not None:
+                s.recording.finish()
 
     async def close_all(self) -> None:
         for s in list(self._sessions.values()):
             await s.close()
+            if s.recording is not None:
+                s.recording.finish()
         self._sessions.clear()
 
 

@@ -6,6 +6,10 @@ const TermMgr = (() => {
   const MAX_RETRIES = 5;
   let _scrollback = 5000; // 滚动缓冲行数，可由顶部栏滑动条动态调整
 
+  function canInteract(s) {
+    return s.div.style.display !== "none" && !document.body.classList.contains("snap-active");
+  }
+
   function emitStatus(sid, status) {
     try {
       window.dispatchEvent(new CustomEvent("termstatus", { detail: { sid, status } }));
@@ -58,7 +62,7 @@ const TermMgr = (() => {
     ws.onopen = () => {
       // 注意：不要在这里重置 s.retries，否则每次 ws 握手成功都会回到 1
       fitAndResize(s);
-      s.term.focus();
+      if (canInteract(s)) s.term.focus();
     };
     ws.onmessage = (ev) => {
       // v1.91：只处理「当前活跃」WS 的消息——reconnect() 换新 WS 后，旧 WS 的
@@ -238,7 +242,7 @@ const TermMgr = (() => {
 
   function writeToTerm(s, text) {
     // 把文本作为键盘输入发到后端（不直接 term.write，避免本地回显错位）
-    if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+    if (canInteract(s) && s.ws && s.ws.readyState === WebSocket.OPEN) {
       s.ws.send(text);
     }
   }
@@ -251,7 +255,7 @@ const TermMgr = (() => {
         const j = await r.json();
         if (j.ok && j.data && j.data.text) {
           writeToTerm(s, j.data.text);
-          try { s.term.focus(); } catch (e) {}
+          try { if (canInteract(s)) s.term.focus(); } catch (e) {}
           return true;
         }
       } catch (e) {}
@@ -330,7 +334,7 @@ const TermMgr = (() => {
     emitStatus(sid, "connecting");
     connectWs(s, sid);
     fitAndResize(s);
-    s.term.focus();
+    if (canInteract(s)) s.term.focus();
   }
 
   function dispose(sid) {
@@ -368,7 +372,7 @@ const TermMgr = (() => {
   // 彩色皮肤的 ANSI 灰字/亮色也需可读；浅色与深色基线保留原有对比行为。
   function termContrastRatio() {
     const theme = document.documentElement.dataset.theme;
-    return ["carbonfox", "kanagawa", "rosepine", "edge", "obsidian", "porcelain"].includes(theme) ? 4.5 : 1;
+    return ["carbonfox", "kanagawa", "rosepine", "edge", "obsidian", "porcelain", "linen", "mist", "sage"].includes(theme) ? 4.5 : 1;
   }
 
   // 背景、文字、光标和选区与界面同源；ANSI 为对应色系的可读性适配。
@@ -416,6 +420,75 @@ const TermMgr = (() => {
       blue: "#175fc5", magenta: "#8050a3", cyan: "#176f83", white: "#4b6380",
       brightBlack: "#4b6380", brightRed: "#a12c43", brightGreen: "#185e3b", brightYellow: "#704b00",
       brightBlue: "#124b9b", brightMagenta: "#6c408c", brightCyan: "#125c70", brightWhite: "#172c46",
+    },
+    linen: {
+          "background": "#ede6d8",
+          "foreground": "#3e3b33",
+          "cursor": "#626b43",
+          "cursorAccent": "#ede6d8",
+          "selectionBackground": "#dadfc9",
+          "black": "#3e3b33",
+          "red": "#9f4740",
+          "green": "#456544",
+          "yellow": "#7a591e",
+          "blue": "#3e6182",
+          "magenta": "#79516f",
+          "cyan": "#346c70",
+          "white": "#625b50",
+          "brightBlack": "#625b50",
+          "brightRed": "#903a40",
+          "brightGreen": "#365a3e",
+          "brightYellow": "#705017",
+          "brightBlue": "#355573",
+          "brightMagenta": "#694460",
+          "brightCyan": "#2b5a60",
+          "brightWhite": "#3e3b33"
+    },
+    mist: {
+          "background": "#e2e6e9",
+          "foreground": "#343d44",
+          "cursor": "#45677f",
+          "cursorAccent": "#e2e6e9",
+          "selectionBackground": "#cddce7",
+          "black": "#343d44",
+          "red": "#9e424d",
+          "green": "#3d6655",
+          "yellow": "#77581f",
+          "blue": "#3e6182",
+          "magenta": "#79516f",
+          "cyan": "#346c70",
+          "white": "#52616b",
+          "brightBlack": "#52616b",
+          "brightRed": "#903a40",
+          "brightGreen": "#365a3e",
+          "brightYellow": "#705017",
+          "brightBlue": "#355573",
+          "brightMagenta": "#694460",
+          "brightCyan": "#2b5a60",
+          "brightWhite": "#343d44"
+    },
+    sage: {
+          "background": "#dfe9e2",
+          "foreground": "#30463c",
+          "cursor": "#356a5b",
+          "cursorAccent": "#dfe9e2",
+          "selectionBackground": "#c5dccf",
+          "black": "#30463c",
+          "red": "#9e4944",
+          "green": "#356650",
+          "yellow": "#765923",
+          "blue": "#3e6182",
+          "magenta": "#79516f",
+          "cyan": "#346c70",
+          "white": "#4b6357",
+          "brightBlack": "#4b6357",
+          "brightRed": "#903a40",
+          "brightGreen": "#365a3e",
+          "brightYellow": "#705017",
+          "brightBlue": "#355573",
+          "brightMagenta": "#694460",
+          "brightCyan": "#2b5a60",
+          "brightWhite": "#30463c"
     },
   };
   function termTheme() {

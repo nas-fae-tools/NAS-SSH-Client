@@ -411,7 +411,7 @@ async function main() {
     await run('legacy-css-theme-fallback', async ({ page }, scenario) => {
       await hidden(page, '#runtime-compat');
       await selectSession(page);
-      const themes = ['light', 'dark', 'carbonfox', 'kanagawa', 'rosepine', 'obsidian', 'edge', 'porcelain'];
+      const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(o => o.value));
       for (const theme of themes) {
         await page.selectOption('#theme-select', theme);
         await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
@@ -445,14 +445,17 @@ async function main() {
     await run('sessions-terminal-reconnect', async f => {
       const { page, evidence } = f;
       await selectSession(page);
-      await page.locator('#term-host .xterm-helper-textarea:visible').fill('pwd');
-      await page.locator('#term-host .xterm-helper-textarea:visible').press('Enter');
-      await waitUntil(() => evidence.inputs.some(value => value.sid === 'fixture-a' && value.data.includes('pwd')), 'Terminal keyboard input must reach the active WebSocket');
+      await page.waitForFunction(() => TermMgr.attach('fixture-a').receivedData);
+      await page.locator('#term-host .xterm:visible').click();
+      await page.keyboard.type('pwd'); await page.keyboard.press('Enter');
+      await waitUntil(() => evidence.inputs.filter(value => value.sid === 'fixture-a').map(value => value.data).join('').includes('pwd'), 'Terminal keyboard input must reach the active WebSocket');
       await sessionTab(page, 'fixture-b');
       assert.match(await page.locator('#term-title').innerText(), /备份 NAS.*192\.0\.2\.38/);
       assert.equal(await page.locator('#term-host .xterm:visible').count(), 1);
-      await page.locator('#term-host .xterm-helper-textarea:visible').fill('whoami');
-      await waitUntil(() => evidence.inputs.some(value => value.sid === 'fixture-b' && value.data.includes('whoami')), 'Switching sessions must switch terminal input destination');
+      await page.waitForFunction(() => TermMgr.attach('fixture-b').receivedData);
+      await page.locator('#term-host .xterm:visible').click();
+      await page.keyboard.type('whoami');
+      await waitUntil(() => evidence.inputs.filter(value => value.sid === 'fixture-b').map(value => value.data).join('').includes('whoami'), 'Switching sessions must switch terminal input destination');
       await page.locator('.session-item[data-sid="fixture-b"] .stop').click();
       await page.locator('.session-item[data-sid="fixture-b"] .reconn').waitFor();
       await page.locator('.session-item[data-sid="fixture-b"] .reconn').click();
@@ -550,6 +553,12 @@ async function main() {
       await page.waitForFunction(() => document.getElementById('workspace-status').textContent.includes('已连接'));
       assert.equal(await page.locator('#inspector-context').count(), 0);
       const terminalBefore = await page.locator('#terminal-pane').boundingBox();
+      // Initial WS/open and delayed fit can report default columns before fonts settle.
+      await page.evaluate(() => document.fonts.ready);
+      await page.waitForFunction(() => {
+        const s = TermMgr.attach('fixture-a');
+        return s.receivedData && s.term.cols === s.fit.proposeDimensions()?.cols;
+      });
       await waitUntil(() => terminalCols(evidence) > 0, 'Terminal must report actual xterm columns');
       const originalCols = terminalCols(evidence);
       await page.click('#btn-toggle-details');
@@ -618,14 +627,21 @@ async function main() {
       await selectSession(page);
       f.writeTerminal('fixture-a', Array.from({ length: 1000 }, (_, index) => `history line ${index}\r\n`).join(''));
       await waitUntil(async () => (await scrollbackHeight(page)) > 12000, 'Fixture terminal must contain real scrollback lines');
+      await page.waitForFunction(() => {
+        const b = TermMgr.attach('fixture-a').term.buffer.active;
+        return b.getLine(b.length - 2)?.translateToString().includes('history line 999');
+      });
+      // xterm writes asynchronously; compare the completed buffer, not a partially painted viewport.
+      const bufferLength = () => page.evaluate(() => TermMgr.attach('fixture-a').term.buffer.active.length);
+      const originalLength = await bufferLength();
       const originalHeight = await scrollbackHeight(page);
       const beforeCalls = (await f.bridges()).filter(value => value.method === 'save_ui_state' && 'scrollback' in value.value).length;
       await page.click('#btn-settings');
       await page.locator('#scrollback-range').focus(); await page.locator('#scrollback-range').press('Home');
       assert.equal(await page.inputValue('#scrollback-range'), '500');
-      assert.equal(await scrollbackHeight(page), originalHeight, 'Pending scrollback reduction must not truncate terminal history');
+      assert.equal(await bufferLength(), originalLength, 'Pending scrollback reduction must not truncate terminal history');
       await page.click('#settings-cancel');
-      assert.equal(await scrollbackHeight(page), originalHeight, 'Cancel must preserve terminal history');
+      assert.equal(await bufferLength(), originalLength, 'Cancel must preserve terminal history');
       assert.equal((await f.bridges()).filter(value => value.method === 'save_ui_state' && 'scrollback' in value.value).length,
         beforeCalls, 'Cancel must not persist scrollback reduction');
       await page.click('#btn-settings');
@@ -882,6 +898,7 @@ async function main() {
       assert.equal(requests().length, 1, 'Repeated refresh must share one pending request');
       await page.locator('.session-item[data-sid="fixture-a"] .stop').click();
       await page.locator('.session-item[data-sid="fixture-a"] .reconn').waitFor();
+      await waitUntil(() => evidence.requests.some(r => r.path === '/api/sessions/fixture-a/stop'), 'Stop request reaches server after optimistic UI');
       assert.equal(evidence.requests.filter(r => r.path === '/api/sessions/fixture-a/stop').length, 1);
       await f.releaseDevice();
       assert.doesNotMatch(await page.locator('#device-info').innerText(), /DXP8800 Plus/,
@@ -956,9 +973,9 @@ async function main() {
       }
       await page.locator('#tab-device').focus(); await page.keyboard.press('Enter'); await visible(page, '#body-device');
       await page.click('#tab-tool'); await visible(page, '#body-tool'); await hidden(page, '#body-device');
-      assert.equal(await page.locator('.tool-module-card').count(), 4);
+      assert.equal(await page.locator('.tool-module-card').count(), 3);
       await page.locator('.tool-module-card[data-module="snapshot"]').click(); await visible(page, '#tool-back');
-      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 4);
+      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 3);
       await page.click('#tab-sftp');
       await page.click('#btn-services'); await visible(page, '#services-modal'); await page.click('#services-check');
       await page.waitForFunction(() => document.getElementById('services-summary').textContent.includes('未检测到'));

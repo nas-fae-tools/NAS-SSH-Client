@@ -68,6 +68,7 @@
         <optgroup label="经典"><option value="light">浅色</option><option value="dark">深色</option></optgroup>
         <optgroup label="深色配色"><option value="carbonfox">炭黑蓝 · Carbonfox</option><option value="kanagawa">墨浪 · Kanagawa</option><option value="rosepine">玫瑰月 · Rosé Pine Moon</option><option value="obsidian">曜石青柠</option></optgroup>
         <optgroup label="浅色配色"><option value="edge">Edge 清昼</option><option value="porcelain">冰瓷蓝白</option></optgroup>
+        <optgroup label="柔和浅色"><option value="linen">暖米白</option><option value="mist">雾灰</option><option value="sage">浅青灰</option></optgroup>
       </select>
       <button class="btn btn-icon" id="btn-settings" type="button" title="偏好设置" aria-label="偏好设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
       <button class="btn btn-icon" id="btn-toggle-details" type="button" title="显示或收起详情" aria-label="显示或收起详情" aria-expanded="true" aria-controls="sftp-pane"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
@@ -78,20 +79,26 @@
     <!-- 左侧：历史连接 / 快照 + 当前会话 -->
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head side-tabs-head">
-        <div class="side-tabs" role="group" aria-label="侧栏视图切换">
-          <button type="button" class="side-tab on" id="side-tab-saved">历史连接</button>
-          <button type="button" class="side-tab" id="side-tab-snap">会话记录</button>
+        <div class="side-tabs" role="tablist" aria-label="侧栏视图切换">
+          <button type="button" class="side-tab on" id="side-tab-saved" role="tab" aria-selected="true" aria-controls="saved-list"><span class="side-tab-label">历史连接</span><span class="side-tab-count" id="saved-count" aria-hidden="true">0</span></button>
+          <button type="button" class="side-tab" id="side-tab-snap" role="tab" aria-selected="false" aria-controls="snap-list" tabindex="-1"><span class="side-tab-label">会话记录</span><span class="side-tab-count" id="snap-total-count" aria-hidden="true">…</span></button>
         </div>
-        <span class="sidebar-count" id="saved-count">0</span>
       </div>
-      <ul class="saved-list" id="saved-list">
+      <div class="side-filter-tools" id="saved-toolbar">
+        <div class="snap-toolbar"><input type="search" id="saved-filter" aria-label="搜索历史连接" placeholder="搜索名称、IP 或用户…" autocomplete="off"></div>
+        <div class="side-filter-summary" id="saved-filter-summary" role="status" hidden></div>
+      </div>
+      <ul class="saved-list" id="saved-list" role="tabpanel" aria-labelledby="side-tab-saved">
         <li class="empty" id="saved-empty">暂无保存连接。</li>
       </ul>
-      <div class="snap-toolbar" id="snap-toolbar">
-        <input id="snap-filter" placeholder="按会话名称搜索…" autocomplete="off">
-        <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置">⚙</button>
+      <div class="side-filter-tools" id="snap-toolbar" hidden>
+        <div class="snap-toolbar">
+          <input type="search" id="snap-filter" aria-label="按会话名称搜索记录" placeholder="按会话名称搜索…" autocomplete="off">
+          <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置" aria-label="会话记录设置">⚙</button>
+        </div>
+        <div class="side-filter-summary" id="snap-filter-summary" role="status" hidden></div>
       </div>
-      <ul class="saved-list snap-list" id="snap-list" hidden>
+      <ul class="saved-list snap-list" id="snap-list" role="tabpanel" aria-labelledby="side-tab-snap" hidden>
         <li class="empty">暂无记录。终端输出会自动全程保留，断开重连后可在此回看。</li>
       </ul>
       <div class="saved-list-resizer" id="saved-list-resizer" title="上下拖动调整已保存连接区域高度"></div>
@@ -182,10 +189,15 @@
 
           <!-- 工具：自动打快照 -->
           <div class="pane-tab-body" id="body-tool" hidden>
-            <div class="pane-head">
-              <button class="btn btn-sm" id="tool-back" style="display:none" title="返回模块列表">← 模块</button>
-              <span id="tool-title">工具</span>
-              <button class="btn btn-sm" id="tool-detect" style="display:none">🔍 探测</button>
+            <div class="tool-header">
+              <button type="button" class="btn btn-sm tool-back" id="tool-back" hidden>← 返回工具列表</button>
+              <div class="tool-heading">
+                <h2 id="tool-title">工具列表</h2>
+                <p id="tool-subtitle">选择需要使用的工具</p>
+              </div>
+            </div>
+            <div class="tool-probe-bar" id="tool-probe-bar" hidden>
+              <button type="button" class="btn btn-sm" id="tool-detect">🔍 探测 LVM</button>
             </div>
             <div class="tool-body" id="tool-body">
               <div class="tool-empty">选择左侧已连接会话后在此使用工具模块。</div>
