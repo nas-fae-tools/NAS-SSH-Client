@@ -184,6 +184,9 @@ async function fixture(options = {}) {
         case 'GET /api/sftp/list': return fulfill({ path: url.searchParams.get('path'), items: entriesFor(url.searchParams.get('path')) });
         case 'GET /api/services': return fulfill({ services: [], notes: [] });
         case 'GET /api/smart': return fulfill({ disks: [], notes: ['隔离测试没有真实磁盘'] });
+        // v2.22: 会话记录列表（tab 打开时轮询），隔离环境返回空集
+        case 'GET /api/termsnap/list': return fulfill({ hosts: [], stats: { total: 0, segments: 0, hosts: 0, cap: 10737418240 }, enabled: true });
+        case 'GET /api/termsnap/config': return fulfill({ enabled: true, exclude_ips: [], cap_gb: 10 });
         case 'POST /api/probe': return fulfill({ reachable: true });
         case 'POST /api/saved': {
           const conn = clone(entry.body.conn);
@@ -457,8 +460,11 @@ async function main() {
       await page.locator('.session-item[data-sid="fixture-b"] .stop').waitFor();
       await sessionTab(page, 'fixture-a');
       assert.equal(await page.locator('#tabs .tab.active').getAttribute('data-sid'), 'fixture-a');
-      assert.match(await page.locator('.saved-item.active .sub').innerText(), /192\.0\.2\.22/,
-        'Saved connection highlight must follow the active terminal');
+      // v2.22: 历史连接列表取消绿色选中态（产品决策），当前选中只体现在当前会话区
+      assert.equal(await page.locator('.saved-item.active').count(), 0,
+        'Saved list must not keep a selection highlight (v2.22 removed list selection state)');
+      assert.equal(await page.locator('.session-item[data-sid="fixture-a"].active').count(), 1,
+        'Active terminal must be highlighted in the current-session list');
       await settledScreenshot(page, 'workspace-dark.png');
     });
 
