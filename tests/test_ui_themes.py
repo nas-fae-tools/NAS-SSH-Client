@@ -436,9 +436,12 @@ class PreviewIsolationTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         middlewares = [kw.value for kw in calls[0].keywords if kw.arg == 'middlewares']
         self.assertEqual(len(middlewares), 1)
-        for preview, expected in ((True, ['真实更新隔离中间件']), (False, [])):
+        # v2.22: 中间件链新增页面禁缓存（_no_store_page），始终挂载、不受 UI_PREVIEW 开关影响
+        for preview, expected in ((True, ['页面禁缓存中间件', '真实更新隔离中间件']),
+                                  (False, ['页面禁缓存中间件'])):
             self.assertEqual(eval(compile(ast.Expression(middlewares[0]), str(MAIN), 'eval'),
                                   {'UI_PREVIEW': preview,
+                                   '_no_store_page': '页面禁缓存中间件',
                                    '_preview_update_guard': '真实更新隔离中间件'}), expected)
 
 
