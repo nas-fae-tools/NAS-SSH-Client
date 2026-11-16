@@ -116,7 +116,7 @@ const SnapMgr = (() => {
       const d = j.data || {};
       const st = (d.stats && d.stats.total) || 0;
       if (window.Status && Status.toast) {
-        Status.toast("记录清理", "清理完成：删除 " + (d.removed || 0) + " 个记录段，当前总量 " + (st / 1024 / 1024 / 1024).toFixed(2) + " GB", "ok");
+        Status.toast("记录清理", "清理完成：删除 " + (d.removed || 0) + " 个记录段，当前总量 " + (st / 1024 / 1024 / 1024).toFixed(2) + " GB" + (d.protected_unarchived ? "；保留 " + d.protected_unarchived + " 条未完成 NAS 备份的记录" : ""), "ok");
       }
       loadList();
     } catch (e) {
@@ -359,6 +359,7 @@ const SnapMgr = (() => {
       + '<label class="snap-wrap-label"><input id="snap-wrap" type="checkbox" checked>自动换行</label>'
       + '<span class="snap-export-actions"><button type="button" class="btn btn-sm" id="snap-npp" title="在 Notepad++ 中打开当前记录（仅本次）">Notepad++</button>'
       + '<button type="button" class="btn btn-sm" id="snap-export">导出 txt</button></span>'
+      + '<button type="button" class="btn btn-sm" id="snap-archive">上传 NAS</button>'
       + '<span class="snap-dim" id="snap-status" role="status"></span></div>';
     document.querySelector("#terminal-pane > .pane-head").after(headbar);
     const query = headbar.querySelector("#snap-q");
@@ -394,6 +395,9 @@ const SnapMgr = (() => {
       s.wrap = e.target.checked; s.div.classList.toggle("snap-nowrap", !s.wrap);
     };
     headbar.querySelector("#snap-export").onclick = exportTxt;
+    headbar.querySelector("#snap-archive").onclick = () => {
+      const s = current(); if (s && window.RecordArchive) RecordArchive.upload(s.host, s.name);
+    };
     headbar.querySelector("#snap-npp").onclick = async () => {
       const s = current(); if (!s) return;
       await nppOpen(s, s.matches[s.matchIdx]?.line || s.page * PAGE + 1);
@@ -610,7 +614,12 @@ const SnapMgr = (() => {
   async function exportTxt() {
     if (!active) return;
     const [hd, nm] = parseKey(active);
-    const defaultName = labelOf(hd) + "-" + nm.replace(".snap", "") + ".txt";
+    let defaultName = nm.replace(".snap", "") + "_" + hd + ".txt";
+    try {
+      const r = await fetch('/api/termsnap/archive/identity?host=' + encodeURIComponent(hd) + '&name=' + encodeURIComponent(nm));
+      const j = await r.json();
+      if (j.ok && j.data?.export_name) defaultName = j.data.export_name;
+    } catch (_) { /* Legacy API still has timestamp and session ID in the fallback name. */ }
     let dest = null;
     try {
       const api = window.pywebview && window.pywebview.api;

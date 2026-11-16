@@ -8,6 +8,7 @@
 - 开关：term-snapshots/config.json {"enabled": true}，默认开
 """
 import asyncio
+from datetime import datetime
 import json
 import os
 import re
@@ -173,6 +174,8 @@ class Recorder:
     # Recorder 创建时加入，封段/关闭时移除
     ACTIVE: set = set()
     PINNED: set = set()  # 临时会话尚未关闭：断线期间也不得被清理掉。
+    ARCHIVING: set = set()  # 后台备份期间不得被本地清理移除。
+    CONNECTED: set = set()  # 即使触发大小保护停止写入，也要等连接收尾后才备份。
 
     def __init__(self, root: Path, sid8: str, label: str):
         self.root = root
@@ -196,6 +199,7 @@ class Recorder:
             raise OSError("快照文件名分配失败")
         self.bytes = 0
         self.overflowed = False
+        self.write_failed = False
         self._last_flush = time.time()
         self.key = (self.dir.name, self.name)
         Recorder.ACTIVE.add(self.key)
@@ -218,6 +222,7 @@ class Recorder:
                 self.overflowed = True
                 Recorder.ACTIVE.discard(self.key)
         except Exception:  # noqa: BLE001
+            self.write_failed = True
             Recorder.ACTIVE.discard(self.key)
             try:
                 self._fh.close()
@@ -232,6 +237,7 @@ class Recorder:
                 self._fh.close()
             if self.bytes == 0:
                 self.path.unlink(missing_ok=True)
+                self.path.with_suffix('.meta.json').unlink(missing_ok=True)
         except Exception:  # noqa: BLE001
             pass
 
@@ -285,8 +291,18 @@ class SessionRecording:
         if self.recorder is None:
             self.recorder = Recorder(self.root, self.sid[:8], self.label)
             Recorder.PINNED.add(self.recorder.key)
+            # Only identity metadata, never connection credentials. Legacy records remain readable.
+            try:
+                self.recorder.path.with_suffix('.meta.json').write_text(json.dumps({
+                    'session_id': self.sid, 'label': self.label,
+                    'started_at': datetime.now().astimezone().isoformat(timespec='seconds'),
+                }, ensure_ascii=False), 'utf-8')
+            except OSError:
+                pass
         elif not self.recorder.resume():
             return None
+        Recorder.CONNECTED.add(self.recorder.key)
+        self._mark_state('active')
         endpoint = re.sub(r'[\x00-\x1f\x7f]', ' ', endpoint)
         if self._interrupted:
             self.recorder.write(("\r\n[SSH 重新连接 · " + time.strftime("%Y-%m-%d %H:%M:%S")
@@ -307,7 +323,10 @@ class SessionRecording:
                 self.recorder.write(("\r\n[SSH " + event + " · " + self._interrupted
                     + " · " + self._endpoint + "]\r\n").encode("utf-8"))
                 self.recorder.close()
+                self._mark_state('finished' if self.finished else 'paused')
         finally:
+            if self.recorder:
+                Recorder.CONNECTED.discard(self.recorder.key)
             self._started = False
             if self.finished and self.recorder:
                 Recorder.PINNED.discard(self.recorder.key)
@@ -319,7 +338,23 @@ class SessionRecording:
         self.finished = True
         if self.recorder and not self._lock.locked():
             self.recorder.close()
+            self._mark_state('finished')
             Recorder.PINNED.discard(self.recorder.key)
+
+    def _mark_state(self, state) -> None:
+        if not self.recorder or not self.recorder.path.exists():
+            return
+        path = self.recorder.path.with_suffix('.meta.json')
+        tmp = path.with_suffix('.meta.tmp')
+        try:
+            meta = json.loads(path.read_text('utf-8')) if path.exists() else {}
+            meta.update(recording_state=state,
+                        capture_incomplete=self.recorder.overflowed or self.recorder.write_failed,
+                        updated_at=datetime.now().astimezone().isoformat(timespec='seconds'))
+            tmp.write_text(json.dumps(meta, ensure_ascii=False), 'utf-8')
+            os.replace(tmp, path)
+        except (OSError, ValueError):
+            pass
 
 
 def list_all(root: Path) -> dict:
@@ -584,8 +619,14 @@ def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = None) -> di
                 continue
     segs.sort(key=lambda x: x[0])
     total = sum(s for _, s, _ in segs)
+    from record_archive import retention_guard
+    archive_keep = retention_guard(root)
+    protected = 0
     for mtime, size, path in segs:
-        if (path.parent.name, path.name) in Recorder.PINNED | Recorder.ACTIVE:
+        if (path.parent.name, path.name) in Recorder.PINNED | Recorder.ACTIVE | Recorder.ARCHIVING:
+            continue
+        if archive_keep(path.parent.name, path.name):
+            protected += 1
             continue
         expired = mtime < now - keep_days * 86400
         over = total > max_total
@@ -597,6 +638,7 @@ def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = None) -> di
             continue
         removed += 1
         total -= size
+        path.with_suffix('.meta.json').unlink(missing_ok=True)
     # 空目录顺手清掉
     for d in dirs:
         try:
@@ -604,4 +646,4 @@ def cleanup(root: Path, keep_days: int = KEEP_DAYS, max_total: int = None) -> di
                 d.rmdir()
         except OSError:
             pass
-    return {"removed": removed, "stats": stats(root)}
+    return {"removed": removed, "protected_unarchived": protected, "stats": stats(root)}

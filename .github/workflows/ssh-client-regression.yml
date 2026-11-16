@@ -131,7 +131,7 @@ jobs:
         id: feature-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          foreach ($suite in @('snapshot_text', 'sidebar_badges', 'sidebar_resizer', 'soft_themes', 'tool_navigation', 'tool_probe_navigation', 'storage_tools')) {
+          foreach ($suite in @('snapshot_text', 'sidebar_badges', 'sidebar_resizer', 'soft_themes', 'tool_navigation', 'tool_probe_navigation', 'storage_tools', 'record_archive')) {
             node "tests/${suite}_ui.cjs" --app-version 2.24 --update-version 2.25 --output-dir "$env:REGRESSION_OUTPUT_DIR/$suite" 2>&1 |
               Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/$suite.log"
             if ($LASTEXITCODE -ne 0) {

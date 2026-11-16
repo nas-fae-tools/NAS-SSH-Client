@@ -307,6 +307,7 @@ PROBE_PORTS = PORTS[:1]
 UPLOAD_CANCEL: dict[str, asyncio.Event] = {}
 
 from utils import boot_log, BOOT_LOG, read_clipboard, write_clipboard, encrypt_secret, decrypt_secret  # noqa: E402
+import record_archive  # After preview data-directory redirection and utils initialization.
 
 
 # ---------------------------------------------------------------------------
@@ -2700,6 +2701,7 @@ def build_app() -> web.Application:
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
+    record_archive.install(app, SNAP_ROOT)
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/sessions", api_sessions_list)
     app.router.add_post("/api/sessions", api_session_create)
