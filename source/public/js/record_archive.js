@@ -26,13 +26,14 @@ window.RecordArchive = (() => {
     }
     if (!busy) status(data.busy ? `${data.busy.phase} · ${data.busy.name}` :
       data.error ? '备份未完成，将重试：' + data.error :
-      `${cfg.enabled ? '自动备份已开启' : '自动备份已暂停'} · 已保存 ${data.backed_up || 0} 个记录副本 · 手动队列 ${data.queued || 0}`, !!data.error);
+      data.offline ? data.offline :
+      `${cfg.enabled ? '自动备份已开启' : '自动备份已暂停'} · 已保存 ${data.backed_up || 0} 个记录副本 · 待传队列 ${data.queued || 0}`, !!data.error);
     el('recent').replaceChildren();
     for (const row of data.records || []) {
       const div = document.createElement('div'); div.className = 'archive-record';
       const title = document.createElement('strong'); title.textContent = row.name;
       const detail = document.createElement('div');
-      detail.textContent = (row.error ? '待重试：' + row.error : row.state || '') +
+      detail.textContent = (row.error ? '待重试：' + row.error : row.waiting_network ? '已保留本地记录，等待 NAS 恢复连接' : row.state || '') +
         '\nID: ' + row.record_id + (row.path ? '\n' + row.path : '');
       div.append(title, detail); el('recent').append(div);
     }

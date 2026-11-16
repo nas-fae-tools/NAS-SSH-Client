@@ -10,7 +10,7 @@ async function main(){
  const browser=await chromium.launch({headless:true,executablePath:process.env.EDGE_PATH});setBrowser(browser);
  const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PASS '+name);};
  try{
-  const f=await fixture(),p=f.page,requests=[];let fail=false,live=false;
+  const f=await fixture(),p=f.page,requests=[];let fail=false,live=false,offline=false;
   let cfg={host:'archive.example',port:22,username:'tester',path:'/records',enabled:true,password_saved:true,fingerprint:'SHA256:fixture'};
   await f.context.route('**/api/termsnap/archive**',async route=>{
    const u=new URL(route.request().url()),body=route.request().method()==='POST'?route.request().postDataJSON():null;
@@ -24,7 +24,7 @@ async function main(){
    if(u.pathname.endsWith('/disable')){cfg.enabled=false;return ok(cfg);}
    if(u.pathname.endsWith('/upload'))return live?route.fulfill({json:{ok:false,message:'该会话正在记录，请断开连接后上传'}}):ok({queued:2});
    if(u.pathname.endsWith('/identity'))return ok({export_name:'20261116-141234_NAS_0123456789abcdef01234567.txt'});
-   return ok({config:cfg,backed_up:1,records:[{name:'<img src=x onerror="window.archiveXss=true">',record_id:'abcdef',state:'截至本次断开的完整备份',path:'/records/2026/11/fixture.zip'}]});
+   return ok({config:cfg,backed_up:1,offline:offline?'NAS 连接暂时不可用，记录已保存在本地，恢复连接后自动补传。':'',records:[{name:'<img src=x onerror="window.archiveXss=true">',record_id:'abcdef',waiting_network:offline,state:'截至本次断开的完整备份',path:'/records/2026/11/fixture.zip'}]});
   });
   await p.locator('#side-tab-snap').click();await p.locator('#archive-open').click();
   await check('loads saved target without password and without automatic writes',async()=>{
@@ -33,6 +33,15 @@ async function main(){
   });
   await check('remote names rendered as text',async()=>{
    assert.equal(await p.locator('#archive-recent img').count(),0);assert.equal(await p.evaluate(()=>window.archiveXss),undefined);
+  });
+  await check('offline status distinguishes local retention from backup success',async()=>{
+   offline=true;
+   await p.waitForFunction(()=>document.querySelector('#archive-status').textContent.includes('恢复连接后自动补传'));
+   assert.match(await p.locator('#archive-recent').textContent(),/等待 NAS 恢复连接/);
+   assert.equal(await p.locator('#archive-status').evaluate(e=>e.classList.contains('archive-error')),false);
+   assert.equal(await p.locator('#archive-password').inputValue(),'');
+   offline=false;
+   await p.waitForFunction(()=>document.querySelector('#archive-status').textContent.includes('自动备份已开启'));
   });
   await check('polling keeps unsaved form edits',async()=>{
    await p.locator('#archive-host').fill('edited.example');await p.waitForTimeout(2700);

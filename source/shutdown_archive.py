@@ -82,15 +82,19 @@ class ShutdownArchive:
     async def _archive_all(self):
         archive = self.archive
         files = list(archive._files())
+        if archive.startup_error:
+            raise RuntimeError(archive.startup_error)
         # An installation with no NAS configured still supports local-only use.
         if not archive.config and not archive.error:
             return
         pending = []
         target = ra.target_id(archive.config)
         for host, name, path in files:
+            if archive.config.get('enabled') is False and (host, name) not in archive.requested:
+                continue
             row = archive.state['records'].get(host + '/' + name, {})
             if (row.get('signature') == ra.signature(path, True) and row.get('target') == target
-                    and not row.get('error') and not row.get('retired')):
+                    and not row.get('error') and not row.get('retired') and not row.get('waiting_network')):
                 continue
             pending.append((host, name))
         archive.requested.update(pending)
@@ -99,7 +103,11 @@ class ShutdownArchive:
         if pending and not archive.config.get('host_key'):
             raise RuntimeError('NAS 归档配置尚未就绪，请检查备份设置后重试。')
         for host, name in pending:
-            await archive.upload(host, name)
+            try:
+                await archive.upload(host, name)
+            except ra.ArchiveUnavailable:
+                self.state['message'] = ra.OFFLINE_MESSAGE
+                return ra.OFFLINE_MESSAGE
             archive.requested.discard((host, name))
             archive.forced.discard((host, name))
             archive._save_state()
@@ -111,9 +119,11 @@ class ShutdownArchive:
     async def _run(self):
         try:
             await self._drain()
-            await self._archive_all()
+            deferred = await self._archive_all()
             await asyncio.to_thread(self.flush)
-            self.state.update(phase='ready', message='会话记录已保存并归档，正在退出…')
+            message = (deferred + ' 正在退出…' if deferred else
+                       '会话记录已保存，归档任务已处理，正在退出…')
+            self.state.update(phase='ready', message=message)
             self.ready(self.state['token'])
         except asyncio.CancelledError:
             raise

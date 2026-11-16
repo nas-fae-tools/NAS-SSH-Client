@@ -21,6 +21,7 @@ NAS-SSH-Client-开发记忆交接.md
 *.key
 .release-secrets/
 release-keys/
+**/archive-defaults/
 
 # ---- 系统杂项 ----
 Thumbs.db

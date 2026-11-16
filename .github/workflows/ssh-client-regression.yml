@@ -114,7 +114,7 @@ jobs:
         id: workspace-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          node tests/focus_workspace_ui.cjs --app-version 2.25 --update-version 2.26 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
+          node tests/focus_workspace_ui.cjs --app-version 2.26 --update-version 2.27 --output-dir "$env:REGRESSION_OUTPUT_DIR/workspace" 2>&1 |
             Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/workspace-tests.log"
           $testExitCode = $LASTEXITCODE
           if ($testExitCode -eq 0) {
@@ -132,7 +132,7 @@ jobs:
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
           foreach ($suite in @('snapshot_text', 'sidebar_badges', 'sidebar_resizer', 'soft_themes', 'tool_navigation', 'tool_probe_navigation', 'storage_tools', 'record_archive', 'recording_sn', 'shutdown_archive')) {
-            node "tests/${suite}_ui.cjs" --app-version 2.25 --update-version 2.26 --output-dir "$env:REGRESSION_OUTPUT_DIR/$suite" 2>&1 |
+            node "tests/${suite}_ui.cjs" --app-version 2.26 --update-version 2.27 --output-dir "$env:REGRESSION_OUTPUT_DIR/$suite" 2>&1 |
               Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/$suite.log"
             if ($LASTEXITCODE -ne 0) {
               "exit_code=$LASTEXITCODE" >> $env:GITHUB_OUTPUT
