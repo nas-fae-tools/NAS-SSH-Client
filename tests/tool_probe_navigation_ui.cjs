@@ -42,21 +42,19 @@ const report={checks:[],errors:[],passed:false};
     else assert(!/正在探测|正在扫描/.test(await p.locator('#tool-body').innerText()),'Inactive failed probe must not leave a permanent loading view');
     report.checks.push(`${module}/${mode}`);
    }
-   // A late failure from the first click cannot replace a newer successful probe.
+   // Repeated reads share one request; the most recent probe owns its result.
    const pending=[];
    const handler=r=>new Promise(resolve=>pending.push(async json=>{await r.fulfill({json});resolve();}));
    await f.context.route(pattern,handler);
    await p.locator('#tool-detect').click();
    while(pending.length<1)await p.waitForTimeout(10);
    await p.locator('#tool-detect').click();
-   while(pending.length<2)await p.waitForTimeout(10);
-   await pending[1]({ok:true,data});await p.locator(loaded).first().waitFor();
+   await p.waitForTimeout(100);
+   assert.equal(pending.length,1,'Repeated probe must be single-flight');
+   await pending[0]({ok:true,data});await p.locator(loaded).first().waitFor();
    await p.waitForFunction(()=>! /正在探测|正在扫描/.test(document.getElementById('tool-body').innerText));
    await p.waitForTimeout(100);
-   const before=await p.locator('#tool-body').innerHTML();
-   await pending[0]({ok:false,message:'obsolete failure'});await p.waitForTimeout(150);
-   assert.equal(await p.locator('#tool-body').innerHTML(),before,`${module}: obsolete failure overwrote newer success`);
-   await f.context.unroute(pattern,handler);report.checks.push(`${module}/out-of-order`);
+   await f.context.unroute(pattern,handler);report.checks.push(`${module}/single-flight`);
   }
   report.errors=f.evidence.pageErrors;assert.deepEqual(report.errors,[]);report.passed=true;
   console.log(`PASS ${report.checks.length} pending probe navigation cases`);
