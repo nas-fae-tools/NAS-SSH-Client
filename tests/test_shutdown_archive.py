@@ -7,7 +7,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import zipfile
 
 from aiohttp import web
@@ -34,6 +34,9 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.archive.connect = connect
         self.secret = patch.object(ra, 'decrypt_secret', lambda _: 'fixture-password')
         self.secret.start()
+        self.probe = patch.object(ra, 'probe_target', new_callable=AsyncMock)
+        self.probe.start()
+        self.addCleanup(self.probe.stop)
         self.stop, self.started, self.allow_tail = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self.recording = ts.SessionRecording(self.root, 'f'*32, 'test NAS')
         async def writer():
@@ -86,16 +89,62 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(meta['session_finished'])
         self.assertFalse(self.archive.requested)
 
-    async def test_offline_blocks_exit_then_retry_succeeds(self):
+    async def test_network_loss_during_upload_allows_exit_and_restart_retry(self):
         self.allow_tail.set(); self.remote.disconnect = True
         self.controller.start('token'); await self.controller.task
-        self.assertEqual(self.controller.state['phase'], 'failed')
+        self.assertEqual(self.controller.state['phase'], 'ready')
         self.assertTrue(self.controller.state['drained'])
-        self.ready.assert_not_called()
-        self.assertIn(self.rec.key, self.archive.requested)
-        self.remote.disconnect = False
-        await self.controller.action('token', 'retry'); await self.controller.task
         self.ready.assert_called_once_with('token')
+        self.assertIn(self.rec.key, self.archive.requested)
+        self.assertIn('本地', self.controller.state['message'])
+        self.remote.disconnect = False
+        self.archive.shutdown_mode = False
+        self.archive.network_retry_at = 0
+        await self.archive.sweep()
+        self.assertFalse(self.archive.requested)
+        self.assertTrue(list(self.remote.root.rglob('*.zip')))
+
+    async def test_unreachable_exit_persists_queue_without_building_zip(self):
+        self.allow_tail.set()
+        with patch.object(ra, 'probe_target', side_effect=ra.ArchiveUnavailable(ra.OFFLINE_MESSAGE)), \
+                patch.object(ra, 'build_bundle') as build:
+            self.controller.start('token'); await self.controller.task
+        self.ready.assert_called_once()
+        build.assert_not_called()
+        restarted = ra.ArchiveService(self.root)
+        self.assertIn(self.rec.key, restarted.requested)
+        self.assertIn(b'FINAL_UNFLUSHED_OUTPUT', self.rec.path.read_bytes())
+
+    async def test_offline_allows_update_after_tail_flush(self):
+        self.allow_tail.set()
+        with patch.object(ra, 'probe_target', side_effect=ra.ArchiveUnavailable(ra.OFFLINE_MESSAGE)):
+            await self.controller.before_update(list(self.manager._sessions.values()))
+        self.assertTrue(self.controller.state['drained'])
+        self.assertIn(self.rec.key, self.archive.requested)
+        self.assertFalse(self.controller.gate)
+        self.assertFalse(self.archive.shutdown_mode)
+
+    async def test_explicit_pause_is_respected_on_close(self):
+        self.archive.config['enabled'] = False
+        self.allow_tail.set()
+        with patch.object(ra, 'probe_target') as probe:
+            self.controller.start('token'); await self.controller.task
+        probe.assert_not_called()
+        self.ready.assert_called_once()
+        self.assertFalse(self.archive.requested)
+
+    async def test_authentication_error_keeps_close_prompt(self):
+        import asyncssh
+        self.allow_tail.set()
+        @asynccontextmanager
+        async def fail(cfg):
+            raise asyncssh.PermissionDenied('bad password')
+            yield
+        self.archive.connect = fail
+        self.controller.start('token'); await self.controller.task
+        self.assertEqual(self.controller.state['phase'], 'failed')
+        self.ready.assert_not_called()
+        self.assertFalse(self.archive.offline)
 
     async def test_explicit_local_exit_preserves_pending_queue(self):
         self.allow_tail.set(); self.remote.full = True
@@ -132,6 +181,16 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
         self.controller.start('token'); await self.controller.task
         self.ready.assert_called_once()
         self.assertTrue(self.rec.path.exists())
+
+    async def test_corrupt_config_keeps_close_prompt_and_original_state(self):
+        self.archive.config = {}
+        self.archive.error = self.archive.startup_error = '备份配置损坏'
+        self.allow_tail.set()
+        original = (self.base / ra.STATE).read_bytes()
+        self.controller.start('token'); await self.controller.task
+        self.ready.assert_not_called()
+        self.assertEqual(self.controller.state['phase'], 'failed')
+        self.assertEqual((self.base / ra.STATE).read_bytes(), original)
 
     async def test_native_exit_failure_can_retry_without_reuploading(self):
         self.allow_tail.set()

@@ -10,7 +10,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'source'))
@@ -73,6 +73,9 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.service.connect = connect
         self.decrypt = patch.object(ra, 'decrypt_secret', lambda s: 'test-only-secret')
         self.decrypt.start()
+        self.probe = patch.object(ra, 'probe_target', new_callable=AsyncMock)
+        self.probe.start()
+        self.addCleanup(self.probe.stop)
         self.host, self.name = '中文-NAS-12345678', '20261116-141234-123abcd.snap'
         self.path = self.root / self.host / self.name
         self.path.parent.mkdir(parents=True)
@@ -193,6 +196,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionError):
             await self.service.upload(self.host, self.name)
         self.remote.rename = rename
+        self.service.request(self.host, self.name)
         row = await self.service.upload(self.host, self.name)
         self.assertTrue(row['path'].endswith('_SERIAL001.zip'))
         self.assertEqual(len(list(self.remote.root.rglob('*.zip'))), 1)
@@ -355,7 +359,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         await self.service.sweep()
         restarted=ra.ArchiveService(self.root)
         self.assertIn((self.host,self.name),restarted.requested)
-        self.assertGreater(restarted.state['records'][self.host+'/'+self.name]['next_retry'],time.time())
+        self.assertTrue(restarted.state['records'][self.host+'/'+self.name]['waiting_network'])
         self.assertTrue(ra.preserve_unarchived(self.root,self.host,self.name))
 
     async def test_manual_upload_repairs_removed_remote_copy(self):
@@ -372,6 +376,7 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(partials),1)
         unrelated=partials[0].parent/'user-owned.part';unrelated.write_bytes(b'keep')
         self.remote.disconnect=False
+        self.service.request(self.host, self.name)
         await self.service.upload(self.host,self.name)
         self.assertFalse(partials[0].exists())
         self.assertEqual(unrelated.read_bytes(),b'keep')
@@ -458,6 +463,12 @@ class RealSFTPTests(unittest.IsolatedAsyncioTestCase):
                     service.config['host_key']=asyncssh.generate_private_key('ssh-rsa').export_public_key().decode()
                     with self.assertRaises(asyncssh.HostKeyNotVerifiable):
                         await service.upload(p.parent.name,p.name)
+                    self.assertFalse(service.offline)
+                    service.config['host_key'] = key.export_public_key().decode()
+                    service.config['username'] = 'wrong-user'
+                    with self.assertRaises(asyncssh.PermissionDenied):
+                        await service.upload(p.parent.name,p.name)
+                    self.assertFalse(service.offline)
                 self.assertFalse(list(remote.rglob('*.part')))
                 self.assertFalse(list(remote.rglob('.nssh-write-test-*')))
             finally:

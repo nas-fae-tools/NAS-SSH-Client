@@ -7,6 +7,7 @@ never a claim that the lifetime of its session has ended.
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
+import errno
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import uuid
 import zipfile
 
 import asyncssh
+import archive_defaults
 import term_snapshot as ts
 from utils import encrypt_secret, decrypt_secret
 
@@ -26,6 +28,39 @@ CONFIG = 'record-archive.json'
 STATE = 'record-archive-state.json'
 SETTLE_SECONDS = 5
 BLOCK = 256 * 1024
+NETWORK_PROBE_SECONDS = 1.5
+NETWORK_RETRY_SECONDS = 15
+OFFLINE_MESSAGE = 'NAS 连接暂时不可用，记录已保存在本地，恢复连接后自动补传。'
+
+
+class ArchiveUnavailable(ConnectionError):
+    """A transport outage permits local-only exit, unlike authentication failures."""
+
+
+def network_error(exc):
+    return (isinstance(exc, (ConnectionError, TimeoutError, asyncssh.ConnectionLost,
+                             asyncssh.SFTPConnectionLost, asyncssh.SFTPNoConnection))
+            or isinstance(exc, OSError) and exc.errno in {
+                errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT,
+                errno.ENETDOWN, errno.EHOSTDOWN, errno.EADDRNOTAVAIL})
+
+
+async def probe_target(cfg):
+    """Check the actual SSH port; ICMP may be blocked even inside the LAN."""
+    writer = None
+    try:
+        async with asyncio.timeout(NETWORK_PROBE_SECONDS):
+            _, writer = await asyncio.open_connection(cfg['host'], cfg['port'])
+    except OSError:
+        # This scope only opens a socket, never reads/writes local files.
+        raise ArchiveUnavailable(OFFLINE_MESSAGE) from None
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await asyncio.wait_for(writer.wait_closed(), .5)
+            except (OSError, TimeoutError):
+                pass
 
 
 def atomic_json(path, value):
@@ -37,7 +72,16 @@ def atomic_json(path, value):
             json.dump(value, f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError as exc:
+                # Windows scanners can briefly hold the destination open. Keep the
+                # old complete state until replace succeeds; never truncate it.
+                if getattr(exc, 'winerror', None) not in (5, 32, 33) or attempt == 4:
+                    raise
+                time.sleep(.02 * (attempt + 1))
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -46,9 +90,26 @@ def read_json(path):
     try:
         value = Path(path).read_text('utf-8')
         result = json.loads(value)
-        return result if isinstance(result, dict) else {}
+        if not isinstance(result, dict):
+            raise ValueError('JSON 文件必须为对象')
+        return result
     except FileNotFoundError:
         return {}
+
+
+def load_config(directory):
+    path = Path(directory) / CONFIG
+    cfg = read_json(path)
+    if cfg:  # Explicit pause/custom settings always take priority, including on upgrade.
+        return cfg
+    cfg = archive_defaults.load()
+    if cfg:
+        secret = encrypt_secret(cfg['password'])
+        if not secret.startswith('dpapi:') or decrypt_secret(secret) != cfg['password']:
+            raise ValueError('Windows 凭据加密不可用，未保存内置归档配置')
+        cfg['password'] = secret
+        atomic_json(path, cfg)
+    return cfg
 
 
 def target_id(config):
@@ -105,7 +166,7 @@ def preserve_unarchived(root, host, name):
 
 def retention_guard(root):
     try:
-        cfg = read_json(root.parent / CONFIG)
+        cfg = load_config(root.parent)
         state = read_json(root.parent / STATE)
         manual = {tuple(k) for k in state.get('manual_queue', []) if isinstance(k, list) and len(k) == 2}
         if not cfg.get('enabled'):
@@ -151,7 +212,7 @@ class ArchiveService:
         self.directory = self.root.parent
         startup_error = ''
         try:
-            self.config = read_json(self.directory / CONFIG)
+            self.config = load_config(self.directory)
             self.state = read_json(self.directory / STATE)
         except (OSError, ValueError):
             self.config = {}
@@ -170,9 +231,14 @@ class ArchiveService:
         self.forced = set()
         self.busy = None
         self.error = startup_error
+        self.startup_error = startup_error
         self.closed = False
         self.configuring = False
         self.shutdown_mode = False
+        self.offline = ''
+        self.network_target = None
+        self.network_retry_at = 0
+        self.network_checked_at = 0
 
     def public_config(self):
         return {**{k: self.config.get(k, '') for k in ('host', 'username', 'path', 'fingerprint')},
@@ -182,6 +248,7 @@ class ArchiveService:
     def status(self):
         rows = sorted(self.state['records'].values(), key=lambda r: r.get('updated', 0), reverse=True)
         return {'config': self.public_config(), 'busy': self.busy, 'error': self.error,
+                'offline': self.offline,
                 'queued': len(self.requested), 'records': rows[:30],
                 'backed_up': sum(bool(r.get('signature')) for r in rows),
                 'failed': sum(bool(r.get('error')) for r in rows)}
@@ -189,6 +256,31 @@ class ArchiveService:
     def _save_state(self):
         self.state['manual_queue'] = sorted(self.requested)
         atomic_json(self.directory / STATE, self.state)
+
+    def _network_unavailable(self):
+        self.offline = OFFLINE_MESSAGE
+        self.network_retry_at = time.monotonic() + NETWORK_RETRY_SECONDS
+        self.network_checked_at = 0
+
+    async def _ensure_reachable(self, cfg):
+        target = target_id(cfg)
+        if target != self.network_target:
+            self.network_target = target
+            self.network_retry_at = self.network_checked_at = 0
+            self.offline = ''
+        now = time.monotonic()
+        if self.offline and now < self.network_retry_at:
+            raise ArchiveUnavailable(self.offline)
+        if self.network_checked_at and now - self.network_checked_at < NETWORK_RETRY_SECONDS:
+            return
+        try:
+            await probe_target(cfg)
+        except ArchiveUnavailable:
+            self._network_unavailable()
+            raise
+        self.offline = ''
+        self.network_checked_at = time.monotonic()
+        self.network_retry_at = 0
 
     def _validate_config(self, body):
         if not isinstance(body, dict):
@@ -226,10 +318,13 @@ class ArchiveService:
     @asynccontextmanager
     async def connect(self, cfg):
         key = asyncssh.import_public_key(cfg['host_key'])
+        password = decrypt_secret(cfg['password'])
+        if not password:
+            raise ValueError('本机无法解密已保存的 NAS 密码，请在备份设置中重新输入。')
         async with asyncssh.connect(cfg['host'], port=cfg['port'], username=cfg['username'],
-                password=decrypt_secret(cfg['password']), client_keys=[], agent_path=None,
-                known_hosts=([key], [], []), connect_timeout=10, login_timeout=15,
-                keepalive_interval=15, keepalive_count_max=2) as conn:
+                password=password, client_keys=[], agent_path=None,
+                known_hosts=([key], [], []), connect_timeout=3, login_timeout=8,
+                keepalive_interval=3, keepalive_count_max=2) as conn:
             async with conn.start_sftp_client() as sftp:
                 yield sftp
 
@@ -269,10 +364,13 @@ class ArchiveService:
                                 pass
             atomic_json(self.directory / CONFIG, cfg)
             self.config = cfg
+            self.offline = ''
+            self.network_retry_at = self.network_checked_at = 0
             for row in self.state['records'].values():
                 row['next_retry'] = 0
             self._save_state()
             self.error = ''
+            self.startup_error = ''
             self.wake.set()
             return self.public_config()
         finally:
@@ -287,6 +385,8 @@ class ArchiveService:
             atomic_json(self.directory / CONFIG, self.config)
             self.requested.clear()
             self.forced.clear()
+            self.offline = ''
+            self.network_retry_at = self.network_checked_at = 0
             self._save_state()
         return self.public_config()
 
@@ -303,6 +403,8 @@ class ArchiveService:
                 if (h, n) not in ts.Recorder.ACTIVE | ts.Recorder.CONNECTED:
                     self.requested.add((h, n))
         self.forced.update(self.requested)
+        # A manual retry may immediately probe again after the user reconnects LAN.
+        self.network_retry_at = self.network_checked_at = 0
         self._save_state()
         self.wake.set()
         return {'queued': len(self.requested)}
@@ -420,6 +522,7 @@ class ArchiveService:
             row = dict(self.state['records'].get(key, {}), record_id=identity['record_id'],
                        name=name, host=host, updated=time.time())
             try:
+                await self._ensure_reachable(cfg)
                 spool = self.directory / 'record-archive-spool'
                 spool.mkdir(parents=True, exist_ok=True)
                 with tempfile.TemporaryDirectory(prefix='archive-', dir=spool) as tmp:
@@ -489,17 +592,26 @@ class ArchiveService:
                                     partials.remove(pending)
                                 self._save_state()
                     row.update(signature=sig, target=target_id(cfg), path=target, sha256=digest,
-                               error='', retries=0, next_retry=0,
+                               error='', waiting_network=False, retries=0, next_retry=0,
                                state=identity['state'], updated=time.time())
                     self.state['records'][key] = row
                     self._save_state()
                     self.error = ''
                     return row
             except Exception as exc:
+                if network_error(exc):
+                    if not isinstance(exc, ArchiveUnavailable):
+                        self._network_unavailable()
+                    row.update(error='', waiting_network=True, next_retry=0, updated=time.time())
+                    self.state['records'][key] = row
+                    self.requested.add((host, name))
+                    self._save_state()
+                    self.error = ''
+                    raise ArchiveUnavailable(OFFLINE_MESSAGE) from None
                 # Do not put credentials or transport traceback in persisted status.
                 message = str(exc).replace(decrypt_secret(cfg.get('password', '')) or '\0', '***')[:300]
                 retries = row.get('retries', 0) + 1
-                row.update(error=message or type(exc).__name__, retries=retries,
+                row.update(error=message or type(exc).__name__, waiting_network=False, retries=retries,
                            next_retry=time.time() + min(900, 15 * 2**min(retries, 6)), updated=time.time())
                 self.state['records'][key] = row
                 self._save_state()
@@ -531,7 +643,8 @@ class ArchiveService:
             force = (host, name) in self.forced
             if not force and row.get('next_retry', 0) > time.time():
                 continue
-            if not force and row.get('signature') == sig and row.get('target') == target_id(self.config) and not row.get('error') and not row.get('retired'):
+            if (not force and row.get('signature') == sig and row.get('target') == target_id(self.config)
+                    and not row.get('error') and not row.get('retired') and not row.get('waiting_network')):
                 self.requested.discard((host, name))
                 self.forced.discard((host, name))
                 if requested:
@@ -543,6 +656,9 @@ class ArchiveService:
                 self.requested.discard((host, name))
                 if requested:
                     self._save_state()
+            except ArchiveUnavailable:
+                # One bounded check per target, not one timeout for every recording.
+                break
             except Exception:
                 # Persistent backoff applies on the next sweep; other records can proceed.
                 pass
@@ -570,7 +686,7 @@ def install(app, root):
     from aiohttp import web
     service = ArchiveService(root)
     app['record_archive'] = service
-    # Service starts after the event loop is ready; no network use before opt-in.
+    # Service starts after the event loop is ready; private builds may supply defaults.
     async def context(app):
         service.task = asyncio.create_task(service.run())
         yield
