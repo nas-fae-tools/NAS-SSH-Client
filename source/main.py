@@ -307,6 +307,7 @@ PROBE_PORTS = PORTS[:1]
 UPLOAD_CANCEL: dict[str, asyncio.Event] = {}
 
 from utils import boot_log, BOOT_LOG, read_clipboard, write_clipboard, encrypt_secret, decrypt_secret  # noqa: E402
+import record_archive  # After preview data-directory redirection and utils initialization.
 
 
 # ---------------------------------------------------------------------------
@@ -1123,6 +1124,12 @@ def _pick_save_path(default_filename: str, title: str = "保存文件") -> str |
         return None
 
 
+def json_tool(data):
+    """Business failure stays failure while preserving steps and task details."""
+    return web.json_response({"ok": data.get("ok", True) is not False,
+                              "message": data.get("msg", ""), "data": data})
+
+
 def json_ok(data=None):
     return web.json_response({"ok": True, "data": data})
 
@@ -1817,7 +1824,8 @@ async def api_lvm_info(request: web.Request) -> web.Response:
         result = await session.get_lvm_info()
     except Exception as e:  # noqa: BLE001
         return json_err(f"LVM 探测失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 def _pe_file_version() -> str:
@@ -1897,7 +1905,8 @@ async def api_btrfs_scan(request: web.Request) -> web.Response:
         result = await session.get_btrfs_volumes()
     except Exception as e:  # noqa: BLE001
         return json_err(f"BTRFS 扫描失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_btrfs_info(request: web.Request) -> web.Response:
@@ -1910,7 +1919,8 @@ async def api_btrfs_info(request: web.Request) -> web.Response:
         result = await session.get_btrfs_usage(mount)
     except Exception as e:  # noqa: BLE001
         return json_err(f"BTRFS 用量读取失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_btrfs_overview(request: web.Request) -> web.Response:
@@ -1920,7 +1930,8 @@ async def api_btrfs_overview(request: web.Request) -> web.Response:
         result = await session.get_btrfs_overview()
     except Exception as e:  # noqa: BLE001
         return json_err(f"BTRFS 总览读取失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
@@ -1930,7 +1941,8 @@ async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
         result = await session.get_btrfs_balance_overview()
     except Exception as e:  # noqa: BLE001
         return json_err(f"balance 总览查询失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 # ---- v2.22 终端快照 API ----
@@ -2179,6 +2191,8 @@ async def api_btrfs_balance_start(request: web.Request) -> web.Response:
     except ValueError:  # noqa: PERF203
         dusage = 10
     session = get_session(request.query.get("sid", ""))
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
         result = await session.btrfs_balance_start(
             mount, dusage,
@@ -2186,7 +2200,8 @@ async def api_btrfs_balance_start(request: web.Request) -> web.Response:
             full=request.query.get("full") == "1")
     except Exception as e:  # noqa: BLE001
         return json_err(f"balance 启动失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_btrfs_balance_status(request: web.Request) -> web.Response:
@@ -2199,7 +2214,8 @@ async def api_btrfs_balance_status(request: web.Request) -> web.Response:
         result = await session.btrfs_balance_status(mount)
     except Exception as e:  # noqa: BLE001
         return json_err(f"balance 状态查询失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_btrfs_balance_cancel(request: web.Request) -> web.Response:
@@ -2208,11 +2224,14 @@ async def api_btrfs_balance_cancel(request: web.Request) -> web.Response:
     if not mount:
         return json_err("缺少 mount 参数")
     session = get_session(request.query.get("sid", ""))
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
         result = await session.btrfs_balance_cancel(mount)
     except Exception as e:  # noqa: BLE001
         return json_err(f"balance 取消失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_snapshot_create(request: web.Request) -> web.Response:
@@ -2225,11 +2244,14 @@ async def api_snapshot_create(request: web.Request) -> web.Response:
     if not vg or not lv or not size:
         return json_err("缺少参数：vg / lv / size 均为必填")
     session = get_session(sid)
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
         result = await session.snapshot_create(vg, lv, size, img)
     except Exception as e:  # noqa: BLE001
         return json_err(f"快照创建失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_snapshot_delete(request: web.Request) -> web.Response:
@@ -2241,11 +2263,14 @@ async def api_snapshot_delete(request: web.Request) -> web.Response:
     if not vg or not snap:
         return json_err("缺少参数：vg / snap")
     session = get_session(sid)
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
         result = await session.snapshot_delete(vg, snap, img)
     except Exception as e:  # noqa: BLE001
         return json_err(f"快照删除失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_snapshot_restore(request: web.Request) -> web.Response:
@@ -2257,11 +2282,14 @@ async def api_snapshot_restore(request: web.Request) -> web.Response:
     if not vg or not snap:
         return json_err("缺少参数：vg / snap")
     session = get_session(sid)
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
         result = await session.snapshot_restore(vg, snap, img)
     except Exception as e:  # noqa: BLE001
         return json_err(f"快照还原失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
@@ -2273,7 +2301,8 @@ async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
         return json_ok({"status": "none"})
     return json_ok({k: job.get(k) for k in
                     ("status", "percent", "remaining", "total",
-                     "msg", "steps", "device", "vg", "snap")})
+                     "msg", "steps", "device", "vg", "snap", "id", "warning", "started_at")})
+
 
 
 async def api_volume_occupants(request: web.Request) -> web.Response:
@@ -2285,7 +2314,8 @@ async def api_volume_occupants(request: web.Request) -> web.Response:
         result = await session.volume_occupants(mount)
     except Exception as e:  # noqa: BLE001
         return json_err(f"占用扫描失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_volume_service(request: web.Request) -> web.Response:
@@ -2296,11 +2326,14 @@ async def api_volume_service(request: web.Request) -> web.Response:
     if not unit or not action:
         return json_err("缺少参数：unit / action")
     session = get_session(sid)
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
-        result = await session.volume_service_ctl(unit, action)
+        result = await session.volume_service_ctl(unit, action, request.query.get("mount", ""), request.query.get("scan_id", ""))
     except Exception as e:  # noqa: BLE001
         return json_err(f"服务操作失败：{e}", code=502)
-    return json_ok(result)
+    return json_tool(result)
+
 
 
 async def api_sftp_upload(request: web.Request) -> web.Response:
@@ -2668,6 +2701,7 @@ def build_app() -> web.Application:
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
+    record_archive.install(app, SNAP_ROOT)
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/sessions", api_sessions_list)
     app.router.add_post("/api/sessions", api_session_create)

@@ -19,6 +19,7 @@ import asyncssh
 from aiohttp import web
 
 from utils import boot_log
+from tools_safety import StorageTools, check_connection, tool_operation
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +66,7 @@ def parse_connection(text: str) -> tuple[str, int]:
 # ---------------------------------------------------------------------------
 # 会话管理
 # ---------------------------------------------------------------------------
-class Session:
+class Session(StorageTools):
     def __init__(self, sid: str, name: str, host: str, port: int,
                  username: str, password: Optional[str],
                  private_key: Optional[str], passphrase: Optional[str],
@@ -97,6 +98,10 @@ class Session:
         self.recording = None  # 临时会话级记录，停止/重连保留，关闭卡片才结束。
         # v1.94：快照还原后台合并任务状态（dm snapshot-merge 进度监视）
         self.restore_job: dict = {}
+        self.restore_task = None
+        self.tool_token = uuid.uuid4().hex
+        self.balance_jobs = {}
+        self.volume_scans = {}
 
     def to_dict(self) -> dict:
         return {
@@ -109,6 +114,7 @@ class Session:
             "last_error": self.last_error,
             "sftpAvailable": self.sftp_available,   # v1.32
             "lightMode": self.light_mode,           # v1.44 轻量连接
+            "toolToken": self.tool_token,
             "sftpAuto": self.sftp_auto,             # v1.70 该会话创建时是否启用了 SFTP 默认连接
         }
 
@@ -146,6 +152,8 @@ class Session:
                 opts.update(extra)
                 try:
                     self.conn = await asyncssh.connect(**opts)
+                    self.tool_token = uuid.uuid4().hex
+                    self.volume_scans.clear()
                     if self.light_mode:
                         # v1.44 轻量连接：跳过账号预检与 SFTP。菜单型服务器（如测速跳板机）
                         # 没有 shell/命令通道，预检只会白等 10s；SFTP 请求会被挂起。
@@ -814,6 +822,9 @@ class Session:
 
     async def close(self) -> None:
         self.status = "closed"
+        if self.restore_task and not self.restore_task.done():
+            self.restore_task.cancel()
+            await asyncio.gather(self.restore_task, return_exceptions=True)
         await self._close_shell()
         if self.conn is not None:
             try:
@@ -1481,7 +1492,8 @@ class Session:
     async def _sudo_capture(self, cmd: str, timeout: float = 25.0) -> str:
         """通过 sudo -S bash -c 执行命令并捕获 stdout（用于设备信息这类只读采集）。"""
         import shlex
-        shell_cmd = f"sudo -S bash -c {shlex.quote(cmd)}"
+        check_connection(self)
+        shell_cmd = f"sudo -S -p '' bash -c {shlex.quote(cmd)}"
         res = await self.conn.run(
             shell_cmd,
             input=self.password + "\n",
@@ -1499,7 +1511,8 @@ class Session:
         「命令跑通但结果为空」与「命令根本没跑成」，后者必须报断连。
         """
         import shlex
-        shell_cmd = f"sudo -S bash -c {shlex.quote(cmd)}"
+        check_connection(self)
+        shell_cmd = f"sudo -S -p '' bash -c {shlex.quote(cmd)}"
         res = await self.conn.run(
             shell_cmd,
             input=self.password + "\n",
@@ -1964,6 +1977,7 @@ class Session:
     # =========================================================================
     # LVM 快照管理（自动打快照工具）
     # =========================================================================
+    @tool_operation()
     async def get_lvm_info(self) -> dict:
         """探测远端 LVM 拓扑，供前端选择给哪个 LV 创建快照，并列出已有快照。
 
@@ -1994,7 +2008,7 @@ class Session:
             # 没跑成（半开连接 / sudo 密码失效），必须报断连而不是按空拓扑假成功
             vg_rc, vg_out = await self._sudo_capture_rc(
                 "vgs --noheadings --separator='|' -o vg_name,vg_size,vg_free 2>/dev/null")
-            if (vg_rc is None or vg_rc != 0) and not vg_out.strip():
+            if vg_rc != 0:
                 return {"ok": False, "msg": "远程命令执行失败，SSH 连接可能已断开或已过期，请重新连接会话后再探测"}
             vgs = []
             for line in vg_out.splitlines():
@@ -2008,8 +2022,8 @@ class Session:
 
             # --- 每个 VG 下的 LV（同时收集快照，用于删除/还原）---
             snaps = []
-            lv_out = await self._sudo_capture(
-                "lvs --noheadings --separator='|' -o vg_name,lv_name,lv_size,origin,lv_attr 2>/dev/null")
+            lv_out = await self._tool_run(
+                "lvs --noheadings --separator='|' -o vg_name,lv_name,lv_size,origin,lv_attr,data_percent")
             for line in lv_out.splitlines():
                 line = line.strip()
                 if not line:
@@ -2028,6 +2042,8 @@ class Session:
                         "size": lv_size,
                         "origin": origin,
                         "attr": lv_attr,
+                        "data_percent": parts[5] if len(parts) > 5 else "",
+                        "invalid": len(lv_attr) > 4 and lv_attr[4] in ("I", "S"),
                         "origin_mounted": False,
                     }
                     # 标注源 LV 是否挂载：还原前需先卸载
@@ -2036,7 +2052,8 @@ class Session:
                             mounted, _ = await self._is_lv_mounted(vg_name, origin)
                             snap_entry["origin_mounted"] = mounted
                         except Exception:  # noqa: BLE001
-                            snap_entry["origin_mounted"] = False
+                            snap_entry["origin_mounted"] = None
+                            snap_entry["mount_error"] = "挂载状态未知，重新探测后再还原"
                     snaps.append(snap_entry)
                     continue
                 for v in vgs:
@@ -2090,480 +2107,13 @@ class Session:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"LVM 探测失败：{e}"}
 
-    async def snapshot_create(self, vg_name: str, lv_name: str,
-                              snap_size: str, img_path: str = "/overlay/snap.img",
-                              snap_name: str = "") -> dict:
-        """按标准流程创建 LVM 快照：
 
-          1) 在根文件系统创建镜像文件（大小 = snap_size + 1G 余量，用于 vg 扩展）
-          2) losetup 动态挂载成块设备（自动探测空闲 loop，不硬编码）
-          3) vgextend 把块设备加入目标 VG
-          4) lvcreate -s 创建快照（快照名 = {lv_name}-snap，避免同一 VG 冲突）
 
-        返回 {ok, loop, snap_name, msg, steps:[...]}
-        """
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
-        import shlex
-        steps = []
-        loop = ""
-        if not snap_name:
-            snap_name = f"{lv_name}-snap"
-        try:
-            # 0) 前置检查（v1.50 修复）：该 LV 已有同名快照时直接拒绝。
-            #    此前 lvcreate 重名失败会走失败清理，而清理里的
-            #    lvremove -y vg/{snap_name} 会把已存在的旧快照误删。
-            chk = await self._sudo_run(
-                f"lvdisplay {shlex.quote(vg_name)}/{shlex.quote(snap_name)} >/dev/null 2>&1 && echo yes || echo no")
-            if (chk.stdout or "").strip() == "yes":
-                return {"ok": False, "steps": [],
-                        "msg": f"{vg_name}/{snap_name} 已存在快照：同一逻辑卷已有快照时不可重复创建，如需重建请先删除旧快照"}
 
-            # 镜像路径自动重命名：若文件已存在则追加 _1 / _2 ...，避免互相覆盖
-            img_path = await self._unique_img_path(img_path)
 
-            # 1) 镜像文件大小：快照本身占 snap_size，外加 1G 给 VG 元数据余量
-            img_size = _parse_gb(snap_size) + 1
-            res = await self._sudo_run(
-                f"truncate -s {img_size}G {shlex.quote(img_path)}")
-            if res.returncode != 0:
-                raise RuntimeError("创建镜像文件失败：" + (res.stderr or res.stdout)[-300:])
-            steps.append("已创建镜像文件 " + img_path)
 
-            # 2) 把镜像文件关联到第一个空闲 loop 设备（-P 扫描分区）
-            res = await self._sudo_run(f"losetup -Pf {shlex.quote(img_path)}")
-            if res.returncode != 0:
-                raise RuntimeError("losetup 挂载块设备失败：" + (res.stderr or res.stdout)[-300:])
-            # 从 losetup -a 中找回实际分配的 loop（避免硬编码 loop 名）
-            loop = await self._find_loop_for_img(img_path)
-            if not loop:
-                raise RuntimeError("镜像已挂载但未能识别 loop 设备")
-            steps.append("已挂载块设备 " + loop)
 
-            # 3) 加入 VG
-            res = await self._sudo_run(f"vgextend {shlex.quote(vg_name)} {shlex.quote(loop)}")
-            if res.returncode != 0:
-                raise RuntimeError("vgextend 失败：" + (res.stderr or res.stdout)[-300:])
-            steps.append("已 vgextend " + vg_name + " " + loop)
 
-            # 4) 创建快照
-            res = await self._sudo_run(
-                f"lvcreate -s -n {shlex.quote(snap_name)} -L {shlex.quote(snap_size)} "
-                f"{shlex.quote(vg_name)}/{shlex.quote(lv_name)}")
-            if res.returncode != 0:
-                raise RuntimeError("lvcreate 快照失败：" + (res.stderr or res.stdout)[-300:])
-            steps.append(f"已创建快照 {vg_name}/{snap_name} (-L {snap_size})")
-
-            return {"ok": True, "loop": loop, "img_path": img_path,
-                    "vg_name": vg_name, "lv_name": lv_name, "snap_name": snap_name,
-                    "snap_size": snap_size, "steps": steps, "msg": "快照创建成功"}
-        except Exception as e:  # noqa: BLE001
-            # 失败时尽量回滚已做的步骤
-            await self._snapshot_cleanup(vg_name, loop, img_path, snap_name)
-            return {"ok": False, "loop": loop, "steps": steps, "msg": str(e)}
-
-    async def snapshot_delete(self, vg_name: str, snap_name: str = "snap",
-                              img_path: str = "/overlay/snap.img") -> dict:
-        """删除快照并清理：lvremove → vgreduce → pvremove → losetup -d → rm。
-
-        img_path 已改为可选/兼容参数：实际 loop 和 img 会通过快照 LV 在 VG 中的
-        devices 自动定位，即使创建时 img 被自动重命名，也能正确清理对应的镜像。
-        """
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
-        import shlex
-        steps = []
-        loop = ""
-        actual_img = img_path
-        try:
-            # 1) 仅当快照确实存在时才 lvremove；删除前先记录它占用的 loop
-            chk = await self._sudo_run(
-                f"lvdisplay {shlex.quote(vg_name)}/{shlex.quote(snap_name)} >/dev/null 2>&1 && echo yes || echo no")
-            if (chk.stdout or "").strip() == "yes":
-                loop = await self._find_loop_for_lv(vg_name, snap_name)
-                if loop:
-                    steps.append("快照占用 loop：" + loop)
-                res = await self._sudo_run(
-                    f"lvremove -y {shlex.quote(vg_name)}/{shlex.quote(snap_name)}")
-                if res.returncode != 0:
-                    raise RuntimeError("lvremove 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 lvremove " + vg_name + "/" + snap_name)
-            else:
-                steps.append(vg_name + "/" + snap_name + " 不存在，跳过 lvremove")
-
-            # 2) 自动定位 loop 对应的镜像文件并清理
-            if loop:
-                actual_img = await self._find_img_for_loop(loop) or img_path
-                res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("vgreduce 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 vgreduce " + vg_name + " " + loop)
-
-                res = await self._sudo_run(f"pvremove -y {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("pvremove 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 pvremove " + loop)
-
-                res = await self._sudo_run(f"losetup -d {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("losetup -d 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 losetup -d " + loop)
-            else:
-                steps.append("未发现该快照占用的 loop，跳过 vg/pv/losetup 清理")
-
-            res = await self._sudo_run(f"rm -f {shlex.quote(actual_img)}")
-            if res.returncode != 0:
-                raise RuntimeError("删除镜像文件失败：" + (res.stderr or res.stdout)[-500:])
-            steps.append("已删除镜像文件 " + actual_img)
-            return {"ok": True, "steps": steps, "msg": f"快照 {vg_name}/{snap_name} 删除并清理完成"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "steps": steps, "msg": str(e)}
-
-    async def snapshot_restore(self, vg_name: str, snap_name: str = "snap",
-                               img_path: str = "/overlay/snap.img") -> dict:
-        """用快照还原至之前状态（lvconvert --merge 会自动删除快照），然后清理。
-
-        img_path 为可选/兼容参数；loop 和 img 会通过快照 LV 的 devices 自动定位。
-        注意：若源 LV 正在使用，LVM 会执行"延迟合并"（deferred merge），
-        此时快照元数据被删除，但 loop/PV/img 必须等到 LV 重新激活（或重启）
-        真正合并后才能清理，否则会丢失数据。本函数会检测这种情况并返回提示。
-        """
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
-        import shlex
-        steps = []
-        loop = ""
-        actual_img = img_path
-        try:
-            chk = await self._sudo_run(
-                f"lvdisplay {shlex.quote(vg_name)}/{shlex.quote(snap_name)} >/dev/null 2>&1 && echo yes || echo no")
-            if (chk.stdout or "").strip() != "yes":
-                raise RuntimeError(vg_name + "/" + snap_name + " 不存在，无法还原（可能已被删除）")
-
-            # 记录快照当前占用的 loop，merge 后快照 LV 会消失，需提前保留
-            loop = await self._find_loop_for_lv(vg_name, snap_name)
-            if loop:
-                steps.append("快照占用 loop：" + loop)
-                actual_img = await self._find_img_for_loop(loop) or img_path
-
-            # 还原前检查：源 LV（快照的 origin）若处于挂载（在线）状态，
-            # 直接中止并提示用户先解除挂载，避免进入延迟合并导致 loop 删不掉。
-            origin = ""
-            try:
-                info = await self._sudo_capture(
-                    f"lvs --noheadings -o origin {shlex.quote(vg_name)}/{shlex.quote(snap_name)} 2>/dev/null")
-                origin = (info or "").strip()
-            except Exception:  # noqa: BLE001
-                origin = ""
-            if origin:
-                mounted, mp = await self._is_lv_mounted(vg_name, origin)
-                if mounted:
-                    return {
-                        "ok": False,
-                        "needs_unmount": True,
-                        "origin": origin,
-                        "mountpoint": mp,
-                        "msg": (
-                            f"源 LV {vg_name}/{origin} 当前已挂载于 {mp}，"
-                            "不能直接还原快照。请先在 NAS 端解除挂载（umount）并确保未在使用，"
-                            "再执行还原，避免数据不一致或进入延迟合并导致 loop 无法清理。"
-                        ),
-                    }
-            else:
-                # 拿不到 origin 时，保守起见做一次全 LV 挂载探测（防误判遗漏）
-                mounted, mp = await self._is_lv_mounted(vg_name, snap_name)
-                if mounted:
-                    return {
-                        "ok": False,
-                        "needs_unmount": True,
-                        "origin": "",
-                        "mountpoint": mp,
-                        "msg": (
-                            f"{vg_name}/{snap_name} 相关 LV 当前已挂载于 {mp}，"
-                            "不能直接还原快照。请先解除挂载后再执行还原。"
-                        ),
-                    }
-
-            res = await self._sudo_run(
-                f"setsid nohup lvconvert --merge {shlex.quote(vg_name)}/{shlex.quote(snap_name)} "
-                f"> /tmp/.nssh_lvconvert_merge.log 2>&1 & echo __MERGE_LAUNCHED__")
-            out = (res.stdout or "") + (res.stderr or "")
-            if "__MERGE_LAUNCHED__" not in out:
-                raise RuntimeError("lvconvert --merge 启动失败：" + out[-500:])
-            steps.append("已 lvconvert --merge（后台执行，快照自动删除）")
-
-            # 取 origin 的 kernel major:minor 作为 dmsetup 轮询键（避开 vg/lv 名字里的
-            # 连字符在 /dev/mapper 下的双写转义问题），并准备 /dev/mapper 名兜底。
-            # （v2.08 修复保留：模块级 re + mapper 名兜底，清理前必须确认不在 snapshot-merge）
-            mapper = ""
-            if origin:
-                mapper = vg_name.replace("-", "--") + "-" + origin.replace("-", "--")
-            dm_key = ""
-            try:
-                kv = await self._sudo_capture(
-                    "lvs --noheadings --separator : -o kernel_major,kernel_minor "
-                    "--select \"lv_name=" + origin + " && vg_name=" + vg_name + "\" 2>/dev/null")
-                mm = (kv or "").strip().split()
-                if mm and re.match(r"^\d+:\d+$", mm[0]):
-                    dm_key = mm[0]
-            except Exception:  # noqa: BLE001
-                dm_key = ""
-
-            # v2.09：lvconvert 同步执行会在 kernel 合并期间阻塞（实测大 COW 下 >60s），
-            # 导致 SSH 超时误报；改为后台启动后等表切换（1~8s 内出现 snapshot-merge，
-            # 小数据量可能已合并完成变 linear）。探测键 mapper 名优先（裸 major:minor
-            # 在部分系统 dmsetup 不识别）。
-            merge_line = ""
-            linear_line = ""
-            for _ in range(8):
-                await asyncio.sleep(1)
-                for key in (mapper, dm_key):
-                    if not key:
-                        continue
-                    try:
-                        st = await self._sudo_run(f"dmsetup status {shlex.quote(key)}")
-                    except Exception:  # noqa: BLE001
-                        st = None
-                    _lines = ((st.stdout if st else "") or "").strip().splitlines()
-                    _line = _lines[0].strip() if _lines else ""
-                    if not _line:
-                        continue
-                    if "snapshot-merge" in _line:
-                        dm_key = key
-                        merge_line = _line
-                        break
-                    if linear_line == "" and " " in _line:
-                        linear_line = _line
-                if merge_line:
-                    break
-            if not merge_line:
-                # v2.09 兜底：键名缺失/不识别（origin 拿不到、裸 major:minor 无效等）
-                # 时全表扫描 snapshot-merge，解析真实键名再查 status；
-                # 老系统无 dmsetup 时此命令失败 → merge_line 保持空 → 维持旧行为。
-                try:
-                    tbl = await self._sudo_run("dmsetup table 2>/dev/null || true")
-                    for ln in (tbl.stdout or "").splitlines():
-                        if "snapshot-merge" not in ln or ":" not in ln:
-                            continue
-                        cand_key = ln.split(":", 1)[0].strip()
-                        if not cand_key:
-                            continue
-                        st2 = await self._sudo_run(f"dmsetup status {shlex.quote(cand_key)}")
-                        _ls = ((st2.stdout if st2 else "") or "").strip().splitlines()
-                        _l2 = _ls[0].strip() if _ls else ""
-                        if "snapshot-merge" in _l2:
-                            dm_key = cand_key
-                            merge_line = _l2
-                            break
-                except Exception:  # noqa: BLE001
-                    pass
-            if merge_line:
-                start_used = 0
-                total = 0
-                for tk in merge_line.split():
-                    if "/" in tk and tk.split("/")[0].isdigit():
-                        start_used = int(tk.split("/")[0])
-                        total = int(tk.split("/")[1])
-                        break
-                job = {
-                    "status": "merging", "device": dm_key, "vg": vg_name,
-                    "snap": snap_name, "origin": origin,
-                    "start_remaining": start_used, "total": total,
-                    "remaining": start_used, "percent": 0.0,
-                    "steps": steps, "loop": loop, "actual_img": actual_img,
-                    "msg": "内核合并进行中",
-                }
-                self.restore_job = job
-                asyncio.create_task(self._watch_restore_merge(job))
-                return {
-                    "ok": True, "merging": True, "steps": steps,
-                    "percent": 0.0, "total": total,
-                    "msg": f"合并已在内核后台启动（剩余 {start_used} 扇区），正在监视进度",
-                }
-            # 走到这里 = 所有可用键均确认当前不在 snapshot-merge（或老系统无 dmsetup）：
-            # 才允许执行同步清理（v1.94 前的旧行为，保持老系统兼容）。
-            # v2.08 守卫：loop 未抓到时按镜像文件反查一次，防止把仍被 COW 引用的
-            # 镜像 unlink（v2.07 现场：UI 报完成但 loop6/img 全残留）。
-            if not loop and actual_img:
-                loop = await self._find_loop_for_img(actual_img) or ""
-            if loop:
-                res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("vgreduce 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 vgreduce " + vg_name + " " + loop)
-
-                res = await self._sudo_run(f"pvremove -y {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("pvremove 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 pvremove " + loop)
-
-                res = await self._sudo_run(f"losetup -d {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("losetup -d 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 losetup -d " + loop)
-            else:
-                steps.append("未发现该快照占用的 loop，跳过 vg/pv/losetup 清理")
-
-            res = await self._sudo_run(f"rm -f {shlex.quote(actual_img)}")
-            if res.returncode != 0:
-                raise RuntimeError("删除镜像文件失败：" + (res.stderr or res.stdout)[-500:])
-            steps.append("已删除镜像文件 " + actual_img)
-            return {"ok": True, "steps": steps, "msg": f"快照 {vg_name}/{snap_name} 还原并清理完成"}
-        except Exception as e:  # noqa: BLE001
-            msg = str(e) or type(e).__name__
-            return {"ok": False, "steps": steps, "msg": f"快照还原失败：{msg}"}
-
-    async def _watch_restore_merge(self, job: dict) -> None:
-        """v1.94：后台监视内核 dm snapshot-merge 直到完成，再执行 loop/PV/img 清理。
-
-        每 2 秒轮询 `dmsetup status <major:minor>`：
-          - 输出仍含 "snapshot-merge" → 解析剩余扇区（随合并递减），换算进度百分比；
-          - 不再含 "snapshot-merge" → 合并完成，执行与原同步路径相同的清理
-            （vgreduce → pvremove → losetup -d → rm img），结果写入 job。
-        job.status：merging → cleaning → done / error。
-        """
-        import shlex
-        steps: list = job.get("steps", [])
-        try:
-            start = time.time()
-            merged = False
-            empty_polls = 0
-            while time.time() - start < 86400:  # 上限 24h，防孤儿任务
-                if self.conn is None or self.conn.is_closed():
-                    job.update(status="error", msg="SSH 连接已断开，合并监视中止（NAS 端合并不受影响，重连后可重新探测清理）")
-                    return
-                res = await self._sudo_run(f"dmsetup status {job['device']}")
-                line = ((res.stdout or "").strip().splitlines() or [""])[0]
-                if not line:
-                    # v2.09 守卫：空输出 ≠ 合并完成（完成后表变 linear 仍有输出）。
-                    # 可能是偶发 SSH 执行失败，连续 15 次（30s）无输出才判定状态
-                    # 未知并中止，绝不贸然清理。
-                    empty_polls += 1
-                    if empty_polls >= 15:
-                        job.update(status="error",
-                                   msg="dmsetup 轮询持续无输出，合并状态未知；请在 NAS 端手动确认合并完成后清理 loop/PV/img")
-                        return
-                    await asyncio.sleep(2)
-                    continue
-                empty_polls = 0
-                if "snapshot-merge" not in line:
-                    merged = True
-                    break
-                rem = None
-                for tk in line.split():
-                    if "/" in tk and tk.split("/")[0].isdigit():
-                        rem = int(tk.split("/")[0])
-                        break
-                if rem is not None and job.get("start_remaining"):
-                    pct = (1 - rem / job["start_remaining"]) * 100.0
-                    job.update(percent=round(max(0.0, min(100.0, pct)), 1), remaining=rem)
-                await asyncio.sleep(2)
-            if not merged:
-                job.update(status="error", msg="合并监视超时（24h 上限），请重新探测清理")
-                return
-            job.update(status="cleaning", percent=100.0, msg="内核合并完成，正在清理 loop/PV/img")
-
-            loop = job.get("loop", "")
-            actual_img = job.get("actual_img", "")
-            vg_name = job.get("vg", "")
-            # v2.08 守卫：抓 loop 失败的任务合并完成后按镜像反查，防止残留/误删
-            if not loop and actual_img:
-                loop = await self._find_loop_for_img(actual_img) or ""
-                if loop:
-                    steps.append("按镜像文件反查到快照占用 loop：" + loop)
-            if loop:
-                res = await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("vgreduce 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 vgreduce " + vg_name + " " + loop)
-
-                res = await self._sudo_run(f"pvremove -y {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("pvremove 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 pvremove " + loop)
-
-                res = await self._sudo_run(f"losetup -d {shlex.quote(loop)}")
-                if res.returncode != 0:
-                    raise RuntimeError("losetup -d 失败：" + (res.stderr or res.stdout)[-500:])
-                steps.append("已 losetup -d " + loop)
-            else:
-                steps.append("未发现该快照占用的 loop，跳过 vg/pv/losetup 清理")
-
-            res = await self._sudo_run(f"rm -f {shlex.quote(actual_img)}")
-            if res.returncode != 0:
-                raise RuntimeError("删除镜像文件失败：" + (res.stderr or res.stdout)[-500:])
-            steps.append("已删除镜像文件 " + actual_img)
-            job.update(status="done", percent=100.0,
-                       msg=f"快照 {job.get('vg')}/{job.get('snap')} 已完全还原并清理完成")
-        except Exception as e:  # noqa: BLE001
-            job.update(status="error", msg=str(e) or type(e).__name__)
-
-    async def _snapshot_cleanup(self, vg_name: str, loop: str, img_path: str, snap_name: str = "snap") -> None:
-        """创建失败时的回滚清理（忽略错误）。"""
-        import shlex
-        try:
-            await self._sudo_run(f"lvremove -y {shlex.quote(vg_name)}/{shlex.quote(snap_name)} 2>/dev/null || true")
-        except Exception:  # noqa: BLE001
-            pass
-        if loop:
-            try:
-                await self._sudo_run(f"vgreduce {shlex.quote(vg_name)} {shlex.quote(loop)} 2>/dev/null || true")
-                await self._sudo_run(f"pvremove -y {shlex.quote(loop)} 2>/dev/null || true")
-                await self._sudo_run(f"losetup -d {shlex.quote(loop)} 2>/dev/null || true")
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            await self._sudo_run(f"rm -f {shlex.quote(img_path)} 2>/dev/null || true")
-        except Exception:  # noqa: BLE001
-            pass
-
-    async def _find_loop_for_img(self, img_path: str) -> str:
-        """从 losetup -a 中找出挂载了指定镜像文件的 loop 设备名。"""
-        import shlex
-        out = await self._sudo_capture(f"losetup -a 2>/dev/null | grep -F {shlex.quote(img_path)} || true")
-        for line in out.splitlines():
-            m = re.match(r"(/dev/loop\d+):", line)
-            if m:
-                return m.group(1)
-        return ""
-
-    async def _find_img_for_loop(self, loop: str) -> str:
-        """从 losetup -a 中找出指定 loop 设备对应的镜像文件路径。"""
-        import shlex, re
-        out = await self._sudo_capture("losetup -a 2>/dev/null || true")
-        for line in out.splitlines():
-            line = line.strip()
-            if not line.startswith(loop + ":"):
-                continue
-            # 典型格式：/dev/loop5: []: (/overlay/snap.img)
-            m = re.search(r"\((.+?)\)\s*$", line)
-            if m:
-                return m.group(1)
-        return ""
-
-    async def _is_lv_mounted(self, vg_name: str, lv_name: str) -> tuple[bool, str]:
-        """判断某个 LV（对应 /dev/<vg>/<lv> 或 dm 映射）是否已挂载。
-
-        返回 (是否挂载, 挂载点字符串)。通过 lsblk 查该 LV 的 MOUNTPOINT，
-        非空即认为已挂载（正在使用）。
-        """
-        import shlex
-        try:
-            out = await self._sudo_capture(
-                f"lsblk -o NAME,MOUNTPOINT -n -l {shlex.quote('/dev/' + vg_name + '/' + lv_name)} 2>/dev/null || true")
-        except Exception:  # noqa: BLE001
-            out = ""
-        mp = ""
-        for line in out.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            # 形如：ubuntu-lv  /mnt/data   或   ubuntu-lv  (空)
-            parts = line.split(None, 1)
-            if len(parts) >= 2 and parts[1].strip():
-                mp = parts[1].strip()
-                break
-        return (bool(mp), mp)
 
     async def _unique_img_path(self, img_path: str) -> str:
         """若 img_path 在远端已存在，自动追加 _1 / _2 ... 后缀，避免覆盖。"""
@@ -2582,37 +2132,6 @@ class Session:
             candidate = f"{base}_{i}{ext}"
         return img_path
 
-    async def _find_loop_for_lv(self, vg_name: str, lv_name: str) -> str:
-        """找出某个 LV（通常是快照）实际占用的是哪个 loop PV。
-
-        通过 `lvs -o devices` 解析，返回 /dev/loopN 或空字符串。
-        """
-        import shlex, re
-        try:
-            out = await self._sudo_capture(
-                f"lvs --noheadings -o devices {shlex.quote(vg_name)}/{shlex.quote(lv_name)} 2>/dev/null")
-        except Exception:  # noqa: BLE001
-            return ""
-        for line in out.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            # 输出形如：/dev/loop5(0) /dev/loop6(1)
-            m = re.search(r"(/dev/loop\d+)", line)
-            if m:
-                return m.group(1)
-        # v2.08：部分机型快照 LV 的 devices 段指向 COW LV（<snap>-cow）而非 loop，
-        # 下钻一层 COW LV 的 devices 再找（实测：volume1-snap → volume1-snap-cow → /dev/loop6）
-        try:
-            out2 = await self._sudo_capture(
-                f"lvs --noheadings -o devices {shlex.quote(vg_name)}/{shlex.quote(lv_name + '-cow')} 2>/dev/null")
-        except Exception:  # noqa: BLE001
-            out2 = ""
-        for line in out2.splitlines():
-            m = re.search(r"(/dev/loop\d+)", line or "")
-            if m:
-                return m.group(1)
-        return ""
 
     # =========================================================================
     # bcache 缓存卸载（v1.54 新增，完整官方卸载序列）
@@ -2872,17 +2391,8 @@ class Session:
     #   setsid nohup 后台 balance（客户端断开不影响 NAS 端继续执行）→
     #   btrfs balance status 轮询（含 chunks 进度）/ cancel 取消。
     # =====================================================================
-    @staticmethod
-    def _btrfs_parse_size(text: str) -> float:
-        """'1.33TiB' / '654.20MiB' / '0.00B' → 字节数（解析失败返回 0.0）。"""
-        m = re.match(r"^\s*([\d.]+)\s*([KMGTPE]i?B)\s*$", text or "")
-        if not m:
-            return 0.0
-        mult = {"B": 1, "KB": 10**3, "KiB": 1024, "MB": 10**6, "MiB": 1024**2,
-                "GB": 10**9, "GiB": 1024**3, "TB": 10**12, "TiB": 1024**4,
-                "PB": 10**15, "PiB": 1024**5}
-        return float(m.group(1)) * mult.get(m.group(2), 0)
 
+    @tool_operation()
     async def get_btrfs_volumes(self) -> dict:
         """扫描 /volume* 挂载点，仅保留 btrfs 文件系统（同一设备挂多点多去重）。"""
         if self.conn is None or not self.password:
@@ -2925,144 +2435,9 @@ class Session:
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "msg": f"BTRFS 存储卷扫描失败：{e}"}
 
-    async def get_btrfs_usage(self, mount: str) -> dict:
-        """btrfs fi us 解析：Data/Metadata 分配 vs 实用 + Unallocated 余量与风险提示。"""
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能读取 BTRFS 用量"}
-        try:
-            rc, out = await self._sudo_capture_rc(f"btrfs fi us {shlex.quote(mount)}")
-            if (rc is None or rc != 0) and not out.strip():
-                return {"ok": False, "msg": "远程命令执行失败，SSH 连接可能已断开或已过期，请重新连接会话后再探测"}
-            if rc != 0:
-                tail = (out or "").strip().splitlines()[-1] if (out or "").strip() else "未知错误"
-                return {"ok": False, "msg": f"btrfs fi us 执行失败：{tail}（目标挂载点可能不是 btrfs）"}
 
-            def _blk(profile: str) -> Optional[dict]:
-                m = re.search(profile + r",\s*[\w-]+:\s*size:([\d.]+\w+),\s*used:([\d.]+\w+)", out)
-                if not m:
-                    return None
-                size, used = self._btrfs_parse_size(m.group(1)), self._btrfs_parse_size(m.group(2))
-                return {"size_h": m.group(1), "used_h": m.group(2), "size": size, "used": used,
-                        "pct": round(used / size * 100, 1) if size > 0 else 0.0}
 
-            data, metadata = _blk("Data"), _blk("Metadata")
-            unalloc, unalloc_h = 0.0, "—"
-            m = re.search(r"Device unallocated:\s*([\d.]+\w+)", out)
-            if m:
-                unalloc_h = m.group(1)
-                unalloc = self._btrfs_parse_size(unalloc_h)
-            warnings = []
-            if unalloc > 0 and unalloc < 5 * 1024**3:
-                warnings.append(
-                    f"⚠️ Unallocated 剩余空间不足（{unalloc_h} < 5GiB）：balance 重分配数据块需要余量，"
-                    "空间过小可能失败或长时间卡住，建议先清理文件降低占用后再平衡。")
-            if metadata and metadata["size"] > 0 and metadata["used"] / metadata["size"] > 0.8:
-                warnings.append(
-                    f"⚠️ Metadata 使用率偏高（{metadata['pct']}%）：可勾选「同时平衡 Metadata」"
-                    "以 -musage 回收元数据块。")
-            if data and data["pct"] < 90 and data["size"] > unalloc > 0:
-                warnings.append("提示：Data 分配量明显高于实际使用量（分配虚高），适合做 dusage 平衡回收。")
-            return {"ok": True, "mount": mount, "data": data, "metadata": metadata,
-                    "unalloc_h": unalloc_h, "warnings": warnings, "raw": out.strip()}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话后再探测"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"BTRFS 用量读取失败：{e}"}
 
-    async def btrfs_balance_start(self, mount: str, dusage: int,
-                                  musage: bool = False, full: bool = False) -> dict:
-        """setsid nohup 后台启动 btrfs balance（客户端关闭后 NAS 端继续执行）。
-
-        full=True 时执行 --full-balance 全量平衡（最后手段）；否则 -dusage=N
-        （musage=True 时追加 -musage=N 与 Data 同值平衡元数据）。
-        """
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能启动 balance"}
-        try:
-            # v2.14: 渐进链允许从 0 起步（区间 0-50 步长 5 → 0,5,10,…,50）
-            dusage = max(0, min(100, int(dusage)))
-            # 已有任务在跑则拒绝（btrfs balance status 有任务时 rc==0 且输出进度；
-            # v1.81 修复：无任务时部分 btrfs-progs 版本 rc==0 但输出 "No balance found"，
-            # 不能据此判定已有任务）
-            st_rc, st_out = await self._sudo_capture_rc(f"btrfs balance status {shlex.quote(mount)}")
-            if st_rc == 0 and "No balance found" not in (st_out or ""):
-                first = (st_out or "").strip().splitlines()[0] if (st_out or "").strip() else "运行中"
-                return {"ok": False, "msg": f"该卷已有 balance 任务：{first}。请先取消或等待完成。"}
-            if full:
-                args = "--full-balance"
-                desc = "--full-balance（全量）"
-            else:
-                args = f"-dusage={dusage}"
-                desc = f"-dusage={dusage}"
-                if musage:
-                    args += f" -musage={dusage}"
-                    desc += f" + -musage={dusage}"
-            log = f"/tmp/ugreen-nssh-balance-{os.path.basename(mount)}.log"
-            cmd = (f"rm -f {shlex.quote(log)}; "
-                   f"setsid nohup btrfs balance start {args} {shlex.quote(mount)} "
-                   f"> {shlex.quote(log)} 2>&1 < /dev/null & echo __LAUNCHED__")
-            rc, out = await self._sudo_capture_rc(cmd)
-            if (rc is None or rc != 0) and not (out or "").strip():
-                return {"ok": False, "msg": "远程命令执行失败，SSH 连接可能已断开或已过期，请重新连接会话"}
-            if "__LAUNCHED__" not in (out or ""):
-                return {"ok": False, "msg": f"balance 启动异常：{(out or '').strip()[:200]}"}
-            return {"ok": True, "msg": f"balance 已在 NAS 后台启动（{desc}），关闭客户端不影响执行",
-                    "log": log, "dusage": dusage, "musage": bool(musage), "full": bool(full)}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时，远程连接可能已中断，请重新连接会话"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"balance 启动失败：{e}"}
-
-    async def btrfs_balance_status(self, mount: str) -> dict:
-        """btrfs balance status 查询：running（含 chunks 进度）/ paused / done / error / none。
-
-        任务结束（status rc!=0）后读 /tmp/ugreen-nssh-balance-<vol>.log 解析 relocate 结果。
-        """
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能查询 balance 状态"}
-        try:
-            st_rc, st_out = await self._sudo_capture_rc(f"btrfs balance status {shlex.quote(mount)}")
-            log = f"/tmp/ugreen-nssh-balance-{os.path.basename(mount)}.log"
-            if st_rc == 0 and "No balance found" not in (st_out or ""):
-                text = (st_out or "").strip()
-                state = "running" if "is running" in text else ("paused" if "paused" in text else "active")
-                progress = None
-                m = re.search(r"(\d+)\s+out of about\s+(\d+)\s+chunks balanced.*?(\d+)%\s*left", text, re.S)
-                if m:
-                    progress = {"done": int(m.group(1)), "total": int(m.group(2)),
-                                "pct": max(0, min(100, 100 - int(m.group(3))))}
-                return {"ok": True, "state": state, "progress": progress, "text": text}
-            lc_rc, log_out = await self._sudo_capture_rc(f"tail -n 20 {shlex.quote(log)} 2>/dev/null")
-            log_text = (log_out or "").strip()
-            if log_text:
-                m = re.search(r"Done, had to relocate (\d+) out of (\d+) chunks", log_text)
-                if m:
-                    return {"ok": True, "state": "done", "relocated": int(m.group(1)),
-                            "chunks": int(m.group(2)), "text": log_text.splitlines()[-1]}
-                return {"ok": True, "state": "error", "text": log_text[-400:]}
-            return {"ok": True, "state": "none", "text": ""}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时，远程连接可能已中断，请重新连接会话"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"balance 状态查询失败：{e}"}
-
-    async def btrfs_balance_cancel(self, mount: str) -> dict:
-        """取消进行中的 btrfs balance（安全：内核会在当前 chunk 处安全收尾）。"""
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能取消 balance"}
-        try:
-            rc, out = await self._sudo_capture_rc(f"btrfs balance cancel {shlex.quote(mount)}")
-            if rc == 0:
-                return {"ok": True, "msg": "已发送取消请求，balance 将在当前数据块处理后安全停止"}
-            st_rc, st_out = await self._sudo_capture_rc(f"btrfs balance status {shlex.quote(mount)}")
-            # v1.81 修复：无任务时 status 输出 "No balance found"（rc 可能为 0），不再误报「取消失败：未知错误」
-            if st_rc != 0 or "No balance found" in (st_out or ""):
-                return {"ok": True, "msg": "该卷当前没有进行中的 balance 任务，无需取消"}
-            return {"ok": False, "msg": f"取消失败：{(out or '').strip()[:200] or '未知错误'}"}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时，远程连接可能已中断，请重新连接会话"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"balance 取消失败：{e}"}
 
     async def _btrfs_volume_pairs(self) -> list:
         """扫描 /volume* btrfs 挂载点（同设备去重），返回 [(device, mount)]（v1.81）。"""
@@ -3083,306 +2458,9 @@ class Session:
         pairs.sort(key=lambda x: x[1])
         return pairs
 
-    async def get_btrfs_overview(self) -> dict:
-        """每卷总览（v1.81）：块使用健康度（建议/紧急平衡）+ balance 进度，供前端
-        顶部健康列表与底部统一进度框一次抓全。
 
-        健康判定口径（阈值常数可调）：
-        - 紧急：Unallocated < 1GiB 或 < 文件系统总容量 1% → 空间即将耗尽，建议立即平衡；
-        - 建议：Unallocated < Data 块内空闲 × 0.5（未分配比块内空闲小很多 = 分配虚高）→ 建议平衡。
-        """
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能读取 BTRFS 总览"}
-        ADVISE_RATIO = 0.5           # Unallocated < Data 块内空闲 × 0.5 → 建议平衡
-        URGENT_BYTES = 1 * 1024**3   # Unallocated 绝对下限 1GiB
-        URGENT_PCT = 0.01            # Unallocated < 总容量 1% → 紧急
-        try:
-            pairs = await self._btrfs_volume_pairs()
-            vols = []
-            for dev, mp in pairs:
-                n = re.search(r"/volume(\d+)$", mp)
-                num = n.group(1) if n else "?"
-                entry = {
-                    "mount": mp,
-                    "name": f"存储空间 {num} / Storage {num}",
-                    "short": f"volume{num}",
-                    "num": num,
-                    "device": dev,
-                    "health": "ok", "health_msg": "",
-                    "balance": {"state": "none"},
-                }
-                rc2, df_out = await self._sudo_capture_rc(f"df -h {shlex.quote(mp)} | tail -n1")
-                if rc2 == 0 and df_out.strip():
-                    parts = df_out.split()
-                    if len(parts) >= 5:
-                        entry["size"], entry["used"] = parts[1], parts[2]
-                        entry["avail"], entry["use_pct"] = parts[3], parts[4]
-                rc3, us_out = await self._sudo_capture_rc(f"btrfs fi us {shlex.quote(mp)}")
-                if rc3 == 0 and us_out.strip():
-                    def _blk(profile: str) -> Optional[dict]:
-                        m = re.search(profile + r",\s*[\w-]+:\s*size:([\d.]+\w+),\s*used:([\d.]+\w+)", us_out)
-                        if not m:
-                            return None
-                        size, used = self._btrfs_parse_size(m.group(1)), self._btrfs_parse_size(m.group(2))
-                        return {"size_h": m.group(1), "used_h": m.group(2), "size": size, "used": used,
-                                "pct": round(used / size * 100, 1) if size > 0 else 0.0}
-                    data, metadata = _blk("Data"), _blk("Metadata")
-                    entry["data"], entry["metadata"] = data, metadata
-                    mdev = re.search(r"Device size:\s*([\d.]+\w+)", us_out)
-                    fs_size = self._btrfs_parse_size(mdev.group(1)) if mdev else 0.0
-                    mun = re.search(r"Device unallocated:\s*([\d.]+\w+)", us_out)
-                    unalloc = self._btrfs_parse_size(mun.group(1)) if mun else 0.0
-                    entry["unalloc_h"] = mun.group(1) if mun else "—"
-                    if unalloc > 0:
-                        data_free = (data["size"] - data["used"]) if data else 0.0
-                        if (fs_size > 0 and unalloc < fs_size * URGENT_PCT) or unalloc < URGENT_BYTES:
-                            entry["health"] = "urgent"
-                            entry["health_msg"] = (
-                                f"Unallocated 仅剩 {entry['unalloc_h']}，空间即将耗尽，建议立即平衡回收")
-                        elif data_free > 0 and unalloc < data_free * ADVISE_RATIO:
-                            entry["health"] = "advise"
-                            entry["health_msg"] = (
-                                f"Unallocated（{entry['unalloc_h']}）明显小于数据块内空闲"
-                                f"（Data {data['size_h']} - 已用 {data['used_h']}），分配虚高，建议平衡回收")
-                st = await self.btrfs_balance_status(mp)
-                if st.get("ok"):
-                    b = {"state": st.get("state", "none")}
-                    if st.get("progress"):
-                        b["progress"] = st["progress"]
-                    if st.get("state") == "done":
-                        b["relocated"], b["chunks"] = st.get("relocated"), st.get("chunks")
-                    if st.get("state") == "error":
-                        b["text"] = (st.get("text") or "")[-200:]
-                    entry["balance"] = b
-                vols.append(entry)
-            return {"ok": True, "msg": "", "volumes": vols}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"BTRFS 总览读取失败：{e}"}
 
-    async def get_btrfs_balance_overview(self) -> dict:
-        """v2.14: 轻量 balance 总览——所有卷的 btrfs balance status 合并为单次批量
-        SSH 往返，只取运行状态与百分比进度，不做 df / btrfs fi us 等重探测，
-        供前端 20 秒 watch 刷新底部「Balance 进度」卡（watch -n 20 等效）。"""
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）才能查询 balance 状态"}
-        try:
-            pairs = await self._btrfs_volume_pairs()
-            script = []
-            for i, (_, mp) in enumerate(pairs):
-                script.append(f"echo __NBAL_{i}__")
-                script.append(f"btrfs balance status {shlex.quote(mp)} 2>&1 || true")
-            rc, out = await self._sudo_capture_rc("\n".join(script))
-            if (rc is None or rc != 0) and not (out or "").strip():
-                return {"ok": False, "msg": "远程命令执行失败，SSH 连接可能已断开或已过期"}
-            parts = re.split(r"__NBAL_(\d+)__", out or "")
-            sections = {}
-            for i in range(1, len(parts) - 1, 2):
-                sections[int(parts[i])] = parts[i + 1]
-            vols = []
-            for i, (_, mp) in enumerate(pairs):
-                text = (sections.get(i) or "").strip()
-                n = re.search(r"/volume(\d+)$", mp)
-                entry = {"mount": mp, "num": n.group(1) if n else "?", "state": "none"}
-                if text and "No balance found" not in text:
-                    entry["state"] = ("running" if "is running" in text
-                                      else ("paused" if ("paused" in text or "canceled" in text)
-                                            else "active"))
-                    m = re.search(r"(\d+)\s+out of about\s+(\d+)\s+chunks balanced.*?(\d+)%\s*left",
-                                  text, re.S)
-                    if m:
-                        entry["progress"] = {"done": int(m.group(1)), "total": int(m.group(2)),
-                                             "pct": max(0, min(100, 100 - int(m.group(3))))}
-                    entry["text"] = text.splitlines()[0][:160]
-                vols.append(entry)
-            return {"ok": True, "volumes": vols}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时，远程连接可能已中断，请重新连接会话"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"balance 总览查询失败：{e}"}
 
-    async def volume_occupants(self, mount: str) -> dict:
-        """v1.95：扫描占用指定挂载点的进程，按 systemd 服务 / docker 容器 / 用户会话归并。
-
-        用 fuser -m（sudo）取占用 PID，再单次批处理读 /proc/<pid> 的 comm/UID/cgroup，
-        避免 60~80 个 PID 逐个往返。生产用途：先停用相关服务再 umount。
-        """
-        import shlex
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
-        mp = (mount or "").strip() or "/volume1"
-        try:
-            chk = await self._sudo_run(f"mountpoint -q {shlex.quote(mp)} && echo yes || echo no")
-            if (chk.stdout or "").strip() != "yes":
-                return {"ok": False, "msg": f"{mp} 不是挂载点（或当前不可访问）", "not_mountpoint": True}
-            # v2.03：候选挂载点只取 /volumeN 顶层卷（用户定：子目录/@iso/mnt 不显示），
-            # 改用 /proc/mounts（比 mount 输出更稳定，兼容 UGOS Pro 的 bind mount）
-            # v2.07：纳入 /home（junoh 机型 /home 与 /volume1 同 LVM 卷双挂载，umount /home 需扫描停服务）
-            # v2.09：同时取 device 列，用于同存储空间挂载点聚合显示
-            mout = await self._sudo_capture(
-                "awk '$2 ~ /^\\/volume[0-9]+$/ || $2==\"/home\" {print $1, $2}' /proc/mounts 2>/dev/null | sort -u -k2")
-            dev_pairs = []
-            mounts = []
-            for x in (mout or "").splitlines():
-                xs = x.strip().split()
-                if len(xs) >= 2 and xs[1] and xs[1] not in mounts:
-                    dev_pairs.append((xs[0], xs[1]))
-                    mounts.append(xs[1])
-            if mp not in mounts:
-                mounts = sorted(set([mp] + mounts))
-            # v2.09：与 mp 同 device 的其他挂载点（如 /home 与 /volume1 同 LVM 卷双挂载）
-            mdev = next((d for d, m in dev_pairs if m == mp), "")
-            same_device_mounts = [
-                {"mount": m, "device": d} for d, m in dev_pairs
-                if d == mdev and m != mp
-            ]
-            # v2.09：NFS 导出检测（nfsd v4 root 内核持有 lsof/fuser 不可见；
-            # /etc/exports 行首路径前缀匹配即视为占用源，stop 走 exportfs -ua 撤销）
-            nfs = {"exports": [], "active": False}
-            try:
-                ex_out = await self._sudo_capture(
-                    "grep -Ev '^[[:space:]]*(#|$)' /etc/exports 2>/dev/null || true")
-                for ln in (ex_out or "").splitlines():
-                    parts = ln.strip().split()
-                    if parts:
-                        path = parts[0]
-                        if path == mp or path.startswith(mp.rstrip("/") + "/"):
-                            nfs["exports"].append(path)
-                pg = await self._sudo_run("pgrep -c nfsd 2>/dev/null || true")
-                try:
-                    nfs["active"] = int((pg.stdout or "0").strip() or "0") > 0
-                except ValueError:
-                    nfs["active"] = False
-            except Exception:  # noqa: BLE001
-                pass
-            out = await self._sudo_run(f"cd /; fuser -m {shlex.quote(mp)} 2>/dev/null || true")
-            pids = [p for p in (out.stdout or "").split() if p.isdigit()][:80]
-            procs = []
-            if pids:
-                script = ("for p in " + " ".join(pids) + "; do "
-                          "echo \"PID $p\"; "
-                          "cat /proc/$p/comm 2>/dev/null; "
-                          "echo \"UID $(stat -c %u /proc/$p 2>/dev/null)\"; "
-                          "tail -1 /proc/$p/cgroup 2>/dev/null; "
-                          "done")
-                blk = await self._sudo_run(script)
-                cur = None
-                for ln in ((blk.stdout or "") + (blk.stderr or "")).splitlines():
-                    ln = ln.strip()
-                    if ln.startswith("[sudo]"):
-                        continue  # sudo 密码提示噪声
-                    if ln.startswith("PID "):
-                        cur = {"pid": int(ln[4:]) if ln[4:].isdigit() else 0,
-                               "comm": "", "uid": "", "cg": ""}
-                        procs.append(cur)
-                        continue
-                    if cur is None:
-                        continue
-                    if ln.startswith("UID "):
-                        cur["uid"] = ln[4:].strip()
-                        continue
-                    if ln.startswith("0::") or ln.startswith("::"):
-                        cur["cg"] = ln
-                        continue
-                    if not cur["comm"]:
-                        cur["comm"] = ln
-            services: dict = {}
-            containers: dict = {}
-            sessions: dict = {}
-            loose = []
-            cids = set()
-            for p in procs:
-                cg = p.get("cg", "")
-                m = re.search(r"/([A-Za-z0-9_@.-]+.service)\s*$", cg)
-                if m:
-                    services.setdefault(m.group(1), []).append(p)
-                    continue
-                m = re.search(r"/docker-([0-9a-f]{12,64})\.scope", cg)
-                if m:
-                    cids.add(m.group(1))
-                    containers.setdefault(m.group(1), []).append(p)
-                    continue
-                m = re.search(r"/docker/([0-9a-f]{12,64})/", cg)
-                if m:
-                    cids.add(m.group(1))
-                    containers.setdefault(m.group(1), []).append(p)
-                    continue
-                m = re.search(r"/(session-[^\s/]+\.scope)\s*$", cg)
-                if m:
-                    sessions.setdefault(m.group(1), []).append(p)
-                    continue
-                loose.append(p)
-            names = {}
-            if cids:
-                dout = await self._sudo_capture(
-                    "docker ps -a --format '{{.ID}}\\t{{.Names}}' 2>/dev/null || true")
-                for ln in (dout or "").splitlines():
-                    parts = ln.split("\t")
-                    if len(parts) == 2:
-                        names[parts[0]] = parts[1]
-                        for cid in list(cids):
-                            if cid and (parts[0].startswith(cid[:12]) or cid.startswith(parts[0][:12])):
-                                names[cid] = parts[1]
-
-            def pack(lst):
-                return {"pids": [p["pid"] for p in lst], "count": len(lst),
-                        "comm": sorted({p["comm"] for p in lst if p["comm"]})[:4],
-                        "uid": lst[0].get("uid", "") if lst else ""}
-
-            svc_list = [{"unit": u, "kind": "service", **pack(v)} for u, v in sorted(services.items())]
-            ctr_list = [{"unit": "docker:" + (names.get(c) or c), "cid": c,
-                         "kind": "container", **pack(v)} for c, v in sorted(containers.items())]
-            ses_list = [{"unit": u, "kind": "session", **pack(v)} for u, v in sorted(sessions.items())]
-            return {"ok": True, "mount": mp, "mounts": mounts, "total": len(procs),
-                    "services": svc_list, "containers": ctr_list, "sessions": ses_list,
-                    "loose": [{"pid": p["pid"], "comm": p["comm"], "uid": p["uid"]} for p in loose],
-                    "nfs": nfs, "same_device_mounts": same_device_mounts}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时（25s），远程连接可能已中断，请重新连接会话"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"占用扫描失败：{e}"}
-
-    async def volume_service_ctl(self, unit: str, action: str) -> dict:
-        """v1.95：停用/启动占用卷的服务（systemctl；docker 容器走 docker stop/start）。
-
-        基础服务（storage_serv / ssh* / systemd-*）禁止远程停启；会话 scope 瞬态
-        单元只允许 stop（进程重启后会话自动恢复，start 无意义）。
-        """
-        import shlex
-        if self.conn is None or not self.password:
-            return {"ok": False, "msg": "需已连接且提供密码（sudo）"}
-        unit = (unit or "").strip()
-        action = (action or "").strip()
-        if action not in ("stop", "start"):
-            return {"ok": False, "msg": "action 仅支持 stop / start"}
-        if not unit:
-            return {"ok": False, "msg": "缺少单元名"}
-        if unit == "storage_serv.service" or unit.startswith(("ssh", "systemd-")):
-            return {"ok": False, "msg": "基础服务（storage_serv / ssh* / systemd-*）禁止远程停启"}
-        try:
-            if unit.startswith("docker:"):
-                name = unit[len("docker:"):]
-                res = await self._sudo_run(f"docker {action} {shlex.quote(name)}")
-            elif unit == "nfs:exports":
-                # v2.09：NFS 导出撤销/恢复（exportfs 是内核态操作，不是 systemd 单元；
-                # stop=-ua 撤销全部导出解除 nfsd 占用，start=-ra 按 /etc/exports 重导出）
-                cmd = "exportfs -ua" if action == "stop" else "exportfs -ra"
-                res = await self._sudo_run(cmd)
-            elif unit.startswith("session-"):
-                if action == "start":
-                    return {"ok": False, "msg": "会话 scope 为瞬态单元，无法直接启动（对应进程/应用重启后会自动恢复）"}
-                res = await self._sudo_run(f"systemctl stop {shlex.quote(unit)}")
-            else:
-                res = await self._sudo_run(f"systemctl {action} {shlex.quote(unit)}")
-            out = ((res.stdout or "") + (res.stderr or "")).strip()
-            if res.returncode != 0:
-                return {"ok": False, "msg": out[-300:] or f"{action} {unit} 失败"}
-            return {"ok": True, "msg": f"已 {action} {unit}"}
-        except asyncio.TimeoutError:
-            return {"ok": False, "msg": "SSH 命令执行超时（25s）"}
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "msg": f"操作失败：{e}"}
 
     async def _graceful_release(self, mp: str) -> tuple:
         """释放挂载点占用（v1.57 优雅停服务，v1.61 扩展 scope，v1.63 扩展 kill SSH 会话）。
@@ -4012,7 +3090,8 @@ class Session:
     async def _sudo_run(self, cmd: str):
         """通过 sudo -S bash -c 执行命令并返回 CompletedProcess（含 returncode）。"""
         import shlex
-        shell_cmd = f"sudo -S bash -c {shlex.quote(cmd)}"
+        check_connection(self)
+        shell_cmd = f"sudo -S -p '' bash -c {shlex.quote(cmd)}"
         return await self.conn.run(
             shell_cmd,
             input=self.password + "\n",

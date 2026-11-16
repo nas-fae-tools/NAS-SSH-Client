@@ -21,15 +21,87 @@ const Tool = (() => {
   //   btrfs:  { html, volCache, infoCache, lastResult, prog }  BTRFS 模块状态
   // }
   const stateBySid = new Map();
+  let renderedSid = "", renderedModule = null;
+  const requests = new Map();
+  const meta = s => window.__toolSessionInfo?.(s) || {};
+  // One transport contract, bounded waits, and business failures preserved.
+  async function fetch(url, options = {}) {
+    const u = new URL(url, location.href), s = u.searchParams.get("sid");
+    const state = stateBySid.get(s), token = state?.token || meta(s).toolToken || "";
+    if (options.method === "POST" && !u.searchParams.has("token")) u.searchParams.set("token", token);
+    const key = u.toString();
+    if (!options.method && requests.has(key)) return requests.get(key);
+    const run = (async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), options.method === "POST" ? 190000 : 125000);
+      try {
+        const r = await window.fetch(key, {...options, signal: ctrl.signal});
+        const j = await r.json();
+        if (stateBySid.get(s) !== state || (meta(s).toolToken || "") !== token) throw new Error("连接已改变，请重新探测");
+        j.ok = j.ok !== false && j.data?.ok !== false && r.ok;
+        j.message = j.data?.msg || j.message;
+        return {json: async () => j};
+      } catch(e) {
+        if (e.name === "AbortError") throw new Error("请求超时，远端状态待确认，请重新探测后操作");
+        throw e;
+      } finally { clearTimeout(timer); }
+    })();
+    if (!options.method) requests.set(key, run);
+    try { return await run; } finally { if (requests.get(key) === run) requests.delete(key); }
+  }
+  function taskContext(module, target, operation) {
+    const s = sid(), st = ensureState(s), slot = module === "snapshot" ? st.snap : st[module];
+    if (slot.busy) return null;
+    const token = st.token;
+    const valid = () => stateBySid.get(s) === st && (meta(s).toolToken || "") === token;
+    const visible = () => valid() && sid() === s && st.module === module && (module !== "btrfs" || st.btrfs.sel === target);
+    slot.busy = true;
+    slot.task = {id: crypto.randomUUID(), device: `${meta(s).host || s}:${meta(s).port || ""}`, target, operation, started: Date.now(), status: "执行中"};
+    const ctx = {s, st, slot, token, valid, visible,
+      url: path => path + "?sid=" + encodeURIComponent(s) + "&token=" + encodeURIComponent(token),
+      ui(fn) { if (visible()) { fn(); persist(); } },
+      result(obj) { if (!valid()) return; slot.lastResult = obj; if (obj.task) slot.task.backend = obj.task; this.ui(() => module === "snapshot" ? showResult(obj) : module === "btrfs" ? btrfsShowResult(obj) : showVolResult(`<div class="result-msg ${obj.ok ? "ok" : "err"}">${escapeHtml(obj.msg)}</div>`)); },
+      finish() { slot.busy = false; slot.task.status = slot.lastResult?.ok === false ? "失败／待核实" : "已结束"; this.ui(() => { paintTask(); rebind(); }); }
+    };
+    paintTask(); return ctx;
+  }
+  function paintTask() {
+    document.getElementById("tool-task")?.remove();
+    const st = stateBySid.get(sid()); if (!st?.module) return;
+    const slot = slotOf(st), t = slot.task;
+    if (t) {
+      const box = document.createElement("div"); box.id = "tool-task"; box.className = "tool-info";
+      box.textContent = `${t.device} · ${t.target} · ${t.operation} · ${t.status} · ${new Date(t.started).toLocaleTimeString()} · 任务 ${t.id.slice(0,8)}`;
+      body.prepend(box);
+    }
+    body.querySelectorAll('#snap-create,[data-action^="snap-"],#volscan-stopall,#volscan-startlast,#btrfs-start,#btrfs-prog,#btrfs-full').forEach(b => {
+      if (slot.busy) { if (!b.disabled) b.dataset.taskDisabled = "1"; b.disabled = true; }
+      else if (b.dataset.taskDisabled) { b.disabled = false; delete b.dataset.taskDisabled; }
+    });
+  }
+  function saveForm(slot) {
+    slot.form = Object.fromEntries([...body.querySelectorAll("input[id],select[id]")].map(el => [el.id,{value:el.value,checked:el.checked}]));
+    slot.dataset = {...body.dataset};
+  }
+  function restoreForm(slot) {
+    for (const key of Object.keys(body.dataset)) delete body.dataset[key];
+    Object.assign(body.dataset, slot.dataset || {});
+    for (const [id,value] of Object.entries(slot.form || {})) {
+      const el=document.getElementById(id); if(el){el.value=value.value; if(el.type==="checkbox")el.checked=value.checked;}
+    }
+  }
+  body.addEventListener("input", () => persist());
+  body.addEventListener("change", () => persist());
 
   function sid() {
     return window.__currentSid || "";
   }
 
   function ensureState(s) {
+      if (stateBySid.has(s) && stateBySid.get(s).token !== (meta(s).toolToken || "")) drop(s);
       if (!stateBySid.has(s)) {
       stateBySid.set(s, {
-        module: null,
+        module: null, token: meta(s).toolToken || "",
         snap: { html: SNAP_EMPTY, lvmCache: null },
         btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
         volscan: { html: VOLSCAN_EMPTY, cache: null },
@@ -46,16 +118,19 @@ const Tool = (() => {
 
   // 切换会话时调用：恢复该会话之前保留的模块与视图（不销毁、不清理）
   function show(s) {
+    persist();
     const st = ensureState(s);
     renderCurrent(s);
   }
 
   function renderCurrent(s) {
+    renderedSid = s;
     const st = ensureState(s);
     if (!st.module) {
       renderModuleList(s);
     } else {
       const slot = slotOf(st);
+      renderedModule = st.module;
       if (slot.renderCached) {
         slot.renderCached = false;
         if (st.module === "snapshot") renderForm(slot.lvmCache);
@@ -64,8 +139,15 @@ const Tool = (() => {
         persist();
       } else {
         body.innerHTML = slot.html;
+        restoreForm(slot);
         rebind(); // 恢复 DOM 后重新绑定事件
       }
+    }
+    if (st.module) {
+      const slot=slotOf(st);
+      if(slot.lastResult && st.module==="snapshot")showResult(slot.lastResult);
+      if(slot.summary && st.module==="volscan") logLine(slot.summary, "info");
+      paintTask();
     }
     updateHead(s);
   }
@@ -140,10 +222,11 @@ const Tool = (() => {
 
   // 渲染后把当前 html 缓存进当前 sid 当前模块的状态
   function persist() {
-    const s = sid();
-    if (!s) return;
-    const st = ensureState(s);
-    if (st.module) slotOf(st).html = body.innerHTML.replace(/ data-bound="1"/g, "");
+    const st=stateBySid.get(renderedSid);
+    if(!st || !renderedModule)return;
+    const slot=renderedModule==="snapshot"?st.snap:st[renderedModule];
+    saveForm(slot);
+    slot.html=body.innerHTML.replace(/ data-bound="1"/g, "");
   }
 
   function updateHead(s) {
@@ -164,6 +247,8 @@ const Tool = (() => {
 
   // ---------- 模块入口列表 ----------
   function renderModuleList(s) {
+    persist();
+    renderedSid=s; renderedModule=null;
     const st = ensureState(s);
     st.module = null;
     body.innerHTML = `
@@ -172,7 +257,7 @@ const Tool = (() => {
           <div class="tm-icon">📸</div>
           <div class="tm-info">
             <div class="tm-name">自动打快照（LVM）</div>
-            <div class="tm-desc">为目标逻辑卷创建快照镜像，支持还原与删除，操作可回滚</div>
+            <div class="tm-desc">为目标逻辑卷创建快照镜像，支持还原与删除，清理前核对资源归属</div>
           </div>
           <div class="tm-arrow">›</div>
         </button>
@@ -180,7 +265,7 @@ const Tool = (() => {
           <div class="tm-icon">⚖️</div>
           <div class="tm-info">
             <div class="tm-name">BTRFS 平衡</div>
-            <div class="tm-desc">回收 Data/Metadata 分配虚高容量，后台运行可关闭客户端</div>
+            <div class="tm-desc">回收 Data/Metadata 分配虚高容量，单轮后台运行，渐进步进需保持连接</div>
           </div>
           <div class="tm-arrow">›</div>
         </button>
@@ -335,7 +420,7 @@ const Tool = (() => {
         <div class="tool-hint warn" id="snap-vg-hint" style="display:none">请先选择VG卷组。</div>
         <div class="tool-row">
           <label>快照大小</label>
-          <input type="text" id="snap-size" value="9G" placeholder="如 9G（须小于 VG 空闲空间）" />
+          <input type="text" id="snap-size" value="9G" placeholder="如 9G（镜像文件系统需有足够可预留空间）" />
         </div>
         <div class="tool-row">
           <label>镜像路径</label>
@@ -449,7 +534,7 @@ const Tool = (() => {
     }
     let html = '<table class="tool-snap-table"><thead><tr><th>卷组</th><th>快照名</th><th>源 LV</th><th>大小</th><th>操作</th></tr></thead><tbody>';
     snaps.forEach((s) => {
-      const mounted = s.origin_mounted;
+      const mounted = s.origin_mounted !== false || s.invalid || Number(s.data_percent) >= 100;
       const mountBadge = mounted
         ? '<span class="tool-badge warn" title="源 LV 已挂载，还原前需先卸载">已挂载</span>'
         : '';
@@ -460,7 +545,7 @@ const Tool = (() => {
         <td data-label="卷组">${escapeHtml(s.vg)}</td>
         <td data-label="快照名">${escapeHtml(s.name)}${mountBadge}</td>
         <td data-label="源 LV">${escapeHtml(s.origin || "—")}</td>
-        <td data-label="大小">${escapeHtml(s.size)}</td>
+        <td data-label="大小">${escapeHtml(s.size)}${s.data_percent ? `<br>COW ${escapeHtml(String(s.data_percent))}%` : ""}${s.invalid ? "（已失效）" : ""}</td>
         <td data-label="操作" class="tool-snap-actions">
           <div class="tool-actions-col">
             ${restoreBtn}
@@ -477,154 +562,62 @@ const Tool = (() => {
     const el = document.getElementById("snap-result");
     if (!el) return;
     const steps = (obj.steps || []).map((s) => "• " + escapeHtml(s)).join("<br/>");
-    const cls = obj.ok ? (obj.delayed_merge ? "warn" : "ok") : "err";
+    const cls = obj.ok ? (obj.delayed_merge || obj.warning ? "warn" : "ok") : "err";
     el.innerHTML = `<div class="result-msg ${cls}">${escapeHtml(obj.msg || "")}</div>`
       + (steps ? `<div class="result-steps">${steps}</div>` : "");
   }
 
-  async function createSnapshot() {
-    const vg = document.getElementById("snap-vg").value;
-    const lv = document.getElementById("snap-lv").value;
-    const size = document.getElementById("snap-size").value.trim();
-    const img = document.getElementById("snap-img").value.trim();
-    if (!vg || !lv || !size) {
-      showResult({ ok: false, msg: "请完整选择 VG / LV 并填写快照大小" });
-      persist();
-      return;
-    }
-    showResult({ ok: true, msg: "正在创建快照…" });
-    persist();
-    try {
-      const r = await fetch("/api/snapshot/create?sid=" + encodeURIComponent(sid())
-        + "&vg=" + encodeURIComponent(vg) + "&lv=" + encodeURIComponent(lv)
-        + "&size=" + encodeURIComponent(size) + "&img=" + encodeURIComponent(img),
-        { method: "POST" });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "失败");
-      showResult(Object.assign({ ok: true }, j.data));
-      // 若后端自动重命名了镜像文件，把实际路径回填到输入框，
-      // 方便用户看到真实路径；后续删除/还原会自动从 VG 定位 loop，不依赖此值。
-      if (j.data && j.data.img_path) {
-        const imgInput = document.getElementById("snap-img");
-        if (imgInput) imgInput.value = j.data.img_path;
-      }
-      persist();
-      // 创建成功后自动刷新快照列表
-      await snapshotDetect();
-      logLine("快照创建成功，已刷新列表。", "ok");
-      persist();
-      return;
-    } catch (e) {
-      showResult({ ok: false, msg: e.message });
-    }
+  async function refreshSnapshot(ctx) {
+    if(!ctx.valid())return;
+    const j=await (await fetch(ctx.url("/api/lvm/info"))).json();
+    if(!j.ok)throw new Error(j.message || "刷新失败");
+    if(!ctx.valid())return;
+    ctx.slot.lvmCache=j.data;
+    ctx.slot.renderCached=!ctx.visible();
+    ctx.ui(()=>{renderForm(j.data); if(ctx.slot.lastResult)showResult(ctx.slot.lastResult);paintTask();});
+  }
+  function confirmSnapshot(kind, vg, snap) {
+    const el=document.getElementById("snap-result"), s=sid(), st=ensureState(s);
+    if(!el || st.snap.busy)return;
+    const detail=(st.snap.lvmCache?.snaps || []).find(x=>x.vg===vg&&x.name===snap);
+    el.innerHTML=`<div class="result-msg warn">确认${kind==="delete"?"删除":"还原"}：${escapeHtml(meta(s).host || s)} · ${escapeHtml(vg)}/${escapeHtml(snap)} · 源 LV ${escapeHtml(detail?.origin || "未知")}。${kind==="restore"?"源卷数据将恢复到快照时点。":"该快照将无法再用于还原。"}<br><button id="snap-confirm" class="btn btn-sm btn-warn">确认${kind==="delete"?"删除":"还原"}</button> <button id="snap-confirm-cancel" class="btn btn-sm">取消</button></div>`;
+    document.getElementById("snap-confirm").onclick=()=>{if(stateBySid.get(s)===st&&sid()===s)snapshotAction(kind,vg,snap);};
+    document.getElementById("snap-confirm-cancel").onclick=()=>{el.innerHTML="";persist();};
+    // Confirmation is intentionally invalidated by navigation.
     persist();
   }
-
-  async function deleteSnapshot(vg, snapName) {
-    const img = getInputValue("snap-img", "/overlay/snap.img");
-    showResult({ ok: true, msg: `正在删除快照 ${vg}/${snapName}…` });
-    persist();
-    try {
-      const r = await fetch("/api/snapshot/delete?sid=" + encodeURIComponent(sid())
-        + "&vg=" + encodeURIComponent(vg) + "&snap=" + encodeURIComponent(snapName)
-        + "&img=" + encodeURIComponent(img), { method: "POST" });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "失败");
-      showResult(Object.assign({ ok: true }, j.data));
-      persist();
-      await snapshotDetect();
-      logLine("快照已删除，列表已刷新。", "ok");
-      persist();
-      return;
-    } catch (e) {
-      showResult({ ok: false, msg: e.message });
-    }
-    persist();
+  function createSnapshot() {
+    const vg=getInputValue("snap-vg",""), lv=getInputValue("snap-lv",""), size=getInputValue("snap-size","");
+    if(!vg||!lv||!/^\d+(?:\.\d+)?G$/i.test(size)||parseFloat(size)<=0){showResult({ok:false,msg:"请选择 VG/LV，容量使用正数 G 单位（如 9G）"});persist();return;}
+    return snapshotAction("create",vg,lv,size);
   }
-
-  async function restoreSnapshot(vg, snapName) {
-    const img = getInputValue("snap-img", "/overlay/snap.img");
-    showResult({ ok: true, msg: `正在还原快照 ${vg}/${snapName}（lvconvert --merge）…` });
-    persist();
-    try {
-      const r = await fetch("/api/snapshot/restore?sid=" + encodeURIComponent(sid())
-        + "&vg=" + encodeURIComponent(vg) + "&snap=" + encodeURIComponent(snapName)
-        + "&img=" + encodeURIComponent(img), { method: "POST" });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "失败");
-      // v2.09：后端 json_ok 全字段透传，data.ok===false 是真实失败（含详细 msg），
-      // 绝不能走 else 兜底报"完成"（v2.08 现场假完成根因）
-      if (j.data && j.data.ok === false) {
-        throw new Error(j.data.msg || "快照还原失败（后端未返回详细信息）");
-      }
-      showResult(Object.assign({ ok: true }, j.data));
-      persist();
-      // 后端检测到源 LV 已挂载，要求先卸载
-      if (j.data && j.data.needs_unmount) {
-        logLine("⚠️ 源 LV 已挂载，请先在 NAS 端解除挂载再还原。", "err");
-        return;
-      }
-      if (j.data && j.data.delayed_merge) {
-        logLine("快照已排队合并，loop/PV/img 需重启或重新激活 LV 后再清理。", "warn");
-      } else if (j.data && j.data.merging) {
-        // v1.94：内核后台合并已启动 → 轮询进度直到完全还原并清理完成
-        logLine("合并已在内核后台启动，正在监视进度（大快照可能耗时较长）…", "warn");
-        await pollRestoreProgress();
-      } else {
-        await snapshotDetect();
-        logLine("快照已还原并清理完成，列表已刷新。", "ok");
-      }
-      persist();
-      return;
-    } catch (e) {
-      showResult({ ok: false, msg: e.message });
-    }
-    persist();
+  const deleteSnapshot=(vg,snap)=>confirmSnapshot("delete",vg,snap);
+  const restoreSnapshot=(vg,snap)=>confirmSnapshot("restore",vg,snap);
+  async function snapshotAction(kind,vg,name,size) {
+    const img=getInputValue("snap-img","/overlay/snap.img"), ctx=taskContext("snapshot",`${vg}/${name}`,{create:"创建快照",delete:"删除快照",restore:"还原快照"}[kind]);
+    if(!ctx)return;
+    ctx.result({ok:true,msg:"正在执行，请等待远端状态确认…"});
+    try{
+      const url=ctx.url("/api/snapshot/"+kind)+"&vg="+encodeURIComponent(vg)+"&"+(kind==="create"?"lv":"snap")+"="+encodeURIComponent(name)+"&img="+encodeURIComponent(img)+(size?"&size="+encodeURIComponent(size):"");
+      const j=await (await fetch(url,{method:"POST"})).json();
+      if(!j.ok){ctx.result({...j.data,ok:false,msg:j.message||"操作失败"});return;}
+      ctx.result({...j.data,ok:true});
+      if(kind==="restore"&&j.data.merging){ctx.ui(()=>logLine("正在监视进度，任务固定在原设备。","info"));await pollRestoreProgress(ctx,j.data.task_id);}
+      else await refreshSnapshot(ctx);
+    }catch(e){ctx.result({ok:false,msg:e.message});}
+    finally{ctx.finish();}
   }
-
-  // v1.94：快照还原后台合并进度轮询（2s 一次，直到 done/error）
-  async function pollRestoreProgress() {
-    for (;;) {
-      await new Promise((res) => setTimeout(res, 2000));
-      let d;
-      try {
-        const r = await fetch("/api/snapshot/restore/progress?sid=" + encodeURIComponent(sid()));
-        const j = await r.json();
-        d = j.data || {};
-      } catch (e) {
-        showResult({ ok: false, msg: "进度查询失败：" + (e.message || e) });
-        persist();
-        return;
-      }
-      if (d.status === "merging") {
-        const pct = (d.percent == null) ? "…" : d.percent + "%";
-        showResult({
-          ok: true, merging: true,
-          msg: `内核合并中 ${pct}（剩余 ${d.remaining == null ? "?" : d.remaining} / ${d.total == null ? "?" : d.total} 扇区），完成后自动清理 loop/PV/img`,
-        });
-        persist();
-        continue;
-      }
-      if (d.status === "cleaning") {
-        showResult({ ok: true, merging: true, msg: "内核合并完成，正在清理 loop/PV/img…" });
-        persist();
-        continue;
-      }
-      if (d.status === "done") {
-        showResult({ ok: true, steps: d.steps, msg: d.msg || "快照已还原并清理完成" });
-        persist();
-        await snapshotDetect();
-        logLine("快照已完全还原并清理完成，列表已刷新。", "ok");
-        persist();
-        return;
-      }
-      if (d.status === "error") {
-        showResult({ ok: false, steps: d.steps, msg: d.msg || "还原后台任务出错" });
-        persist();
-        logLine("⚠️ 快照还原后台任务出错，详见结果区。", "err");
-        return;
-      }
-      return; // status none：无任务
+  async function pollRestoreProgress(ctx,jobId) {
+    while(ctx.valid()){
+      await new Promise(r=>setTimeout(r,2000)); if(!ctx.valid())return;
+      const j=await (await fetch(ctx.url("/api/snapshot/restore/progress"))).json();
+      if(!j.ok)throw new Error(j.message||"进度查询失败");
+      const d=j.data||{};
+      if(jobId&&d.id!==jobId)throw new Error("还原任务身份不一致，状态待核实");
+      ctx.result({ok:d.status!=="error",...d,msg:(d.msg||"还原状态待核实")+(d.percent==null?"":`（${d.percent}%）`)});
+      if(d.status==="done"){await refreshSnapshot(ctx);return;}
+      if(d.status==="error")return;
+      if(!["merging","cleaning"].includes(d.status))throw new Error("还原状态未知，请核对原设备");
     }
   }
 
@@ -649,7 +642,7 @@ const Tool = (() => {
       if (!j.ok) throw new Error(j.message || "扫描失败");
       if (!probe.apply("cache", j.data)) return;
       renderVolScan(j.data);
-      logLine(j.data.total ? `扫描完成：${j.data.total} 个占用进程。` : "扫描完成：无占用进程，可直接 umount。", "ok");
+      logLine(j.data.total ? `扫描完成：${j.data.total} 个占用进程。` : "扫描完成：未发现用户态占用；仍需核对 NFS、子挂载及内核引用后卸载。", "ok");
     } catch (e) {
       if (!probe.fail()) return;
       showVolResult(`<div class="result-msg err">扫描失败：${escapeHtml(e.message || e)}</div>`);
@@ -661,6 +654,7 @@ const Tool = (() => {
   function renderVolScan(d) {
     const st = ensureState(sid());
     const mount = d.mount || "/volume1";
+    if (Array.isArray(d.recovery)) st.volscan.stopped = d.recovery;
     // v2.03：原生 datalist 样式与 UI 不匹配，改为与 VG/LV 一致的下拉列表
     const mountOpts = (d.mounts || []).map((m) =>
       `<option value="${escapeHtml(m)}"${m === mount ? " selected" : ""}>${escapeHtml(m)}</option>`).join("");
@@ -689,7 +683,7 @@ const Tool = (() => {
     const nfs = d.nfs || { exports: [], active: false };
     if ((nfs.exports || []).length) {
       extraMsgs += `<div class="result-msg warn">⚠️ NFS 导出占用（nfsd 内核持有，lsof/fuser 看不见）：${escapeHtml(nfs.exports.join("、"))}` +
-        `（nfsd ${nfs.active ? "运行中" : "未运行，但内核导出仍生效"}）。一键停用将先执行 exportfs -ua 撤销导出。</div>`;
+        `（nfsd ${nfs.active ? "运行中" : "未运行，但内核导出仍生效"}）。一键停用仅撤销此设备关联路径的导出，并记录原客户端和选项供恢复。</div>`;
     }
     const sdm = d.same_device_mounts || [];
     if (sdm.length) {
@@ -697,8 +691,8 @@ const Tool = (() => {
         `停服务扫描已按设备覆盖这些挂载点，无需单独再清一次。</div>`;
     }
     const summary = d.total
-      ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。一键停用服务与会话后即可 umount（Docker 容器不在此列）。</div>`
-      : `<div class="result-msg ok">当前无任何进程占用 ${escapeHtml(mount)}，可直接 umount。</div>`;
+      ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。停用后须重新扫描，并核对 NFS、子挂载与内核引用（Docker 容器不在此列）。</div>`
+      : `<div class="result-msg ok">本次未发现用户态进程占用 ${escapeHtml(mount)}；不代表可安全卸载。</div>`;
     const stoppedN = (st.volscan.stopped || []).length;
     const startBtn = stoppedN
       ? `<button class="btn btn-sm" id="volscan-startlast">▶ 一键启动上次停用（${stoppedN}）</button>` : "";
@@ -710,12 +704,12 @@ const Tool = (() => {
         </div>
         <div class="tool-actions">
           <button class="btn btn-sm btn-primary" id="volscan-scan">🔎 扫描占用</button>
-          <button class="btn btn-sm" id="volscan-stopall">⛔ 一键停用所有应用</button>
+          <button class="btn btn-sm" id="volscan-stopall" ${d.complete === false ? "disabled" : ""}>⛔ 一键停用所有应用</button>
           ${startBtn}
         </div>
-        <div class="tool-info">停用 → umount → 一键启动恢复。storage_serv / ssh* / systemd-* 基础服务已排除；Docker 容器不处理。</div>
+        <div class="tool-info">扫描时间：${escapeHtml(d.scanned_at ? new Date(d.scanned_at*1000).toLocaleString() : "当前")} · 目标 ${escapeHtml(mount)}。停用后重新核对，恢复记录保存在原 NAS。storage_serv / ssh* / systemd-* 基础服务已排除；Docker 容器不处理。</div>
       </div>
-      <div class="tool-result" id="volscan-result">${extraMsgs}${summary}${rows}</div>
+      <div class="tool-result" id="volscan-result">${d.complete === false ? `<div class="result-msg err">扫描不完整：${escapeHtml((d.issues || []).join("；"))}。已禁止批量停用。</div>` : ""}${extraMsgs}${summary}${rows}</div>
       <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
     bindVolScanButtons();
     persist();
@@ -729,6 +723,12 @@ const Tool = (() => {
         el.addEventListener("click", fn);
       }
     };
+    const mount=document.getElementById("volscan-mount");
+    if(mount&&!mount.dataset.bound){mount.dataset.bound="1";mount.addEventListener("change",()=>{
+      const st=ensureState(sid());st.volscan.pending=null;st.volscan.probeSequence=(st.volscan.probeSequence||0)+1;
+      document.getElementById("volscan-stopall").disabled=true;
+      showVolResult('<div class="result-msg warn">目标挂载点已改变，请重新扫描后操作。</div>');persist();
+    });}
     bind("volscan-scan", () => volscanDetect());
     bind("volscan-stopall", () => requestStopAll());
     bind("volscan-stopall-go", () => executeStopAll());
@@ -749,7 +749,7 @@ const Tool = (() => {
     // v2.09：NFS 导出占用（nfsd 内核持有）排最前，stop = exportfs -ua 撤销导出
     const nfs = d.nfs || { exports: [], active: false };
     if ((nfs.exports || []).length) {
-      list.push({ unit: "nfs:exports", kind: "NFS", label: "撤销 NFS 导出（exportfs -ua）", count: nfs.exports.length });
+      list.push({ unit: "nfs:exports", kind: "NFS", label: "撤销此卷的 NFS 导出", count: nfs.exports.length });
     }
     (d.services || []).forEach((x) => {
       if (!PROTECTED(x.unit)) list.push({ unit: x.unit, kind: "服务", label: x.unit, count: x.count });
@@ -762,7 +762,9 @@ const Tool = (() => {
   // v2.01：确认条插在结果区顶部（占用清单已在下方日志框中，不再重复枚举）
   function requestStopAll() {
     const st = ensureState(sid());
-    const list = buildStopAllList(st.volscan.cache || {});
+    const scan=st.volscan.cache;
+    if(st.volscan.busy || !scan || scan.complete===false || scan.mount!==getInputValue("volscan-mount",""))return;
+    const list = buildStopAllList(scan);
     const el = document.getElementById("volscan-result");
     if (!el) return;
     const old = document.getElementById("volscan-stopall-banner");
@@ -779,7 +781,7 @@ const Tool = (() => {
     const banner = document.createElement("div");
     banner.id = "volscan-stopall-banner";
     banner.className = "result-msg warn";
-    banner.innerHTML = `一键停用将按上方清单顺序停止 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）。` +
+    banner.innerHTML = `目标 ${escapeHtml(meta(sid()).host || sid())} · ${escapeHtml(scan.mount)}。一键停用将按上方清单顺序停止 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）。` +
       ` <button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
       ` <button class="btn btn-sm" id="volscan-stopall-cancel">取消</button>`;
     el.insertBefore(banner, el.firstChild);
@@ -791,60 +793,34 @@ const Tool = (() => {
     if (b) b.innerHTML = html;
     persist();
   }
-  async function executeStopAll() {
-    const st = ensureState(sid());
-    const list = st.volscan.pending || [];
-    let okN = 0;
-    const fail = [];
-    st.volscan.stopped = st.volscan.stopped || [];
-    for (let i = 0; i < list.length; i++) {
-      const x = list[i];
-      setStopAllBanner(`⏳ 正在停用 ${i + 1}/${list.length}：${escapeHtml(x.label)} …`);
-      try {
-        const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
-          + "&unit=" + encodeURIComponent(x.unit) + "&action=stop", { method: "POST" });
-        const j = await r.json();
-        if (j.ok) {
-          okN++;
-          // v2.09：NFS 项（exportfs -ua）也记录进 stopped，供一键启动恢复（exportfs -ra）
-          if (x.kind === "服务" || x.kind === "NFS") st.volscan.stopped.push({ unit: x.unit, kind: x.kind });
-        } else {
-          fail.push(x.label + "：" + (j.message || "失败"));
-        }
-      } catch (e) {
-        fail.push(x.label + "：" + (e.message || e));
+  async function executeStopAll() { return volumeBatch("stop"); }
+  async function startLastStopped() { return volumeBatch("start"); }
+  async function volumeBatch(action) {
+    const st=ensureState(sid()), scan=st.volscan.cache;
+    const list=action==="stop" ? [...(st.volscan.pending||[])] : [...(st.volscan.stopped||[])].reverse();
+    if(!list.length || (action==="stop"&&(!scan||scan.complete===false||scan.mount!==getInputValue("volscan-mount",""))))return;
+    const ctx=taskContext("volscan",scan?.mount||"原设备恢复清单",action==="stop"?"批量停用":"批量恢复");if(!ctx)return;
+    const errors=[];let count=0;ctx.slot.pending=null;
+    ctx.slot.stopped=ctx.slot.stopped||[];
+    try{
+      for(const [i,x] of list.entries()){
+        if(!ctx.valid())break;
+        ctx.result({ok:true,msg:`${action==="stop"?"停用":"恢复"} ${i+1}/${list.length}：${x.unit}`});
+        try{
+          const j=await (await fetch(ctx.url("/api/volume/service")+"&unit="+encodeURIComponent(x.unit)+"&action="+action+"&mount="+encodeURIComponent(scan?.mount||"")+"&scan_id="+encodeURIComponent(scan?.scan_id||""),{method:"POST"})).json();
+          if(!j.ok)throw new Error(j.message||"操作失败");count++;
+          if(action==="stop"&&j.data.changed!==false&&(x.kind==="服务"||x.kind==="NFS")&&!ctx.slot.stopped.some(y=>y.unit===x.unit))ctx.slot.stopped.push(j.data.recovery||x);
+          if(action==="start")ctx.slot.stopped=ctx.slot.stopped.filter(y=>y.unit!==x.unit);
+        }catch(e){errors.push(x.unit+"："+e.message);}
       }
-    }
-    setStopAllBanner(`${fail.length ? "⚠️" : "✅"} 停用完成：成功 ${okN} / ${list.length}。` +
-      (fail.length ? "失败项：" + escapeHtml(fail.join("；")) : "") +
-      (st.volscan.stopped.length ? " 服务类停用项可「一键启动上次停用」恢复。" : ""));
-    await volscanDetect();
-  }
-  // v1.99：一键启动上次停用的服务（会话 scope 瞬态不参与，应用重启自动恢复）
-  // v2.09：NFS 导出（exportfs -ra 重导出）一并恢复
-  async function startLastStopped() {
-    const st = ensureState(sid());
-    const list = (st.volscan.stopped || []).filter((x) => x.kind === "服务" || x.kind === "NFS");
-    if (!list.length) return;
-    let okN = 0;
-    const remain = [];
-    for (let i = 0; i < list.length; i++) {
-      const x = list[i];
-      showVolResult(`<div class="result-msg ok">正在启动 ${i + 1}/${list.length}：${escapeHtml(x.unit)} …</div>`);
-      persist();
-      try {
-        const r = await fetch("/api/volume/service?sid=" + encodeURIComponent(sid())
-          + "&unit=" + encodeURIComponent(x.unit) + "&action=start", { method: "POST" });
-        const j = await r.json();
-        if (j.ok) okN++; else remain.push(x);
-      } catch (e) {
-        remain.push(x);
+      ctx.slot.summary=`${action==="stop"?"停用":"恢复"}完成：成功 ${count}/${list.length}。`+(errors.length?"失败项："+errors.join("；"):"");
+      ctx.result({ok:!errors.length,msg:ctx.slot.summary});
+      if(ctx.valid()){
+        const j=await (await fetch(ctx.url("/api/volume/occupants")+"&mount="+encodeURIComponent(scan?.mount||"/volume1"))).json();
+        if(j.ok){ctx.slot.cache=j.data;if(Array.isArray(j.data.recovery))ctx.slot.stopped=j.data.recovery;ctx.slot.renderCached=!ctx.visible();ctx.ui(()=>{renderVolScan(j.data);logLine(ctx.slot.summary,errors.length?"err":"ok");});}
       }
-    }
-    st.volscan.stopped = remain;
-    showVolResult(`<div class="result-msg ${remain.length ? "warn" : "ok"}">启动完成：成功 ${okN} / ${list.length}。正在重新扫描…</div>`);
-    persist();
-    await volscanDetect();
+    }catch(e){ctx.result({ok:false,msg:e.message});}
+    finally{ctx.finish();}
   }
 
   function getInputValue(id, fallback) {
@@ -860,8 +836,8 @@ const Tool = (() => {
   // =====================================================================
   const btrfsPollers = {}; // sid -> setInterval id
 
-  function btrfsStopPoller(s) {
-    if (btrfsPollers[s]) { clearInterval(btrfsPollers[s]); delete btrfsPollers[s]; }
+  function btrfsStopPoller(s,mount) {
+    for(const key of Object.keys(btrfsPollers))if(key.startsWith(s+"|")&&(!mount||key===s+"|"+mount)){clearInterval(btrfsPollers[key]);delete btrfsPollers[key];}
   }
 
   // v1.81：底部统一进度框总览轮询（每 5 分钟，与单卷状态轮询独立）
@@ -884,12 +860,14 @@ const Tool = (() => {
 
   // v1.81：拉取每卷总览（健康度 + balance 进度），一次抓全
   async function btrfsOverview(s, manual) {
+    const expected=stateBySid.get(s);
     if (!s) return;
     try {
       const r = await fetch("/api/btrfs/overview?sid=" + encodeURIComponent(s));
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "总览读取失败");
-      const st = ensureState(s);
+      if(stateBySid.get(s)!==expected)return;
+      const st = expected;
       st.btrfs.overviewCache = j.data || {};
       if (s === sid() && st.module === "btrfs") {
         renderBtrfsOverview();
@@ -905,6 +883,7 @@ const Tool = (() => {
   function btrfsHealthBadge(h) {
     if (h === "urgent") return '<span class="bf-badge urgent">🔴 紧急</span>';
     if (h === "advise") return '<span class="bf-badge advise">💡 建议平衡</span>';
+    if(h!=="ok")return '<span class="bf-badge advise">❔ 未知</span>';
     return '<span class="bf-badge ok">✅ 正常</span>';
   }
 
@@ -975,7 +954,7 @@ const Tool = (() => {
           : `<div class="bf-prog-txt">${label}…</div>`;
       } else if (b.state === "done") {
         inner = `<div class="bf-prog-txt ok">✅ 已完成：relocate ${b.relocated || 0} / ${b.chunks || 0} 块</div>`;
-      } else if (b.state === "error") {
+      } else if (b.state === "error" || b.state === "unknown") {
         inner = `<div class="bf-prog-txt err">⚠️ 异常结束：${escapeHtml(b.text || "详见日志区")}</div>`;
       } else {
         inner = '<div class="bf-prog-txt">无任务</div>';
@@ -986,12 +965,14 @@ const Tool = (() => {
 
   // v2.14: 20 秒轻量 watch——只拉各卷 balance 状态与百分比，合并进缓存后单刷进度卡
   async function btrfsBalanceWatch(s) {
+    const expected=stateBySid.get(s);
     if (!s) return;
     try {
       const r = await fetch("/api/btrfs/balance/overview?sid=" + encodeURIComponent(s));
       const j = await r.json();
       if (!j.ok) return;
-      const st = ensureState(s);
+      if(stateBySid.get(s)!==expected)return;
+      const st = expected;
       const cache = st.btrfs.overviewCache;
       if (!cache || !Array.isArray(cache.volumes)) return;
       (j.data.volumes || []).forEach((b) => {
@@ -1038,7 +1019,7 @@ const Tool = (() => {
         <button class="btn btn-sm ibtn" id="btrfs-status-btn" title="刷新 balance 状态">🔄</button>
         <button class="btn btn-sm btn-warn ibtn" id="btrfs-cancel" title="取消进行中的平衡">⏹</button>
         <button class="btn btn-sm btn-warn ibtn" id="btrfs-full" title="全量平衡 --full-balance（最后手段，耗时数小时）">⚠</button>
-        <span class="ibtn-help" title="平衡只回收利用率低于 dusage 的数据块；按 SOP 从 10 起逐步加大。后台运行，关闭客户端不影响。">?</span>
+        <span class="ibtn-help" title="平衡只回收利用率低于 dusage 的数据块；按 SOP 从 10 起逐步加大。本轮后台运行；渐进后续轮次需保持客户端连接。">?</span>
       </div>`;
     rebind();
   }
@@ -1148,76 +1129,52 @@ const Tool = (() => {
   }
 
   async function btrfsInfo() {
-    const mount = btrfsMount();
-    if (!mount) {
-      btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" });
-      persist();
-      return;
-    }
-    btrfsShowResult({ ok: true, msg: "正在读取 btrfs fi usage…" });
-    persist();
+    const mount=btrfsMount(),ctx=taskContext("btrfs",mount,"读取空间用量");if(!ctx)return;
     try {
-      const r = await fetch("/api/btrfs/info?sid=" + encodeURIComponent(sid())
-        + "&mount=" + encodeURIComponent(mount));
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "读取失败");
-      const st = ensureState(sid());
-      st.btrfs.infoCache = j.data;
-      const el = document.getElementById("btrfs-volume-info");
-      if (el) el.innerHTML = btrfsInfoHtml(j.data);
-      btrfsShowResult({ ok: true,
-        msg: (j.data.warnings && j.data.warnings.length) ? "读取完成，注意上方风险提示。" : "读取完成，未发现风险项。" });
-    } catch (e) {
-      btrfsShowResult({ ok: false, msg: e.message });
-    }
-    persist();
+      const j=await (await fetch(ctx.url("/api/btrfs/info")+"&mount="+encodeURIComponent(mount))).json();
+      if(!j.ok)throw new Error(j.message||"读取失败");
+      ctx.slot.infoCache=j.data;
+      ctx.ui(()=>{if(btrfsMount()===mount)document.getElementById("btrfs-volume-info").innerHTML=btrfsInfoHtml(j.data);});
+      ctx.result({ok:true,msg:j.data.health==="unknown"?"部分字段未知，请核对原始用量。":(j.data.warnings?.length?"读取完成，请查看空间提示。":"读取完成。")});
+    }catch(e){ctx.result({ok:false,msg:e.message});}finally{ctx.finish();}
   }
-
   async function btrfsStart(mode) {
-    const mount = btrfsMount();
-    if (!mount) {
-      btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" });
-      persist();
-      return;
-    }
-    const st = ensureState(sid());
-    // v2.14: 🚀 渐进平衡改为「区间步进」内嵌面板（UI 内展开，非弹窗）：
-    // 设置区间与步长，从起始 dusage 逐轮 +步长跑到结束值为止，不以 relocate 0 判断停止
-    if (mode === "progressive") {
-      btrfsRenderProgPanel();
-      persist();
-      return;
-    }
-    let dusage = parseInt((document.getElementById("btrfs-dusage") || {}).value, 10);
-    if (!(dusage >= 1 && dusage <= 100)) {
-      btrfsShowResult({ ok: false, msg: "dusage 需在 1-100 之间" });
-      persist();
-      return;
-    }
-    st.btrfs.dusageVal = dusage; // v1.82：记住填写值，面板重绘后回填
-    const musage = !!(document.getElementById("btrfs-musage") || {}).checked;
-    st.btrfs.prog = null;
-    const full = mode === "full";
-    btrfsShowResult({ ok: true, msg: full ? "正在启动全量平衡（--full-balance）…"
-      : `正在启动 balance（-dusage=${dusage}${musage ? " + -musage=" + dusage : ""}）…` });
-    persist();
+    const mount=btrfsMount(),st=ensureState(sid());
+    if(!mount){btrfsShowResult({ok:false,msg:"请先选择目标存储卷"});return;}
+    if(mode==="progressive"){btrfsRenderProgPanel();persist();return;}
+    if(st.btrfs.prog?.active){btrfsShowResult({ok:false,msg:"渐进链正在执行，请先停止自动步进"});return;}
+    const dusage=Number(getInputValue("btrfs-dusage","10")),musage=!!document.getElementById("btrfs-musage")?.checked;
+    if(!Number.isInteger(dusage)||dusage<0||dusage>100){btrfsShowResult({ok:false,msg:"dusage 须为 0–100 的整数"});return;}
+    st.btrfs.dusageVal=dusage;
+    await balanceStart(sid(),mount,dusage,musage,mode==="full",false);
+  }
+  async function balanceStart(s,mount,dusage,musage,full,progressive) {
+    // Background rounds must not create a task on whichever NAS is currently selected.
+    const st=stateBySid.get(s);if(!st)return;
+    const token=st.token;
+    if(st.btrfs.busy)return;
+    st.btrfs.busy=true;
+    const valid=()=>stateBySid.get(s)===st&&(meta(s).toolToken||"")===token;
+    const visible=()=>valid()&&sid()===s&&st.module==="btrfs"&&st.btrfs.sel===mount;
+    st.btrfs.task={id:crypto.randomUUID(),device:meta(s).host||s,target:mount,operation:progressive?"渐进平衡":"启动平衡",started:Date.now(),status:"正在提交"};
+    if(visible())paintTask();
+    const result=obj=>{if(!valid())return;st.btrfs.lastResult=obj;if(visible()){btrfsShowResult(obj);persist();}};
     try {
-      const q = "/api/btrfs/balance/start?sid=" + encodeURIComponent(sid())
-        + "&mount=" + encodeURIComponent(mount)
-        + "&dusage=" + dusage + (musage ? "&musage=1" : "") + (full ? "&full=1" : "");
-      const r = await fetch(q, { method: "POST" });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "启动失败");
-      btrfsShowResult({ ok: true, msg: j.data.msg, steps: ["任务日志：" + (j.data.log || "—")] });
-      btrfsLog("balance 已启动：" + j.data.msg, "ok");
-      btrfsStartPoller(sid(), mount);
-      btrfsOverview(sid(), false); // v1.81：立即刷新底部进度框
-      setTimeout(() => btrfsPollFor(sid(), mount, false), 3000); // 3 秒后先确认跑起来了
-    } catch (e) {
-      btrfsShowResult({ ok: false, msg: e.message });
-      if (st.btrfs.prog) st.btrfs.prog.active = null;
-    }
-    persist();
+      const j=await (await fetch("/api/btrfs/balance/start?sid="+encodeURIComponent(s)+"&token="+encodeURIComponent(token)+"&mount="+encodeURIComponent(mount)+"&dusage="+dusage+(musage?"&musage=1":"")+(full?"&full=1":""),{method:"POST"})).json();
+      if(!j.ok)throw new Error(j.message||"启动失败");
+      if(!valid())return;
+      st.btrfs.jobs=st.btrfs.jobs||{};st.btrfs.jobs[mount]=j.data.task_id;
+      st.btrfs.task.status="NAS 本轮执行中";
+      result({ok:true,msg:j.data.msg,steps:["任务日志："+(j.data.log||"—")]});
+      if(visible())btrfsLog("balance 已启动："+j.data.msg,"ok");
+      btrfsStartPoller(s,mount,progressive?20000:60000);
+      btrfsOverview(s,false);
+      setTimeout(()=>{if(valid())btrfsPollFor(s,mount,false);},3000);
+    } catch(e) {
+      if(st.btrfs.prog)st.btrfs.prog.active=null;
+      st.btrfs.task.status="失败／待核实";
+      result({ok:false,msg:e.message});
+    } finally {st.btrfs.busy=false;if(visible()){paintTask();persist();}}
   }
 
   // v2.14: 渐进平衡内嵌配置面板（UI 内展开/收起，非弹窗）
@@ -1238,7 +1195,7 @@ const Tool = (() => {
       div.innerHTML = `
         <div class="bf-sec-title">渐进平衡（区间步进）</div>
         <div class="bf-prog-desc" style="color:#22c55e">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
-        <div class="bf-prog-desc">每轮完成后自动 +${p.step}，跑到结束值 ${p.end} 为止。</div>
+        <div class="bf-prog-desc">每轮完成后自动 +${p.step}。关闭客户端或断线将停止后续步进，当前轮仍在 NAS 继续。</div>
         <div class="tool-actions"><button class="btn btn-sm btn-warn" id="btrfs-prog-stop">⏹ 停止自动步进</button></div>`;
     } else {
       div.innerHTML = `
@@ -1260,13 +1217,16 @@ const Tool = (() => {
             </div>
           </div>
         </div>
-        <div class="bf-prog-desc">从起始 dusage 逐轮平衡，每轮完成后 +步长（如区间 0-50、步长 5 → 依次跑 0 5 10 … 50），跑到结束值为止。</div>
+        <div class="bf-prog-desc">需保持客户端和 SSH 连接。重连后请先刷新并确认当前轮，手动重设剩余区间。每轮完成后 +步长（如区间 0-50、步长 5 → 依次跑 0 5 10 … 50），跑到结束值为止。</div>
         <div class="tool-actions"><button class="btn btn-sm btn-primary" id="btrfs-prog-go">🚀 开始渐进平衡</button></div>`;
     }
     ops.appendChild(div);
-    const go = document.getElementById("btrfs-prog-go");
-    if (go) go.addEventListener("click", () => {
+  }
+
+  body.addEventListener("click", event => {
+    if(event.target.closest("#btrfs-prog-go")) {
       const st2 = ensureState(sid());
+      if(st2.btrfs.busy||st2.btrfs.prog?.active)return;
       const start = parseInt((document.getElementById("btrfs-prog-start") || {}).value, 10);
       const end = parseInt((document.getElementById("btrfs-prog-end") || {}).value, 10);
       const step = parseInt((document.getElementById("btrfs-prog-step") || {}).value, 10);
@@ -1280,42 +1240,24 @@ const Tool = (() => {
       if (!mount) { btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" }); return; }
       st2.btrfs.prog = { active: true, start, end, step, cur: start, mount, musage };
       persist();
-      div.remove();
+      document.getElementById("btrfs-prog-panel")?.remove();
       btrfsShowResult({ ok: true, msg: `渐进平衡启动：区间 ${start}-${end}，步长 ${step}，从 dusage=${start} 开始` });
       btrfsLog(`【渐进平衡】启动：区间 ${start}-${end}，步长 ${step}，从 dusage=${start} 开始。`, "ok");
       btrfsProgStartRun(sid(), mount, start, musage);
-    });
-    const stop = document.getElementById("btrfs-prog-stop");
-    if (stop) stop.addEventListener("click", () => {
+    }
+    if(event.target.closest("#btrfs-prog-stop")) {
       const st3 = ensureState(sid());
       if (st3.btrfs.prog) st3.btrfs.prog.active = null;
       btrfsShowResult({ ok: true, msg: "渐进链将在本轮结束后停止自动步进（当前 balance 不中断，可用 ⏹ 取消）。" });
       btrfsLog("【渐进平衡】已请求停止自动步进。", "warn");
       persist();
       btrfsRenderProgPanel(); // 重绘面板为配置态
-    });
-  }
+    }
+  });
 
   // v2.14: 渐进链单轮启动（绕过 dusage 输入框校验，允许 0 起步）
   async function btrfsProgStartRun(s, mount, dusage, musage) {
-    try {
-      const q = "/api/btrfs/balance/start?sid=" + encodeURIComponent(s)
-        + "&mount=" + encodeURIComponent(mount) + "&dusage=" + dusage + (musage ? "&musage=1" : "");
-      const r = await fetch(q, { method: "POST" });
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message || "启动失败");
-      btrfsLog(`【渐进平衡】balance 已启动：-dusage=${dusage}${musage ? " + -musage=" + dusage : ""}`, "ok");
-      // 渐进链 20 秒轮询：单轮 balance 可能几十秒内跑完（尤其低 dusage），快速衔接下一轮
-      btrfsStartPoller(s, mount, 20 * 1000);
-      btrfsOverview(s, false);
-      setTimeout(() => btrfsPollFor(s, mount, false), 3000);
-    } catch (e) {
-      const st = ensureState(s);
-      if (st.btrfs.prog) st.btrfs.prog.active = null;
-      btrfsShowResult({ ok: false, msg: `渐进平衡中断（dusage=${dusage} 启动失败）：` + e.message });
-      btrfsLog(`【渐进平衡】中断：` + e.message, "err");
-    }
-    persist();
+    return balanceStart(s,mount,dusage,musage,false,true);
   }
 
   async function btrfsFull() {
@@ -1365,19 +1307,27 @@ const Tool = (() => {
   }
 
   async function btrfsPollFor(s, mount, manual) {
-    const ui = (fn) => { if (s === sid()) fn(); };
+    const expected=stateBySid.get(s);if(!expected)return;
+    expected.btrfs.polling=expected.btrfs.polling||{};
+    if(expected.btrfs.polling[mount])return;
+    expected.btrfs.polling[mount]=true;
+    const valid=()=>stateBySid.get(s)===expected&&(meta(s).toolToken||"")===expected.token;
+    const ui = (fn) => { if(valid()&&s===sid()&&expected.module==="btrfs"&&expected.btrfs.sel===mount)fn(); };
     try {
       const r = await fetch("/api/btrfs/balance/status?sid=" + encodeURIComponent(s)
         + "&mount=" + encodeURIComponent(mount));
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "查询失败");
       const d = j.data || {};
-      const st = ensureState(s);
+      if(!valid())return;
+      const st=expected;
+      const expectedJob=st.btrfs.jobs?.[mount];
+      if(expectedJob&&d.task_id&&expectedJob!==d.task_id)throw new Error("任务身份改变，停止自动步进");
       if (d.state === "done") {
-        btrfsStopPoller(s);
+        btrfsStopPoller(s,mount);
         const obj = btrfsStatusResult(d);
         // v2.14: 渐进链——区间步进，跑到结束值为止；不以 relocate 0 判断停止
-        if (st.btrfs.prog && st.btrfs.prog.active && typeof st.btrfs.prog.end === "number") {
+        if (st.btrfs.prog && st.btrfs.prog.mount===mount && st.btrfs.prog.active && typeof st.btrfs.prog.end === "number") {
           const p = st.btrfs.prog;
           const relocated = d.relocated || 0;
           if (p.cur < p.end) {
@@ -1402,7 +1352,7 @@ const Tool = (() => {
           ui(() => btrfsLog("balance 已完成。", "ok"));
         }
       } else if (d.state === "error") {
-        btrfsStopPoller(s);
+        btrfsStopPoller(s,mount);
         if (st.btrfs.prog) st.btrfs.prog.active = null;
         ui(() => btrfsShowResult(btrfsStatusResult(d)));
         ui(() => btrfsLog("balance 异常结束，详见结果区。", "err"));
@@ -1415,12 +1365,16 @@ const Tool = (() => {
       // v1.81：单卷状态变化后同步底部进度框
       if (s === sid() && ensureState(s).module === "btrfs") btrfsOverview(s, false);
     } catch (e) {
+      btrfsStopPoller(s,mount);
+      if(expected.btrfs.prog)expected.btrfs.prog.active=null;
+      expected.btrfs.lastResult={ok:false,msg:"状态查询失败，自动步进已停止："+e.message};
+      ui(()=>btrfsShowResult(expected.btrfs.lastResult));
       if (manual) {
         const uiErr = (s === sid());
         if (uiErr) btrfsShowResult({ ok: false, msg: "状态查询失败：" + e.message });
       }
-    }
-    persist();
+    } finally {expected.btrfs.polling[mount]=false;}
+    if(valid()&&s===sid())persist();
   }
 
   function btrfsPoll(manual) {
@@ -1431,32 +1385,21 @@ const Tool = (() => {
   }
 
   function btrfsStartPoller(s, mount, interval) {
-    btrfsStopPoller(s);
+    btrfsStopPoller(s,mount);
     // v2.14: 渐进链传 20s（单轮低 dusage 可能很快跑完，快速衔接下一轮）；单次/全量默认 5 分钟
-    btrfsPollers[s] = setInterval(() => btrfsPollFor(s, mount, false), interval || 5 * 60 * 1000);
+    btrfsPollers[s+"|"+mount] = setInterval(() => btrfsPollFor(s, mount, false), interval || 5 * 60 * 1000);
   }
 
   async function btrfsCancel() {
-    const mount = btrfsMount();
-    if (!mount) return;
-    btrfsShowResult({ ok: true, msg: "正在取消 balance…" });
-    persist();
-    try {
-      const r = await fetch("/api/btrfs/balance/cancel?sid=" + encodeURIComponent(sid())
-        + "&mount=" + encodeURIComponent(mount), { method: "POST" });
-      const j = await r.json();
-      btrfsShowResult({ ok: j.ok, msg: j.ok ? j.data.msg : (j.message || "取消失败") });
-      if (j.ok) {
-        const st = ensureState(sid());
-        if (st.btrfs.prog) st.btrfs.prog.active = null;
-        btrfsStopPoller(sid());
-        btrfsOverview(sid(), false); // v1.81：立即刷新底部进度框
-        btrfsLog("balance 已取消。", "warn");
-      }
-    } catch (e) {
-      btrfsShowResult({ ok: false, msg: e.message });
-    }
-    persist();
+    const mount=btrfsMount(),ctx=taskContext("btrfs",mount,"取消平衡");if(!ctx)return;
+    // Cancel automatic continuation before waiting for the remote cancel command.
+    if(ctx.slot.prog)ctx.slot.prog.active=null;
+    try{
+      const j=await (await fetch(ctx.url("/api/btrfs/balance/cancel")+"&mount="+encodeURIComponent(mount),{method:"POST"})).json();
+      if(!j.ok)throw new Error(j.message||"取消失败");
+      ctx.result({ok:true,msg:j.data.msg});btrfsStopPoller(ctx.s,mount);
+      if(ctx.valid())btrfsOverview(ctx.s,false);
+    }catch(e){ctx.result({ok:false,msg:e.message});}finally{ctx.finish();}
   }
 
   // =====================================================================
@@ -1464,6 +1407,7 @@ const Tool = (() => {
   // =====================================================================
   function rebind() {
     // ---- 快照模块 ----
+    document.getElementById("snap-confirm")?.parentElement?.remove();
     bindVgChange();
     const create = document.getElementById("snap-create");
     if (create && !create.dataset.bound) {
@@ -1507,6 +1451,7 @@ const Tool = (() => {
     }
     // ---- 卷占用扫描模块（v2.00：统一走 bindVolScanButtons） ----
     bindVolScanButtons();
+    paintTask();
   }
 
   // 头部「返回模块列表」按钮（静态 DOM，绑定一次即可）

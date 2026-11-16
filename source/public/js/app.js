@@ -1,6 +1,7 @@
 /* 主逻辑：连接管理、会话渲染、状态联动 */
 (() => {
-  const sessions = {}; // sid -> {sid,name,host,port,username,status,last_error}
+  const sessions = {};
+  window.__toolSessionInfo = (sid) => sessions[sid] || {}; // sid -> {sid,name,host,port,username,status,last_error}
   const order = [];    // sid 顺序数组，驱动左侧列表与顶部标签页的排列，支持拖拽重排
   const LS_SESSION_ORDER = "ugreen-nas-ssh-session-order";
   const LS_KEY = "ugreen-nas-ssh-saved-conns";

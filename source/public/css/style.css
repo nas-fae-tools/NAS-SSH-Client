@@ -1459,6 +1459,19 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 
 /* v2.22.1: 快照搜索条 hidden 强制生效（真实会话时不显示） */
 .snap-headbar[hidden] { display: none !important; }
+.archive-modal-box { width: min(660px, calc(100vw - 32px)); }
+.archive-modal-box .row2 { margin: 12px 0; }
+.archive-modal-box .fld { flex: 1; min-width: 0; }
+.archive-modal-box .fld label { display: block; margin-bottom: 6px; }
+.archive-modal-box .archive-port { flex: 0 0 90px; }
+.archive-modal-box input:not([type=checkbox]) { width: 100%; box-sizing: border-box; }
+.archive-auto { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+.archive-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+#archive-status, #archive-fingerprint { overflow-wrap: anywhere; font-size: 12px; }
+.archive-error { color: var(--danger, #d84a4a); }
+.archive-recent { max-height: 180px; overflow-y: auto; }
+.archive-record { padding: 8px 0; border-top: 1px solid var(--border); font-size: 12px; overflow-wrap: anywhere; }
+.archive-record div { white-space: pre-line; color: var(--muted); margin-top: 4px; }
 /* v2.22.1: 左栏快照区顶部工具行（按主机搜索 + 设置；仅快照视图显示） */
 .side-filter-tools { flex: 0 0 auto; min-width: 0; }
 .side-filter-tools[hidden], .side-filter-summary[hidden] { display: none !important; }
