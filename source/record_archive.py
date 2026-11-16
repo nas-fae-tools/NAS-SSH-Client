@@ -58,7 +58,11 @@ def target_id(config):
 
 def signature(path, final):
     st = path.stat()
-    return [st.st_size, st.st_mtime_ns, bool(final)]
+    result = [st.st_size, st.st_mtime_ns, bool(final)]
+    # Keep old records' signatures compatible; a newly learned SN needs a rename.
+    if sns := ts.record_sns(path):
+        result.append(sns)
+    return result
 
 
 def record_id(client_id, host, name):
@@ -78,15 +82,19 @@ def record_path(root, host, name):
     return path
 
 
-def archive_name(host, name, rid, mtime):
+def archive_name(host, name, rid, mtime, sns=(), *, label=None):
     match = re.match(r'^(\d{8})-(\d{6})(?:-[\da-f]+)?$', Path(name).stem)
     if match:
         started = datetime.strptime(''.join(match.groups()), '%Y%m%d%H%M%S')
     else:
         started = datetime.fromtimestamp(mtime)
-    label = re.sub(r'-[0-9a-f]{8}$', '', host)
-    label = re.sub(r'[^\w.\-\u3400-\u9fff]', '_', label)[:40] or 'session'
-    stem = started.strftime('%Y%m%d-%H%M%S') + '_' + label + '_' + rid
+    if label is None:
+        label = re.sub(r'-[0-9a-f]{8}$', '', host)
+    label = re.sub(r'[^\w.\-\u3400-\u9fff]', '_', label.strip())[:40]
+    # One card can be edited to connect to another physical device. Do not
+    # mislabel such a combined recording as belonging to just one of them.
+    suffix = sns[0] if len(sns) == 1 else '多设备_' + rid if sns else rid
+    stem = '_'.join(part for part in (started.strftime('%Y%m%d-%H%M%S'), label, suffix) if part)
     return started, f'{started:%Y}/{started:%m}/{stem}.zip', stem
 
 
@@ -164,6 +172,7 @@ class ArchiveService:
         self.error = startup_error
         self.closed = False
         self.configuring = False
+        self.shutdown_mode = False
 
     def public_config(self):
         return {**{k: self.config.get(k, '') for k in ('host', 'username', 'path', 'fingerprint')},
@@ -306,7 +315,8 @@ class ArchiveService:
 
     def _identity(self, host, name, path, sig):
         rid = record_id(self.state['client_id'], host, name)
-        started, relative, stem = archive_name(host, name, rid, path.stat().st_mtime)
+        started, relative, stem = archive_name(host, name, rid, path.stat().st_mtime, ts.record_sns(path),
+                                              label=ts.record_label(path))
         try:
             session_meta = read_json(path.with_suffix('.meta.json'))
         except (OSError, ValueError):
@@ -332,6 +342,68 @@ class ArchiveService:
         return ((host, name) not in ts.Recorder.ACTIVE | ts.Recorder.CONNECTED and
                 signature(path, (host, name) not in ts.Recorder.PINNED) == sig)
 
+    async def _remote_hash(self, sftp, path):
+        digest, size = hashlib.sha256(), 0
+        try:
+            async with sftp.open(path, 'rb') as stream:
+                while data := await stream.read(BLOCK):
+                    size += len(data)
+                    if size > 2 * ts.MAX_SEG_BYTES + 4 * BLOCK:
+                        return None
+                    digest.update(data)
+        except (asyncssh.SFTPNoSuchFile, FileNotFoundError):
+            return None
+        return digest.hexdigest()
+
+    async def _publish(self, sftp, temporary, base, digest, row, cfg, unchanged):
+        """SN names may collide across sessions/clients. Claim new names exclusively."""
+        target_key = target_id(cfg)
+        previous = row.get('publication', {})
+        candidates = [previous, row]
+        for item in candidates:
+            target = item.get('path', '')
+            if (item.get('target') == target_key and item.get('naming_path', target) == base
+                    and re.fullmatch(re.escape(base[:-4]) + r'(?:\(\d+\))?\.zip', target)
+                    and item.get('sha256')
+                    and await self._remote_hash(sftp, target) == item['sha256']):
+                if not unchanged():
+                    raise ValueError('上传期间会话重新连接，等待下次断开后上传')
+                row['publication'] = dict(path=target, naming_path=base, target=target_key, sha256=digest)
+                self._save_state()
+                await sftp.posix_rename(temporary, target)
+                return target
+        for number in range(1, 1001):
+            target = base if number == 1 else base[:-4] + f'({number}).zip'
+            row['publication'] = dict(path=target, naming_path=base, target=target_key, sha256=digest)
+            self._save_state()
+            if not unchanged():
+                raise ValueError('上传期间会话重新连接，等待下次断开后上传')
+            try:
+                # Default SFTP rename refuses an existing destination (including
+                # another client winning the same name while this upload ran).
+                await sftp.rename(temporary, target)
+                return target
+            except asyncssh.SFTPError as exc:
+                try:
+                    await sftp.stat(target)
+                except (asyncssh.SFTPNoSuchFile, FileNotFoundError):
+                    raise exc
+        raise ValueError('同名记录过多，请检查 NAS 归档目录')
+
+    async def _retire_old_names(self, sftp, row, cfg):
+        for item in list(row.get('retired', [])):
+            old = item.get('path', '')
+            relative = old.removeprefix(cfg['path'] + '/')
+            if (item.get('target') == target_id(cfg) and old != row.get('path')
+                    and old.startswith(cfg['path'] + '/')
+                    and re.fullmatch(r'\d{4}/\d{2}/[^/\\\x00-\x1f]+\.zip', relative)
+                    and item.get('sha256')
+                    and await self._remote_hash(sftp, old) == item['sha256']):
+                await sftp.remove(old)
+            # A user-modified old copy is preserved. Never delete by filename alone.
+            row['retired'].remove(item)
+            self._save_state()
+
     async def upload(self, host, name):
         async with self.lock:
             cfg = dict(self.config)
@@ -342,6 +414,7 @@ class ArchiveService:
             sig = signature(path, (host, name) not in ts.Recorder.PINNED)
             relative, identity = self._identity(host, name, path, sig)
             target = cfg['path'] + '/' + relative
+            naming_path = target
             self.busy = {'record_id': identity['record_id'], 'name': name, 'path': target, 'phase': '生成归档'}
             ts.Recorder.ARCHIVING.add((host, name))
             row = dict(self.state['records'].get(key, {}), record_id=identity['record_id'],
@@ -368,7 +441,8 @@ class ArchiveService:
                             partials = row.setdefault('partials', [])
                             for item in list(partials):
                                 if (item.get('target') == target_id(cfg) and
-                                        re.fullmatch(re.escape(target) + r'\.[0-9a-f]{32}\.part', item.get('path', ''))):
+                                        str(PurePosixPath(item.get('path', '')).parent) == str(PurePosixPath(target).parent)
+                                        and re.fullmatch(r'[^/\\]+\.zip\.[0-9a-f]{32}\.part', PurePosixPath(item.get('path', '')).name)):
                                     try:
                                         await asyncio.wait_for(sftp.remove(item['path']), timeout=5)
                                     except asyncssh.SFTPNoSuchFile:
@@ -395,7 +469,15 @@ class ArchiveService:
                                 if not self._unchanged(host, name, path, sig):
                                     raise ValueError('上传期间会话重新连接，等待下次断开后上传')
                                 self.busy['phase'] = '提交完整备份'
-                                await sftp.posix_rename(remote_tmp, target)
+                                target = await self._publish(sftp, remote_tmp, target, digest, row, cfg,
+                                    lambda: self._unchanged(host, name, path, sig))
+                                if row.get('path') and row['path'] != target and row.get('target') == target_id(cfg):
+                                    row.setdefault('retired', []).append({k: row.get(k) for k in ('path', 'target', 'sha256')})
+                                row.update(signature=sig, target=target_id(cfg), path=target,
+                                           naming_path=naming_path, sha256=digest)
+                                row.pop('publication', None)
+                                self._save_state()
+                                await self._retire_old_names(sftp, row, cfg)
                             finally:
                                 try:
                                     await asyncio.wait_for(sftp.remove(remote_tmp), timeout=5)
@@ -428,11 +510,11 @@ class ArchiveService:
                 ts.Recorder.ARCHIVING.discard((host, name))
 
     async def sweep(self):
-        if self.configuring or not self.config.get('host_key'):
+        if self.shutdown_mode or self.configuring or not self.config.get('host_key'):
             return
         files = list(self._files())
         for host, name, path in files:
-            if self.closed:
+            if self.closed or self.shutdown_mode:
                 return
             requested = (host, name) in self.requested
             if not self.config.get('enabled') and not requested:
@@ -449,7 +531,7 @@ class ArchiveService:
             force = (host, name) in self.forced
             if not force and row.get('next_retry', 0) > time.time():
                 continue
-            if not force and row.get('signature') == sig and row.get('target') == target_id(self.config) and not row.get('error'):
+            if not force and row.get('signature') == sig and row.get('target') == target_id(self.config) and not row.get('error') and not row.get('retired'):
                 self.requested.discard((host, name))
                 self.forced.discard((host, name))
                 if requested:
@@ -486,10 +568,10 @@ class ArchiveService:
 
 def install(app, root):
     from aiohttp import web
+    service = ArchiveService(root)
+    app['record_archive'] = service
     # Service starts after the event loop is ready; no network use before opt-in.
     async def context(app):
-        service = ArchiveService(root)
-        app['record_archive'] = service
         service.task = asyncio.create_task(service.run())
         yield
         await service.close()
@@ -531,3 +613,4 @@ def install(app, root):
     app.router.add_get('/api/termsnap/archive/identity', handle)
     for action in ('configure', 'disable', 'upload'):
         app.router.add_post('/api/termsnap/archive/' + action, handle)
+    return service

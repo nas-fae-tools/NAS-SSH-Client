@@ -15,6 +15,7 @@ MAIN = Path(__file__).resolve().parents[1] / 'source/main.py'
 CLOSE_FUNCTIONS = {
     '_close_update_state', '_clear_close_request_locked', '_clear_close_approval_locked',
     '_expire_close_approval', '_cancel_window_close', '_confirm_window_close',
+    '_archive_exit_ready', '_archive_close_failed',
     '_expire_close_dispatch', '_finish_close_dispatch', '_dispatch_close_confirmation',
     'on_closing', '_set_app_identity', '_apply_window_icon', '_release_window_icons',
 }
@@ -83,6 +84,7 @@ def load_helpers(scheduler):
            'sys': SimpleNamespace(frozen=False, executable='test.exe'),
            'UI_PREVIEW': False, 'BASE_DIR': MAIN.parent,
            '_update_runtime': None, 'manager': SimpleNamespace(active_count=Mock(return_value=2)),
+           '_shutdown_controller': None,
            'webview': SimpleNamespace(windows=[]), '_get_main_hwnd': Mock(return_value=123),
            'boot_log': Mock()}
     exec(compile(ast.Module(body=nodes + [isolated_api], type_ignores=[]), str(MAIN), 'exec'), env)
@@ -168,10 +170,48 @@ class CloseConfirmationTests(unittest.TestCase):
         self.window.destroy.assert_called_once()
         self.assertIsNone(self.env['_close_approved'])
 
+    def test_archive_defers_native_destruction_until_backend_ready(self):
+        controller = SimpleNamespace(start=Mock(), state={'phase':'uploading'})
+        self.env['_shutdown_controller'] = controller
+        self.env['_server_loop'] = SimpleNamespace(call_soon_threadsafe=Mock())
+        self.env['_show_archive_close'] = Mock()
+        token = self.request()
+        self.assertTrue(self.api.confirm_window_close(token)['archiving'])
+        self.window.destroy.assert_not_called()
+        self.assertFalse(self.env['on_closing']())
+        self.assertFalse(self.api.cancel_window_close(token)['ok'])
+        self.env['_confirm_window_close'](token, archived=True)
+        self.window.destroy.assert_called_once()
+        self.assertEqual(self.close_results, [True])
+
     def test_confirm_permission_is_consumed(self):
         self.api.confirm_window_close(self.request())
         self.assertFalse(self.env['on_closing']())
         self.assertEqual(len(self.scheduler.workers), 2)
+
+    def test_archive_destroy_failure_and_dispatch_timeout_restore_retry(self):
+        for fail_destroy in (True, False):
+            with self.subTest(fail_destroy=fail_destroy):
+                self.setUp()
+                controller = SimpleNamespace(start=Mock(), exit_failed=Mock(), state={'phase':'uploading'})
+                self.env['_shutdown_controller'] = controller
+                self.env['_server_loop'] = SimpleNamespace(call_soon_threadsafe=Mock())
+                self.env['_show_archive_close'] = Mock()
+                token = self.request()
+                self.api.confirm_window_close(token)
+                controller.state.update(token=token, phase='ready')
+                self.window.destroy.side_effect = RuntimeError('window failed') if fail_destroy else None
+                self.env['_archive_exit_ready'](token)
+                self.scheduler.workers[-1].run()
+                if not fail_destroy:
+                    self.scheduler.timers[-1].run()
+                self.assertIsNone(self.env['_close_approved'])
+                self.assertEqual(self.env['_close_pending']['token'], token)
+                self.env['_server_loop'].call_soon_threadsafe.assert_called_with(controller.exit_failed, token)
+                self.window.destroy.side_effect = self.destroy
+                self.env['_archive_exit_ready'](token)
+                self.scheduler.workers[-1].run()
+                self.assertEqual(self.close_results, [True])
 
     def test_missing_or_invented_token_cannot_close_or_cancel(self):
         token = self.request()

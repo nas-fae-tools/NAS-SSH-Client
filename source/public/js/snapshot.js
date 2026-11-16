@@ -24,6 +24,16 @@ const SnapMgr = (() => {
   function keyOf(hostDir, name) { return SESSION_KEY_PREFIX + hostDir + "/" + name; }
   function parseKey(key) { return key.slice(SESSION_KEY_PREFIX.length).split("/"); }
   function labelOf(dirName) { return (dirName || "").replace(/-[0-9a-f]{8}$/i, "") || dirName || "未知主机"; }
+  function recordLabel(hostDir, name, segment) {
+    const record = segment || recordHosts?.find(h => h.dir === hostDir)?.segs.find(s => s.name === name);
+    const sns = Array.isArray(record?.device_sns) ? record.device_sns.filter(s => typeof s === "string") : [];
+    const label = typeof record?.label === "string" ? record.label : labelOf(hostDir);
+    if (!label) return name.replace(/\.snap$/, "").slice(0, 15) + (sns.length ? "_" + sns.join(" / ") : "");
+    return label + (sns.length ? " · " + sns.join(" / ") : "");
+  }
+  function recordTitle(s) {
+    return "会话记录（只读文本） — " + s.label + " · " + fmtStart(s.name.replace(".snap", ""));
+  }
 
   function fmtStart(stem) {
     if (!/^\d{8}-\d{6}/.test(stem || "")) return stem || "";
@@ -249,6 +259,18 @@ const SnapMgr = (() => {
       if (!r.ok || !j.ok) throw new Error(j.message || "记录列表加载失败");
       recordHosts = (j.data && j.data.hosts) || [];
       recordTotal = recordHosts.reduce((n, h) => n + h.segs.length, 0);
+      let renamed = false;
+      Object.values(tabs).forEach(s => {
+        const segment = recordHosts.find(h => h.dir === s.host)?.segs.find(r => r.name === s.name);
+        if (!segment) return;
+        const label = recordLabel(s.host, s.name, segment);
+        if (label !== s.label) { s.label = label; renamed = true; }
+      });
+      if (renamed) {
+        renderTabs();
+        if (current() && titleEl) titleEl.textContent = recordTitle(current());
+        if (window.renderSessionsUI) renderSessionsUI();
+      }
       listError = "";
     } catch (e) {
       if (seq !== listRequestSeq) return;
@@ -262,7 +284,9 @@ const SnapMgr = (() => {
 
   function renderList() {
     let hosts = recordHosts || [];
-    if (filterText) hosts = hosts.filter((h) => labelOf(h.dir).toLowerCase().includes(filterText));
+    if (filterText) hosts = hosts.map(h => ({ ...h,
+      segs: h.segs.filter(s => recordLabel(h.dir, s.name, s).toLowerCase().includes(filterText)),
+    })).filter(h => h.segs.length);
     const matches = hosts.reduce((n, h) => n + h.segs.length, 0);
     if (snapFilterSummary) {
       snapFilterSummary.hidden = !listError && (!filterText || recordTotal === null);
@@ -281,8 +305,8 @@ const SnapMgr = (() => {
     // v2.22.2: 与 SSH 会话列表同款的卡片样式——名称 + 记录徽标，下行时间/大小，无右侧操作按钮
     let html = "";
     hosts.forEach((h) => {
-      const hostLabel = labelOf(h.dir);
       h.segs.forEach((s) => {
+        const hostLabel = recordLabel(h.dir, s.name, s);
         const live = !!s.active;  // v2.22.13: 段仍在写入（会话未收尾）→ 绿色"记录中"
         html += '<li class="session-item snap-seg-card" data-host="' + esc(h.dir) + '" data-name="' + esc(s.name) + '"'
           + ' title="' + esc(hostLabel) + " · " + esc(fmtStart(s.start)) + " · " + fmtSize(s.size) + (live ? " · 记录中" : "") + '">'
@@ -309,8 +333,9 @@ const SnapMgr = (() => {
     t.type = "button";
     t.className = "tab snap-tab";
     t.dataset.snapKey = key;
-    t.title = "会话记录回放（只读） · " + labelOf(hostDir) + " · " + fmtStart(name.replace(".snap", ""));
-    t.innerHTML = '<span class="tdot snap"></span>' + esc(labelOf(hostDir)) + " " + esc(fmtStart(name.replace(".snap", "")));
+    const label = tabs[key]?.label || recordLabel(hostDir, name);
+    t.title = "会话记录回放（只读） · " + label + " · " + fmtStart(name.replace(".snap", ""));
+    t.innerHTML = '<span class="tdot snap"></span>' + esc(label) + " " + esc(fmtStart(name.replace(".snap", "")));
     t.addEventListener("click", () => activate(key));
     tabsEl.appendChild(t);
     return t;
@@ -585,7 +610,7 @@ const SnapMgr = (() => {
     hideAllRealTerms();
     Object.entries(tabs).forEach(([k, t]) => { t.div.style.display = k === key ? "block" : "none"; });
     tabsEl.querySelectorAll(".tab").forEach(el => el.classList.toggle("active", el.dataset.snapKey === key));
-    if (titleEl) titleEl.textContent = "会话记录（只读文本） — " + s.label + " · " + fmtStart(s.name.replace(".snap", ""));
+    if (titleEl) titleEl.textContent = recordTitle(s);
     document.body.classList.add("snap-active");
     ensureHeadbar().hidden = false;
     syncHead(s);
@@ -614,12 +639,12 @@ const SnapMgr = (() => {
   async function exportTxt() {
     if (!active) return;
     const [hd, nm] = parseKey(active);
-    let defaultName = nm.replace(".snap", "") + "_" + hd + ".txt";
+    let defaultName = nm.replace(".snap", "") + ".txt";
     try {
       const r = await fetch('/api/termsnap/archive/identity?host=' + encodeURIComponent(hd) + '&name=' + encodeURIComponent(nm));
       const j = await r.json();
       if (j.ok && j.data?.export_name) defaultName = j.data.export_name;
-    } catch (_) { /* Legacy API still has timestamp and session ID in the fallback name. */ }
+    } catch (_) { /* Keep the recording's unique timestamp suffix without inventing a label. */ }
     let dest = null;
     try {
       const api = window.pywebview && window.pywebview.api;
@@ -695,7 +720,7 @@ const SnapMgr = (() => {
           .then(r => r.json()).then(j => { if (!j.ok) throw new Error(j.message || "复制失败"); })
           .catch(error => { if (window.Status) Status.toast("复制失败", error.message, "err"); });
       });
-      tabs[key] = { key, div, host: hostDir, name, label: labelOf(hostDir),
+      tabs[key] = { key, div, host: hostDir, name, label: recordLabel(hostDir, name),
         loaded: false, loading: false, page: 0, start: 0, totalLines: 0, lines: [], renderSeq: 0,
         q: "", useRegex: false, caseSensitive: false, matches: [], matchIdx: -1, matchTotal: 0,
         searchSeq: 0, navSeq: 0, searched: false, searching: false, searchError: "", wrap: true };
@@ -747,7 +772,7 @@ const SnapMgr = (() => {
   function openedInfos() {
     return Object.entries(tabs).map(([key, s]) => ({
       key,
-      label: labelOf(s.host),
+      label: s.label,
       time: fmtStart(s.name.replace(".snap", "")),
       active: key === active,
     }));

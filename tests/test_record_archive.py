@@ -48,6 +48,10 @@ class SFTP:
         return SimpleNamespace(type=2 if self.local(path).is_dir() else 1, permissions=st.st_mode)
     async def posix_rename(self, a, b):
         os.replace(self.local(a), self.local(b)); self.renames.append((a,b))
+    async def rename(self, a, b):
+        if self.local(b).exists():
+            raise asyncssh.SFTPFileAlreadyExists('exists')
+        self.local(a).rename(self.local(b)); self.renames.append((a,b))
     async def remove(self, p):
         if self.disconnect: raise ConnectionError('fixture disconnected')
         try: self.local(p).unlink()
@@ -97,6 +101,101 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(meta['complete_through_disconnect'])
         self.assertFalse(list(self.remote.root.rglob('*.part')))
         self.assertFalse(ra.preserve_unarchived(self.root,self.host,self.name))
+
+    def set_sn(self, *sns):
+        self.path.with_suffix('.meta.json').write_text(json.dumps({'device_sns': sns}), 'utf-8')
+
+    async def test_sn_names_keep_text_and_raw_unchanged(self):
+        self.set_sn('E60112J618107624')
+        row = await self.service.upload(self.host, self.name)
+        self.assertTrue(row['path'].endswith('_中文-NAS_E60112J618107624.zip'))
+        with zipfile.ZipFile(self.remote.local(row['path'])) as z:
+            meta = json.loads(z.read('record.json'))
+            self.assertNotIn('device_sns', meta)
+            self.assertNotIn('sn', meta)
+            self.assertEqual(z.read(meta['filename_stem'] + '.txt'), ts.to_text(self.raw).encode())
+            self.assertEqual(z.read(meta['filename_stem'] + '.snap'), self.raw)
+
+    async def test_empty_connection_name_omits_label_and_preserves_explicit_names(self):
+        for label, expected in [('', '20261116-141234_SERIAL001'),
+                                ('   ', '20261116-141234_SERIAL001'),
+                                ('NAS 备份', '20261116-141234_NAS_备份_SERIAL001'),
+                                ('192.0.2.22', '20261116-141234_192.0.2.22_SERIAL001')]:
+            with self.subTest(label=label):
+                self.path.with_suffix('.meta.json').write_text(json.dumps({'label':label, 'device_sns':['SERIAL001']}), 'utf-8')
+                row = await self.service.upload(self.host, self.name)
+                self.assertTrue(row['path'].endswith('/' + expected + '.zip'))
+                _, identity = self.service._identity(self.host, self.name, self.path, ra.signature(self.path, True))
+                self.assertEqual(identity['filename_stem'] + '.txt', expected + '.txt')
+                with zipfile.ZipFile(self.remote.local(row['path'])) as z:
+                    self.assertEqual(z.read(expected + '.snap'), self.raw)
+                segment = ts.list_all(self.root)['hosts'][0]['segs'][0]
+                self.assertEqual(segment['label'], label.strip())
+
+
+    async def test_late_sn_rearchives_and_retires_only_verified_previous_copy(self):
+        old = dict(await self.service.upload(self.host, self.name))
+        self.set_sn('SERIAL001')
+        self.assertTrue(ra.preserve_unarchived(self.root, self.host, self.name))
+        await self.service.sweep()
+        row = self.service.state['records'][self.host + '/' + self.name]
+        self.assertTrue(row['path'].endswith('_SERIAL001.zip'))
+        self.assertEqual(row['record_id'], old['record_id'])
+        self.assertFalse(self.remote.local(old['path']).exists())
+        self.assertEqual(len(list(self.remote.root.rglob('*.zip'))), 1)
+        await self.service.sweep()
+        self.assertEqual(len(self.remote.renames), 2)
+
+    async def test_late_sn_preserves_user_modified_old_archive(self):
+        old = dict(await self.service.upload(self.host, self.name))
+        self.remote.local(old['path']).write_bytes(b'user modified archive')
+        self.set_sn('SERIAL001')
+        await self.service.upload(self.host, self.name)
+        self.assertEqual(self.remote.local(old['path']).read_bytes(), b'user modified archive')
+
+    async def test_same_second_same_sn_different_records_never_overwrite(self):
+        self.set_sn('SERIAL001')
+        first = dict(await self.service.upload(self.host, self.name))
+        other = self.path.with_name('20261116-141234-123ffff.snap')
+        other.write_bytes(b'another connection')
+        other.with_suffix('.meta.json').write_text(self.path.with_suffix('.meta.json').read_text())
+        second = await self.service.upload(self.host, other.name)
+        self.assertTrue(second['path'].endswith('_SERIAL001(2).zip'))
+        self.assertNotEqual(second['record_id'], first['record_id'])
+        self.assertEqual(hashlib.sha256(self.remote.local(first['path']).read_bytes()).hexdigest(), first['sha256'])
+        other.write_bytes(b'another connection updated')
+        again = await self.service.upload(self.host, other.name)
+        self.assertEqual(again['path'], second['path'])
+        self.assertEqual(len(list(self.remote.root.rglob('*.zip'))), 2)
+
+    async def test_sn_change_during_upload_does_not_publish_stale_name(self):
+        self.set_sn('SERIAL001')
+        self.remote.on_read = lambda: self.set_sn('SERIAL002')
+        with self.assertRaisesRegex(ValueError, '重新连接'):
+            await self.service.upload(self.host, self.name)
+        self.assertFalse(list(self.remote.root.rglob('*.zip')))
+
+    async def test_unknown_and_multiple_sns_do_not_claim_one_device(self):
+        self.set_sn('../unsafe', '<script>', 'unknown', '')
+        row = await self.service.upload(self.host, self.name)
+        self.assertTrue(row['path'].endswith('_' + row['record_id'] + '.zip'))
+        self.set_sn('SN001', 'SN002')
+        row = await self.service.upload(self.host, self.name)
+        self.assertTrue(row['path'].endswith('_多设备_' + row['record_id'] + '.zip'))
+
+    async def test_retry_after_publication_reuses_name(self):
+        self.set_sn('SERIAL001')
+        rename = self.remote.rename
+        async def lose_reply(a, b):
+            await rename(a, b)
+            raise ConnectionError('connection lost after rename')
+        self.remote.rename = lose_reply
+        with self.assertRaises(ConnectionError):
+            await self.service.upload(self.host, self.name)
+        self.remote.rename = rename
+        row = await self.service.upload(self.host, self.name)
+        self.assertTrue(row['path'].endswith('_SERIAL001.zip'))
+        self.assertEqual(len(list(self.remote.root.rglob('*.zip'))), 1)
 
     async def test_live_record_rejected(self):
         ts.Recorder.ACTIVE.add((self.host,self.name))
@@ -347,6 +446,15 @@ class RealSFTPTests(unittest.IsolatedAsyncioTestCase):
                     next_row=await service.upload(p.parent.name,p.name)
                     self.assertEqual(row['path'],next_row['path'])
                     self.assertNotEqual(row['sha256'],next_row['sha256'])
+                    p.with_suffix('.meta.json').write_text(json.dumps({'device_sns':['SERIAL001']}))
+                    sn_row = await service.upload(p.parent.name, p.name)
+                    self.assertTrue(sn_row['path'].endswith('_SERIAL001.zip'))
+                    self.assertFalse((remote/row['path'].lstrip('/')).exists())
+                    other = p.with_name('20261116-140000-001abcd.snap')
+                    other.write_bytes(b'other recording')
+                    other.with_suffix('.meta.json').write_text(p.with_suffix('.meta.json').read_text())
+                    collision = await service.upload(other.parent.name, other.name)
+                    self.assertTrue(collision['path'].endswith('_SERIAL001(2).zip'))
                     service.config['host_key']=asyncssh.generate_private_key('ssh-rsa').export_public_key().decode()
                     with self.assertRaises(asyncssh.HostKeyNotVerifiable):
                         await service.upload(p.parent.name,p.name)

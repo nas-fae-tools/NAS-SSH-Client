@@ -308,6 +308,7 @@ UPLOAD_CANCEL: dict[str, asyncio.Event] = {}
 
 from utils import boot_log, BOOT_LOG, read_clipboard, write_clipboard, encrypt_secret, decrypt_secret  # noqa: E402
 import record_archive  # After preview data-directory redirection and utils initialization.
+import shutdown_archive
 
 
 # ---------------------------------------------------------------------------
@@ -1345,6 +1346,8 @@ async def api_session_create(request: web.Request) -> web.Response:
                              password, private_key, passphrase,
                              auto_sudo=auto_sudo, light_mode=light_mode,
                              sftp_auto=_sftp_auto_setting())
+    recording_name = body.get("recordingName", name)
+    session.recording_label = recording_name.strip() if isinstance(recording_name, str) else name
     try:
         await session.connect()
     except Exception as e:  # noqa: BLE001
@@ -1474,6 +1477,7 @@ async def api_session_duplicate(request: web.Request) -> web.Response:
                              src.password, src.private_key, src.passphrase,
                              auto_sudo=src.auto_sudo, light_mode=src.light_mode,
                              sftp_auto=_sftp_auto_setting())
+    session.recording_label = src.recording_label
     try:
         await session.connect()
     except Exception as e:  # noqa: BLE001
@@ -1538,7 +1542,7 @@ async def api_session_edit_info(request: web.Request) -> web.Response:
     new, err = await manager.edit_and_reconnect(sid, host, port, username, password)
     if err:
         return json_err(err, code=502)
-    # 名称跟随：原名称就是「host:port」自动形态才同步更新，自定义名保持不动
+    # Keep existing SSH display behavior separate from the recording label.
     if session.name == f"{session.host}:{session.port}":
         new.name = f"{new.host}:{new.port}"
     return json_ok(new.to_dict())
@@ -1790,12 +1794,24 @@ async def _get_device_info(session):
         return {"lightMode": True}
     if session.status != "connected":
         raise RuntimeError("会话未连接，请重新连接后刷新")
+    connection = getattr(session, "tool_token", None)
     task = getattr(session, "_device_info_task", None)
-    if task is None or task.done():
+    if task is None or task.done() or getattr(session, "_device_info_connection", None) != connection:
         # AsyncSSH run(timeout=...) 只限制进程退出等待，不包含 SSH 通道建立。
         # 外层时限覆盖整个采集过程；同一会话的 HTTP / WS 采集共用一个任务。
-        task = asyncio.create_task(asyncio.wait_for(session.get_device_info(), _DEVICE_INFO_TIMEOUT))
+        async def collect():
+            info = await asyncio.wait_for(session.get_device_info(), _DEVICE_INFO_TIMEOUT)
+            if session.status != "connected" or getattr(session, "tool_token", None) != connection:
+                raise RuntimeError("设备连接已变更，请刷新设备信息")
+            sn = term_snapshot.clean_device_sn(info.get("sn"))
+            session._recording_sn = (connection, sn)
+            recording = getattr(session, "recording", None)
+            if recording is not None:
+                recording.set_device_sn(sn, connection)
+            return info
+        task = asyncio.create_task(collect())
         session._device_info_task = task
+        session._device_info_connection = connection
         task.add_done_callback(_consume_background_result)
     try:
         return await asyncio.shield(task)
@@ -2376,7 +2392,7 @@ async def ws_terminal(request: web.Request) -> web.Response:
     # 同一临时会话先收拢旧桥接，再创建 shell，防止旧任务争读新 stdout。
     recording = getattr(session, "recording", None)
     if recording is None:
-        label = (getattr(session, "name", "") or getattr(session, "host", "") or "unknown").strip()
+        label = (getattr(session, "recording_label", getattr(session, "name", "")) or "").strip()
         recording = session.recording = term_snapshot.SessionRecording(SNAP_ROOT, sid, label)
     try:
         await recording.acquire()
@@ -2410,7 +2426,10 @@ async def ws_terminal(request: web.Request) -> web.Response:
     snap_rec = None
     if term_snapshot.is_enabled(SNAP_ROOT) and not term_snapshot.host_excluded(SNAP_ROOT, session.host):
         try:
-            snap_rec = recording.begin(f"{session.username}@{session.host}:{session.port}")
+            connection = getattr(session, "tool_token", None)
+            cached_connection, cached_sn = getattr(session, "_recording_sn", (None, ""))
+            snap_rec = recording.begin(f"{session.username}@{session.host}:{session.port}",
+                connection=connection, device_sn=cached_sn if cached_connection == connection else "")
             if snap_rec is not None:
                 boot_log(f"terminal {sid[:8]}: 会话记录续写 {snap_rec.name}")
         except Exception as e:  # noqa: BLE001
@@ -2696,12 +2715,15 @@ async def _preview_update_guard(request, handler):
 
 
 def build_app() -> web.Application:
-    global _update_runtime
+    global _update_runtime, _shutdown_controller
     app = web.Application(middlewares=[_no_store_page, _preview_update_guard] if UI_PREVIEW else [_no_store_page])
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
-    record_archive.install(app, SNAP_ROOT)
+    archive = record_archive.install(app, SNAP_ROOT)
+    _shutdown_controller = shutdown_archive.ShutdownArchive(manager, archive, _flush_for_update, _archive_exit_ready)
+    _shutdown_controller.install(app, _cancel_window_close)
+    _update_runtime.archive_callback = _shutdown_controller.before_update
     app.router.add_get("/api/health", health)
     app.router.add_get("/api/sessions", api_sessions_list)
     app.router.add_post("/api/sessions", api_session_create)
@@ -2930,6 +2952,7 @@ def _notify_max_state(maximized: bool) -> None:
 _close_lock = threading.Lock()
 _close_pending = None
 _close_approved = None
+_shutdown_controller = None
 _CLOSE_DISPATCH_TIMEOUT = 8.0
 
 
@@ -2962,20 +2985,58 @@ def _clear_close_approval_locked() -> None:
 
 
 def _expire_close_approval(token) -> None:
+    archived = False
     with _close_lock:
         if _close_approved and _close_approved["token"] == token:
+            archived = _close_approved.get('archived', False)
             _clear_close_approval_locked()
+    if archived:
+        _archive_close_failed(token)
 
 
 def _cancel_window_close(token) -> dict:
     with _close_lock:
         if not isinstance(token, str) or not _close_pending or token != _close_pending["token"]:
             return {"ok": False, "reason": "invalid_token"}
+        if (_close_pending['phase'] == 'archiving' and _shutdown_controller is not None
+                and _shutdown_controller.state['phase'] != 'idle'):
+            return {"ok": False, "reason": "archive_in_progress"}
         _clear_close_request_locked()
     return {"ok": True}
 
 
-def _confirm_window_close(token) -> dict:
+def _archive_exit_ready(token) -> None:
+    # Never invoke GUI destruction on the HTTP/event-loop thread.
+    def finish():
+        result = _confirm_window_close(token, archived=True)
+        if not result.get('ok'):
+            _archive_close_failed(token)
+    threading.Thread(target=finish, daemon=True).start()
+
+
+def _archive_close_failed(token) -> None:
+    """Restore the same close request so archive UI can retry or stay open."""
+    global _close_pending
+    controller = _shutdown_controller
+    with _close_lock:
+        if (controller is None or controller.state['token'] != token
+                or controller.state['phase'] != 'ready'
+                or (_close_pending and _close_pending['token'] != token)):
+            return
+        _clear_close_approval_locked()
+        _close_pending = {'token': token, 'phase': 'archiving', 'timer': None}
+    _server_loop.call_soon_threadsafe(controller.exit_failed, token)
+
+
+def _show_archive_close(token) -> None:
+    try:
+        webview.windows[0].evaluate_js(
+            'window.AppCloseConfirmation && window.AppCloseConfirmation.archive(' + json.dumps(token) + ')')
+    except Exception:
+        pass
+
+
+def _confirm_window_close(token, *, archived=False) -> dict:
     global _close_approved
     with _close_lock:
         if not isinstance(token, str) or not _close_pending or token != _close_pending["token"]:
@@ -2984,11 +3045,23 @@ def _confirm_window_close(token) -> dict:
         if blocked:
             _clear_close_request_locked()
             return {"ok": False, "reason": "update_in_progress"}
+        if _shutdown_controller is not None and not archived:
+            if _close_pending['phase'] != 'archiving':
+                if _close_pending.get('timer'):
+                    _close_pending['timer'].cancel()
+                _close_pending.update(phase='archiving', timer=None)
+                try:
+                    _server_loop.call_soon_threadsafe(_shutdown_controller.start, token)
+                    threading.Thread(target=_show_archive_close, args=(token,), daemon=True).start()
+                except Exception:
+                    _close_pending['phase'] = 'shown'
+                    return {"ok": False, "reason": "close_failed"}
+            return {"ok": True, "archiving": True, "token": token}
         _clear_close_request_locked()
         try:
             timer = threading.Timer(_CLOSE_DISPATCH_TIMEOUT, _expire_close_approval, args=(token,))
             timer.daemon = True
-            _close_approved = {"token": token, "timer": timer}
+            _close_approved = {"token": token, "timer": timer, "archived": archived}
             timer.start()
         except Exception:  # noqa: BLE001
             _clear_close_approval_locked()
@@ -3031,6 +3104,9 @@ def _dispatch_close_confirmation(token, count) -> None:
     with _close_lock:
         if not _close_pending or _close_pending["token"] != token:
             return
+    if count == 0 and _shutdown_controller is not None:
+        _confirm_window_close(token)
+        return
     try:
         payload = json.dumps({"token": token, "count": count})
         shown = webview.windows[0].evaluate_js(
@@ -3081,7 +3157,7 @@ def on_closing() -> bool:
             count = int(manager.active_count())
         except Exception:  # noqa: BLE001
             return False
-        if count == 0:
+        if count == 0 and _shutdown_controller is None:
             _clear_close_request_locked()
             return True
         if _close_pending is not None:

@@ -149,6 +149,37 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    await f.page.locator('#btrfs-status-btn').click();await f.page.waitForTimeout(150);
    assert((await f.page.locator('#btrfs-result').innerText()).includes('状态查询失败'));assert.equal(f.calls.filter(x=>x.path==='/api/btrfs/balance/start').length,1);return {continuationStopped:true};
   });
+  for(const automatic of [false,true])await test(`UI-${automatic?21:20} ${automatic?'automatic':'manual'} reconnect refreshes snapshot generation and topology`,async f=>{
+   await prepareCreate(f);
+   await f.context.route('**/api/sessions/fixture-a/reconnect',r=>json(r,{sid:'fixture-a',name:'工作 NAS',host:'192.0.2.22',port:22,username:'root',status:'connected',toolToken:'generation-new',sftpAvailable:true}));
+   f.handlers['/api/lvm/info']=(r,u)=>json(r,lvm(u.searchParams.get('token')==='generation-new'?'vg_new':'vg_old'));
+   if(automatic){
+    await f.page.evaluate(()=>{const s=TermMgr.attach('fixture-a');s.ws.onmessage({data:JSON.stringify({type:'session_gone',reason:'fixture reconnect'})});});
+   }else{
+    await f.page.evaluate(()=>window.dispatchEvent(new CustomEvent('termstatus',{detail:{sid:'fixture-a',status:'error'}})));
+    await f.page.locator('.session-item[data-sid="fixture-a"] .reconn').click();
+   }
+   await f.page.waitForFunction(()=>!!document.querySelector('#snap-vg option[value="vg_new"]'));
+   await f.page.selectOption('#snap-vg','vg_new');await f.page.selectOption('#snap-lv','data');
+   assert.equal(await f.page.evaluate(()=>window.__toolSessionInfo('fixture-a').toolToken),'generation-new');
+   await f.page.locator('#snap-create').click();await f.page.waitForTimeout(180);
+   const creates=f.calls.filter(x=>x.path==='/api/snapshot/create');
+   assert.equal(creates.length,1);assert.equal(creates[0].query.token,'generation-new');assert.equal(creates[0].query.vg,'vg_new');
+   return {creates};
+  });
+  await test('UI-22 stale probe cannot poison a new connection or block its fresh probe',async f=>{
+   await prepareCreate(f);const gate=deferred(),seen=deferred();
+   f.handlers['/api/lvm/info']=async(r,u)=>{
+    if(u.searchParams.get('token')==='generation-new')return json(r,lvm('vg_new'));
+    seen.resolve();await gate.promise;return json(r,lvm('vg_stale'));
+   };
+   await f.page.locator('#tool-detect').click();await seen.promise;
+   await f.page.evaluate(()=>window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{sid:'fixture-a',status:'connected',toolToken:'generation-new'}}})));
+   await f.page.waitForFunction(()=>!!document.querySelector('#snap-vg option[value="vg_new"]'));
+   await f.page.selectOption('#snap-vg','vg_new');
+   gate.resolve();await f.page.waitForTimeout(150);
+   assert.equal(await f.page.inputValue('#snap-vg'),'vg_new');return {freshProbeAccepted:true};
+  });
  }finally{await browser.close();fs.writeFileSync(path.join(output,'browser-results.json'),JSON.stringify(report,null,2));}
  if(report.cases.some(x=>x.status==='TEST_ERROR'))process.exitCode=1;
 })().catch(e=>{console.error(e);process.exitCode=1;});

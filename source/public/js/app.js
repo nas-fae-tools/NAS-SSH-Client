@@ -180,6 +180,23 @@
     render();
   });
 
+  function applyReconnectedSession(sid, data) {
+    const session = sessions[sid];
+    if (!session || session.stopRequested || !data || data.sid !== sid) return;
+    const oldToken = session.toolToken;
+    Object.assign(session, data);
+    if (oldToken !== session.toolToken) {
+      try { Tool.onReconnect(sid); } catch (e) {}
+    }
+    if (sid === current) {
+      try { DeviceInfo.setSessionStatus(session.status); } catch (e) {}
+    }
+    render();
+  }
+  window.addEventListener('sessionreconnected', ev => {
+    applyReconnectedSession(ev.detail?.sid, ev.detail?.data);
+  });
+
   // 后端在连接成功 / sudo 提权完成后主动推送的设备信息，立即渲染到面板
   window.addEventListener("devicedata", (ev) => {
     const { sid, data } = ev.detail || {};
@@ -461,7 +478,7 @@
         if (idx >= 0) {
           const updated = {
             ...savedConns[idx],
-            name: payload.name || `${payload.username}@${payload.host}`,
+            name: payload.name,
             host: payload.host,
             port: parseInt(payload.port, 10),
             username: payload.username,
@@ -475,7 +492,7 @@
         }
       } else if (saveChecked) {
         promptSave({
-          name: payload.name || `${payload.username}@${payload.host}`,
+          name: payload.name,
           host: payload.host,
           port: parseInt(payload.port, 10),
           username: payload.username,
@@ -646,7 +663,10 @@
     const close = document.getElementById("exit-close");
     const confirm = document.getElementById("exit-confirm");
     const error = document.getElementById("exit-error");
+    const local = document.getElementById("exit-local");
+    const progress = document.getElementById("exit-progress");
     const controls = [close, cancel, confirm];
+    let archiving = false, archiveTimer = null;
     let token = null;
     let pending = false;
     let previousFocus = null;
@@ -657,6 +677,7 @@
       modal.setAttribute("aria-busy", String(value));
     }
     function hide() {
+      clearTimeout(archiveTimer); archiveTimer = null; archiving = false;
       modal.classList.remove("show");
       token = null;
       setPending(false);
@@ -665,6 +686,7 @@
     }
     async function respond(confirmed) {
       if (pending || !token) return;
+      if (archiving) { archiveAction(confirmed ? 'retry' : 'stay'); return; }
       const requestToken = token;
       setPending(true);
       error.hidden = true;
@@ -674,6 +696,7 @@
         if (typeof method !== "function") throw new Error("bridge_unavailable");
         const result = await method.call(api, requestToken);
         if (token !== requestToken) return;
+        if (result?.ok && result.archiving) { showArchive(requestToken); return; }
         // 过期的弹窗仍可安全取消，不能把过期确认当作退出许可。
         if (result?.ok || (!confirmed && result?.reason === "invalid_token")) {
           hide();
@@ -698,6 +721,65 @@
     close.addEventListener("click", () => respond(false));
     cancel.addEventListener("click", () => respond(false));
     confirm.addEventListener("click", () => respond(true));
+    local.addEventListener('click', () => archiveAction('leave-local'));
+    async function archiveAction(action) {
+      if (pending || !token || !archiving) return;
+      const requested = token;
+      setPending(true); local.disabled = true;
+      try {
+        const response = await fetch('/api/close/' + action, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:requested})});
+        const result = await response.json();
+        if (token !== requested) return;
+        if (!result.ok) throw new Error(result.message || '退出操作失败');
+        if (action === 'stay') { hide(); return; }
+        pollArchive();
+      } catch (e) {
+        if (token !== requested) return;
+        error.textContent = e.message; error.hidden = false;
+        setPending(false); local.disabled = false;
+      }
+    }
+    async function pollArchive() {
+      clearTimeout(archiveTimer);
+      if (!archiving || !token) return;
+      const requested = token;
+      try {
+        const result = await (await fetch('/api/close/status')).json();
+        if (!archiving || requested !== token) return;
+        const state = result.data;
+        if (!result.ok) throw new Error(result.message || '无法读取归档进度');
+        if (state.token !== token) {
+          archiveTimer = setTimeout(pollArchive, 500); return;
+        }
+        progress.textContent = state.message + (state.total ? `（${state.completed} / ${state.total}）` : '')
+          + (state.busy ? ' · ' + state.busy.phase : '');
+        const failed = state.phase === 'failed';
+        setPending(!failed); local.hidden = !failed; local.disabled = !state.drained;
+        confirm.textContent = '重试归档'; confirm.hidden = !failed;
+        cancel.textContent = '留在客户端'; cancel.hidden = !failed;
+        close.hidden = !failed;
+        error.hidden = !failed;
+        error.textContent = failed ? '本地记录会保留。可重试退出；未完成的归档将在下次启动继续补传。' : '';
+      } catch (e) {
+        if (requested !== token) return;
+        error.textContent = '正在等待归档状态，请勿强制结束进程。'; error.hidden = false;
+      }
+      archiveTimer = setTimeout(pollArchive, 500);
+    }
+    function showArchive(requested) {
+      if (typeof requested !== 'string' || !requested) return false;
+      if (archiving && token === requested) return true;
+      token = requested; archiving = true;
+      modal.classList.add('show');
+      document.getElementById('exit-title').textContent = '正在归档会话记录';
+      document.getElementById('exit-description').hidden = true;
+      document.getElementById('exit-hint').textContent = '先保存完整记录，再归档到 NAS，完成后自动退出。';
+      progress.hidden = false; progress.textContent = '正在准备…';
+      error.hidden = true; local.hidden = true;
+      close.hidden = cancel.hidden = confirm.hidden = true;
+      setPending(true); pollArchive();
+      return true;
+    }
     document.addEventListener("keydown", (event) => {
       if (!modal.classList.contains("show")) return;
       if (event.key !== "Escape" && event.key !== "Tab") return;
@@ -705,12 +787,14 @@
       event.stopImmediatePropagation();
       if (pending) return;
       if (event.key === "Escape") { respond(false); return; }
-      const index = controls.indexOf(document.activeElement);
-      const next = index < 0 ? (event.shiftKey ? controls.length - 1 : 0)
-        : (index + (event.shiftKey ? -1 : 1) + controls.length) % controls.length;
-      controls[next].focus();
+      const focusable = [...controls, local].filter(b => !b.hidden && !b.disabled);
+      const index = focusable.indexOf(document.activeElement);
+      const next = index < 0 ? (event.shiftKey ? focusable.length - 1 : 0)
+        : (index + (event.shiftKey ? -1 : 1) + focusable.length) % focusable.length;
+      focusable[next]?.focus();
     }, true);
     window.AppCloseConfirmation = {
+      archive: showArchive,
       show(payload) {
         if (!payload || typeof payload.token !== "string" || !payload.token || payload.token.length > 128 ||
             !Number.isInteger(payload.count) || payload.count < 1 ||
@@ -720,6 +804,13 @@
         if (modal.classList.contains("show") && token === payload.token) return true;
         if (!modal.classList.contains("show")) previousFocus = document.activeElement;
         token = payload.token;
+        archiving = false; clearTimeout(archiveTimer);
+        document.getElementById('exit-title').textContent = '退出 NAS SSH 客户端？';
+        document.getElementById('exit-description').hidden = false;
+        document.getElementById('exit-hint').textContent = '退出将断开这些连接，保存记录并完成 NAS 归档。请先确认正在执行的操作已完成。';
+        confirm.textContent = '断开并退出'; cancel.textContent = '取消';
+        close.hidden = cancel.hidden = confirm.hidden = false;
+        local.hidden = progress.hidden = true;
         error.hidden = true;
         error.textContent = "";
         setPending(false);
@@ -1027,6 +1118,7 @@
         // 成功：后端已沿用旧 sid 替换会话对象，前端同步内存并重连终端与面板
         const old = sessions[sid] || {};
         sessions[sid] = { ...old, ...j.data };
+        try { Tool.onReconnect(sid); } catch (e) {}
         render();
         TermMgr.reconnect(sid);
         const rs = sessions[sid];
@@ -1037,7 +1129,6 @@
         if (sid === current) {
           document.getElementById("term-title").textContent = `终端 — ${rs.name} (${rs.username}@${rs.host}:${rs.port})`;
           try { DeviceInfo.setSid(sid, rs.status); } catch (e) {}
-          try { Tool.drop(sid); } catch (e) {}       // 换机器了：旧机器的工具面板状态作废
           try { delete smartCache[sid]; } catch (e) {}  // 换机器了：旧机器的 SMART 缓存作废
         }
         Status.toast("连接信息已更新", `${rs.name} (${rs.host}:${rs.port})`, "ok");
@@ -1178,7 +1269,7 @@
       // 用户可能已在等待响应时移除会话，迟到结果不能恢复终端或改写新状态。
       if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
       if (!j.ok) throw new Error(j.message);
-      sessions[sid].status = j.data.status;
+      applyReconnectedSession(sid, j.data);
       // v1.70：重连后以后端实际状态为准（重连会重新按会话创建时的 sftp_auto 快照决定是否建 SFTP 通道）
       if (typeof j.data.sftpAvailable === "boolean") sessions[sid].sftpAvailable = j.data.sftpAvailable;
       if (typeof j.data.sftpAuto === "boolean") sessions[sid].sftpAuto = j.data.sftpAuto;
@@ -1389,6 +1480,7 @@
     Status.toast("连接中", `正在连接 ${c.username}@${c.host}:${c.port}…`, "info", 3000);
     const payload = {
       name: c.name || `${c.username}@${c.host}`,
+      recordingName: c.name || "",
       connStr: "",
       host: c.host,
       port: c.port,
@@ -1443,7 +1535,7 @@
   }
   function editSaved(c, hint) {
     editingSavedKey = `${c.host}:${c.port}:${c.username}`;
-    document.getElementById("f-name").value = c.name || `${c.username}@${c.host}`;
+    document.getElementById("f-name").value = c.name || "";
     document.getElementById("f-conn").value = "";
     document.getElementById("f-host").value = c.host || "";
     document.getElementById("f-port").value = c.port != null ? c.port : 22;

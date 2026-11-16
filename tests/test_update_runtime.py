@@ -539,6 +539,28 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('wait_closed', self.events)
         self.assertNotIn('flush', self.events)
         self.assertNotIn('commit', self.events)
+
+    async def test_archive_completes_before_helper_deadline_and_commit(self):
+        async def archive(sessions):
+            self.assertTrue(sessions)
+            self.assertNotIn('prepare', self.events)
+            self.assertIn('close_all', self.events)
+            self.events.append('archive')
+        self.rt.archive_callback = archive
+        await self.apply()
+        await self.finish_apply()
+        self.assertLess(self.events.index('archive'), self.events.index('prepare'))
+        self.assertLess(self.events.index('archive'), self.events.index('commit'))
+
+    async def test_failed_archive_prevents_update_commit_and_exit(self):
+        async def archive(sessions):
+            raise RuntimeError('NAS offline')
+        self.rt.archive_callback = archive
+        await self.apply()
+        await self.finish_apply()
+        self.assertNotIn('commit', self.events)
+        self.assertNotIn('exit', self.events)
+        self.assertNotIn('prepare', self.events)
         self.assertFalse(self.rt.preparing)
 
     async def test_commit_exception_restores_gate(self):
