@@ -28,7 +28,9 @@ const Tool = (() => {
   async function fetch(url, options = {}) {
     const u = new URL(url, location.href), s = u.searchParams.get("sid");
     const state = stateBySid.get(s), token = state?.token || meta(s).toolToken || "";
-    if (options.method === "POST" && !u.searchParams.has("token")) u.searchParams.set("token", token);
+    // Include the generation in read keys too: a new probe must not reuse an
+    // in-flight request started before reconnecting.
+    if (!u.searchParams.has("token")) u.searchParams.set("token", token);
     const key = u.toString();
     if (!options.method && requests.has(key)) return requests.get(key);
     const run = (async () => {
@@ -121,6 +123,23 @@ const Tool = (() => {
     persist();
     const st = ensureState(s);
     renderCurrent(s);
+    if (st.needsProbe && meta(s).status === 'connected') {
+      st.needsProbe = false;
+      detect();
+    }
+  }
+
+  function onReconnect(s) {
+    const previous = stateBySid.get(s), module = previous?.module;
+    drop(s);
+    const st = ensureState(s);
+    st.module = module || null;
+    st.needsProbe = !!module;
+    if (renderedSid === s) { renderedSid = ''; renderedModule = null; }
+    if (sid() === s) {
+      renderCurrent(s);
+      if (st.needsProbe) { st.needsProbe = false; detect(); }
+    }
   }
 
   function renderCurrent(s) {
@@ -1460,5 +1479,5 @@ const Tool = (() => {
     headBack.addEventListener("click", () => renderModuleList(sid()));
   }
 
-  return { detect, renderForm, show, drop, renderModuleList };
+  return { detect, renderForm, show, drop, onReconnect, renderModuleList };
 })();

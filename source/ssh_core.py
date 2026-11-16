@@ -74,6 +74,8 @@ class Session(StorageTools):
                  sftp_auto: bool = True):
         self.sid = sid
         self.name = name
+        # Independent of the SSH display name, which may contain an auto label.
+        self.recording_label = (name or "").strip()
         self.host = host
         self.port = port
         self.username = username
@@ -3170,6 +3172,7 @@ class SessionManager:
                       old.private_key, old.passphrase,
                       auto_sudo=old.auto_sudo, light_mode=old.light_mode,
                       sftp_auto=old.sftp_auto)
+        new.recording_label = old.recording_label
         new.status = "connecting"
         try:
             await new.connect()

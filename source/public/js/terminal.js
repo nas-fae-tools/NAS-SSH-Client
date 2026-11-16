@@ -22,7 +22,9 @@ const TermMgr = (() => {
       emitStatus(sid, "connecting");
       const r = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/reconnect", { method: "POST" });
       const j = await r.json();
+      if (sessions[sid] !== s || s.closedByUser) return;
       if (!j.ok) throw new Error(j.message || "SSH 重连失败");
+      window.dispatchEvent(new CustomEvent('sessionreconnected', {detail: {sid, data: j.data}}));
       s.needsSshReconnect = false;
       connectWs(s, sid);
     } catch (e) {

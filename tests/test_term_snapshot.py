@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+import json
 from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "source"))
@@ -12,11 +13,31 @@ import term_snapshot as ts  # noqa: E402
 
 class TermSnapshotTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(tempfile.mkdtemp(prefix="termsnap-test-"))
+        self.container = Path(tempfile.mkdtemp(prefix="termsnap-test-"))
+        self.root = self.container / 'term-snapshots'
+        self.root.mkdir()
 
     def tearDown(self):
         import shutil
-        shutil.rmtree(self.root, ignore_errors=True)
+        shutil.rmtree(self.container, ignore_errors=True)
+
+    def test_new_install_exclusion_initialized_once(self):
+        self.assertEqual(ts.get_exclude_ips(self.root), ['192.168.0.0/16'])
+        self.assertTrue(ts.host_excluded(self.root, '192.168.101.46'))
+        cfg = json.loads(ts._cfg_path(self.root).read_text('utf-8'))
+        self.assertTrue(cfg['exclude_ips_initialized'])
+        ts.set_exclude_ips(self.root, [])
+        self.assertEqual(ts.get_exclude_ips(self.root), [])
+        ts.set_enabled(self.root, False)
+        self.assertEqual(ts.get_exclude_ips(self.root), [])
+        ts.set_exclude_ips(self.root, ['10.0.0.0/8'])
+        self.assertEqual(ts.get_exclude_ips(self.root), ['10.0.0.0/8'])
+
+    def test_existing_empty_config_and_legacy_choices_not_overwritten(self):
+        for saved in [{}, {'exclude_ips': []}, {'exclude_ips': ['10.0.0.0/8']}]:
+            ts._cfg_path(self.root).write_text(json.dumps(saved))
+            self.assertEqual(ts.get_exclude_ips(self.root), saved.get('exclude_ips', []))
+            self.assertEqual(json.loads(ts._cfg_path(self.root).read_text()), saved)
 
     def test_recorder_write_and_close(self):
         rec = ts.Recorder(self.root, "abcd1234", "kfnas-6800 (.33)")

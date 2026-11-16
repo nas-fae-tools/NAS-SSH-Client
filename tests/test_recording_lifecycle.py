@@ -67,7 +67,8 @@ class RecordingLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.connect_patch.start(); self.shell_patch.start()
         names = {'ws_terminal', '_finalize_recorder', '_consume_background_result',
                  '_cancel_session_background', '_reconnect_session', 'api_session_stop',
-                 'api_session_delete', 'api_session_reconnect', 'api_session_edit_info'}
+                 'api_session_delete', 'api_session_reconnect', 'api_session_edit_info',
+                 'api_session_create', 'api_session_duplicate', '_sftp_auto_setting'}
         tree = ast.parse((SOURCE / 'main.py').read_text('utf-8-sig'))
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
         self.assertEqual(len(nodes), len(names))
@@ -78,10 +79,13 @@ class RecordingLifecycleTests(unittest.IsolatedAsyncioTestCase):
             return session
         self.env = dict(asyncio=asyncio, web=web, WSMsgType=WSMsgType, re=re, time=time,
             term_snapshot=ts, SNAP_ROOT=self.root, manager=self.manager, get_session=get_session,
+            SETTINGS={}, parse_connection=ssh_core.parse_connection,
             boot_log=lambda *a: None, json_ok=lambda d: web.json_response({'ok':True,'data':d}),
             json_err=lambda m,code=400: web.json_response({'ok':False,'message':m},status=code))
         exec(compile(ast.Module(body=nodes,type_ignores=[]), str(SOURCE/'main.py'),'exec'),self.env)
         app=web.Application()
+        app.router.add_post('/api/sessions', self.env['api_session_create'])
+        app.router.add_post('/api/sessions/{sid}/duplicate', self.env['api_session_duplicate'])
         app.router.add_get('/ws/terminal',self.env['ws_terminal'])
         for suffix, fn in [('stop','api_session_stop'),('reconnect','api_session_reconnect'),('edit-info','api_session_edit_info')]:
             app.router.add_post('/api/sessions/{sid}/'+suffix,self.env[fn])
@@ -128,6 +132,33 @@ class RecordingLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def paths(self):
         return list(self.root.glob('*/*.snap'))
+
+    async def test_blank_name_keeps_ssh_display_and_stays_blank_through_duplicate_and_edit(self):
+        result = await (await self.client.post('/api/sessions', json={
+            'name':'  ', 'host':'192.0.2.22', 'port':42707, 'username':'root', 'light':True})).json()
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['data']['name'], '192.0.2.22:42707')
+        session = self.manager.get(result['data']['sid'])
+        self.assertEqual(session.recording_label, '')
+        duplicate = await self.post(session, 'duplicate')
+        self.assertEqual(duplicate['data']['name'], session.name)
+        self.assertEqual(self.manager.get(duplicate['data']['sid']).recording_label, '')
+        ws = await self.open(session); await self.output(session, ws, b'UNCHANGED OUTPUT\n')
+        path = session.recording.recorder.path
+        session.recording.set_device_sn('SERIAL001', session.tool_token)
+        self.assertEqual(ts.record_label(path), '')
+        result = await self.post(session, 'edit-info', {'host':'192.0.2.99','port':2222,'username':'admin'})
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['data']['name'], '192.0.2.99:2222')
+        current = self.manager.get(session.sid)
+        self.assertEqual(current.recording_label, '')
+        await self.disconnect(session, ws)
+        self.assertEqual(ts.record_label(path), '')
+        saved = await (await self.client.post('/api/sessions', json={
+            'name':'root@192.0.2.22', 'recordingName':'', 'host':'192.0.2.22',
+            'port':22, 'username':'root', 'light':True})).json()
+        self.assertEqual(saved['data']['name'], 'root@192.0.2.22')
+        self.assertEqual(self.manager.get(saved['data']['sid']).recording_label, '')
 
     async def test_websocket_and_manual_reconnect_append_with_markers(self):
         s=await self.create(); ws=await self.open(s)

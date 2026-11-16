@@ -1291,14 +1291,14 @@ body.focus-workspace {
 .focus-workspace .terminal-welcome h1 { font-size: 15px; font-weight: 500; margin: 0; }
 .focus-workspace .terminal-welcome p { font-size: 12px; opacity: .6; margin: 10px 0 20px; line-height: 1.8; }
 .focus-workspace .sftp-pane { max-width: min(55%, calc(100% - 270px)); background: var(--panel); }
-.focus-workspace .pane-tabs { --focus-pane-tab-index: 0; position: relative; isolation: isolate; min-height: 40px; padding: 8px 8px 0; gap: 0; background: var(--focus-sidebar); border-bottom: 0; }
+.focus-workspace .pane-tabs { --focus-pane-tab-index: 0; --focus-tab-fill: var(--focus-soft); position: relative; isolation: isolate; min-height: 40px; padding: 8px 8px 0; gap: 0; background: var(--focus-sidebar); border-bottom: 0; }
 .focus-workspace .pane-tabs .pane-tab { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; max-width: 96px; height: 32px; min-height: 32px; padding: 6px 10px; font-size: 12px; font-weight: 500; border: 0; border-radius: 9px 9px 0 0; background: transparent; color: var(--muted); transition: color .24s ease; }
 .focus-workspace .pane-tabs .pane-tab:hover { background: transparent; color: var(--text); }
-.focus-workspace .pane-tabs .pane-tab.active { background: transparent; color: var(--focus-accent); box-shadow: none; }
-.focus-workspace .pane-tab-indicator { position: absolute; left: 8px; bottom: 0; width: min(96px, calc((100% - 16px) / 3)); height: 32px; background: var(--panel); border-radius: 9px 9px 0 0; transform: translateX(calc(var(--focus-pane-tab-index) * 100%)); transition: transform .24s cubic-bezier(.2, .75, .2, 1); pointer-events: none; }
-.focus-workspace .pane-tab-indicator::before, .focus-workspace .pane-tab-indicator::after { content: ""; position: absolute; bottom: 0; width: 8px; height: 8px; }
-.focus-workspace .pane-tab-indicator::before { left: -8px; background: radial-gradient(circle at 0 0, transparent 8px, var(--panel) 8.5px); }
-.focus-workspace .pane-tab-indicator::after { right: -8px; background: radial-gradient(circle at 100% 0, transparent 8px, var(--panel) 8.5px); }
+.focus-workspace .pane-tabs .pane-tab.active { background: transparent; color: var(--text); font-weight: 600; box-shadow: none; }
+.focus-workspace .pane-tab-indicator { position: absolute; left: 8px; bottom: 0; width: min(96px, calc((100% - 16px) / 3)); height: 32px; background: var(--focus-tab-fill); border: 1px solid var(--focus-accent); border-bottom-width: 3px; border-radius: 9px 9px 0 0; transform: translateX(calc(var(--focus-pane-tab-index) * 100%)); transition: transform .24s cubic-bezier(.2, .75, .2, 1); pointer-events: none; }
+@supports (color: color-mix(in srgb, red, blue)) {
+  .focus-workspace .pane-tabs { --focus-tab-fill: color-mix(in srgb, var(--focus-accent) 20%, var(--panel)); }
+}
 .focus-workspace .pane-tab-body { background: var(--panel); }
 .focus-workspace .sftp-pane .pane-head { background: transparent; border-bottom: 0; padding: 13px 15px 8px; font-weight: 500; font-size: 12px; }
 .focus-workspace .sftp-pane .pane-head > .btn { margin-left: auto; }

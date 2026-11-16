@@ -39,12 +39,13 @@ class UpdateRuntime:
     def __init__(self, manager, data_dir, settings, version_reader,
                  flush_callback, exit_callback, *, auto_delay=3.0,
                  auto_interval=24 * 60 * 60, drain_timeout=15.0,
-                 connection_timeout=10.0, exit_delay=0.3):
+                 connection_timeout=10.0, exit_delay=0.3, archive_callback=None):
         self.manager = manager
         self.data_dir = Path(data_dir)
         self.settings = settings
         self.flush_callback = flush_callback
         self.exit_callback = exit_callback
+        self.archive_callback = archive_callback
         try:
             full = version_reader()
         except Exception:
@@ -377,11 +378,16 @@ class UpdateRuntime:
             self._assert_quiet()
             await self._check_balances()
             self._assert_quiet()
-            job, _ = await self._thread(updater.prepare_handoff, sys.executable,
-                                        self.client.downloaded_path, self.client.manifest,
-                                        self.data_dir, self.client.source)
-            if not await self._thread(updater.wait_ready, job):
-                raise updater.UpdateError('更新助手就绪超时，保留旧客户端')
+            async def prepare():
+                job, _ = await self._thread(updater.prepare_handoff, sys.executable,
+                                            self.client.downloaded_path, self.client.manifest,
+                                            self.data_dir, self.client.source)
+                if not await self._thread(updater.wait_ready, job):
+                    raise updater.UpdateError('更新助手就绪超时，保留旧客户端')
+                return job
+            # Archiving can take minutes. Start the helper's commit deadline only
+            # after the archive is complete, while retaining the operation gate.
+            job = await prepare() if self.archive_callback is None else None
             sessions = list(self.manager._sessions.values())
             self._assert_quiet(sessions)
             await self._check_balances()
@@ -399,9 +405,15 @@ class UpdateRuntime:
                     failure = failure or exc
             if failure is not None:
                 raise updater.UpdateError(f'SSH 会话未安全关闭，未提交更新：{failure}')
+            if self.archive_callback is not None:
+                self._display = dict(state='preparing', message='正在保存并归档会话记录，完成后继续更新')
+                await self.archive_callback(sessions)
             if await self._callback(self.flush_callback) is False:
                 raise updater.UpdateError('配置落盘失败，未提交更新')
             self._assert_quiet(sessions)
+            if job is None:
+                job = await prepare()
+                self._assert_quiet(sessions)
             # commit 同步完成后立即标记，不允许取消介入 marker 写入与标记之间。
             updater.commit_handoff(job)
             self._committed = True

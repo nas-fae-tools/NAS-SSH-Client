@@ -762,6 +762,15 @@ async function main() {
       assert.equal(creates()[2].body.password, 'fresh  password');
       assert.equal('privateKey' in creates()[2].body || 'passphrase' in creates()[2].body, false);
       assert.equal(saved[1].password, 'fresh  password');
+      assert.equal(saved[1].name, '', 'Saved blank name must not turn into an endpoint label');
+      await page.locator('.saved-item').nth(1).locator('.name').click();
+      await waitUntil(() => creates().length === 4, 'Blank saved connection should reconnect');
+      assert.equal(creates()[3].body.name, 'fresh user@192.0.2.81', 'SSH display name stays unchanged');
+      assert.equal(creates()[3].body.recordingName, '', 'Only recording name stays blank');
+      await page.locator('.saved-item').nth(1).hover();
+      await page.locator('.saved-item').nth(1).locator('.edit').click();
+      assert.equal(await page.inputValue('#f-name'), '');
+      await page.click('#conn-cancel');
       await page.locator('.session-item[data-sid="fixture-new-3"]').click({ button: 'right' });
       await page.locator('.ctx-item[data-act="editinfo"]').click();
       await visible(page, '#ec-pass');
@@ -1018,7 +1027,7 @@ async function main() {
             }, tab);
             assert.ok(Math.abs(geometry.x) < 1 && Math.abs(geometry.width) < 1 && Math.abs(geometry.seam) < 1,
               `${theme}/${width}/${tab}: selected shape must align with the button and join the body`);
-            assert.equal(geometry.fill, geometry.bodyFill, `${theme}: shared surface must follow the skin`);
+            assert.notEqual(geometry.fill, geometry.bodyFill, `${theme}: selected tab must stand out from the panel`);
             assert.equal(geometry.hoveredFill, 'rgba(0, 0, 0, 0)', `${theme}: hover must not cover the moving shape`);
             assert.equal(geometry.visiblePanels, 1);
           }

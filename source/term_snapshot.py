@@ -35,6 +35,41 @@ def _safe_name(name: str) -> str:
     return name[:60] or "unknown"
 
 
+def clean_device_sn(value) -> str:
+    """Accept a serial, not a command error/placeholder or a filename fragment."""
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', value)
+            or value.lower() in {'unknown', 'none', 'null', 'default', 'n/a', 'na', 'serial'}
+            or not any(c.isalnum() and c != '0' for c in value)):
+        return ""
+    return value
+
+
+def record_sns(path: Path) -> list:
+    """Local naming metadata only; never insert SN fields into recorded output."""
+    try:
+        meta = json.loads(path.with_suffix('.meta.json').read_text('utf-8'))
+        values = meta.get('device_sns', []) if isinstance(meta, dict) else []
+        if not isinstance(values, list):
+            return []
+        return sorted({sn for value in values if (sn := clean_device_sn(value))})
+    except (OSError, ValueError):
+        return []
+
+
+def record_label(path: Path) -> str:
+    """An explicitly empty connection name must stay empty in exported names."""
+    try:
+        meta = json.loads(path.with_suffix('.meta.json').read_text('utf-8'))
+        if isinstance(meta, dict) and isinstance(meta.get('label'), str):
+            return meta['label'].strip()
+    except (OSError, ValueError):
+        pass
+    return re.sub(r'-[0-9a-f]{8}$', '', path.parent.name, flags=re.I)
+
+
 def _cfg_path(root: Path) -> Path:
     """v2.22.2: 配置文件放客户端数据根目录（与 settings.json 等并列），
     不放 term-snapshots 内——用户手动清理快照目录时不会误删配置。"""
@@ -55,10 +90,18 @@ def _load_cfg(root: Path) -> dict:
                 return json.loads(data)
             except Exception:  # noqa: BLE001
                 return {}
-        # v2.22.5: 默认排除网段功能取消（用户体验反馈 placeholder 与已填值难区分，
-        # 且已有配置的机器不会生效）——无配置文件时返回空，由用户自行填写
-        return {}
-        return {}
+        # Initialize once for a new installation. An existing empty exclusion
+        # list is an explicit user choice and must never be populated again.
+        initial = {'exclude_ips': ['192.168.0.0/16'], 'exclude_ips_initialized': True}
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open('x', encoding='utf-8') as stream:
+                json.dump(initial, stream, ensure_ascii=False)
+            return initial
+        except FileExistsError:
+            pass  # Another first-use reader initialized it; read its saved value.
+        except OSError:
+            return initial
     try:
         return json.loads(p.read_text("utf-8"))
     except Exception:  # noqa: BLE001
@@ -126,6 +169,7 @@ def set_exclude_ips(root: Path, items) -> list:
     root.mkdir(parents=True, exist_ok=True)
     cfg = _load_cfg(root)
     cfg["exclude_ips"] = clean
+    cfg['exclude_ips_initialized'] = True
     _cfg_path(root).write_text(json.dumps(cfg, ensure_ascii=False), "utf-8")
     return clean
 
@@ -264,6 +308,8 @@ class SessionRecording:
         self._started = False
         self._interrupted = None
         self._endpoint = ""
+        self._connection = None
+        self._device_sns = set()
         self.finished = False
 
     async def acquire(self) -> None:
@@ -285,7 +331,7 @@ class SessionRecording:
         if self._owner is asyncio.current_task():
             self._closing = True
 
-    def begin(self, endpoint: str, enabled: bool = True):
+    def begin(self, endpoint: str, enabled: bool = True, *, connection=None, device_sn=""):
         if not enabled or self.finished:
             return None
         if self.recorder is None:
@@ -302,6 +348,9 @@ class SessionRecording:
         elif not self.recorder.resume():
             return None
         Recorder.CONNECTED.add(self.recorder.key)
+        self._connection = connection
+        if sn := clean_device_sn(device_sn):
+            self._device_sns.add(sn)
         self._mark_state('active')
         endpoint = re.sub(r'[\x00-\x1f\x7f]', ' ', endpoint)
         if self._interrupted:
@@ -311,6 +360,15 @@ class SessionRecording:
         self._endpoint = endpoint
         self._started = True
         return self.recorder
+
+    def set_device_sn(self, value, connection) -> None:
+        # A result from an old SSH connection cannot name a newer recording.
+        if not self.recorder or connection != self._connection:
+            return
+        sn = clean_device_sn(value)
+        if sn and sn not in self._device_sns:
+            self._device_sns.add(sn)
+            self._mark_state('finished' if self.finished else 'active' if self._started else 'paused')
 
     def release(self) -> None:
         # 仅持有者收尾，晚到的旧连接不能关闭新连接的记录文件。
@@ -348,6 +406,10 @@ class SessionRecording:
         tmp = path.with_suffix('.meta.tmp')
         try:
             meta = json.loads(path.read_text('utf-8')) if path.exists() else {}
+            if not isinstance(meta, dict):
+                meta = {}
+            if self._device_sns:
+                meta['device_sns'] = sorted(self._device_sns)
             meta.update(recording_state=state,
                         capture_incomplete=self.recorder.overflowed or self.recorder.write_failed,
                         updated_at=datetime.now().astimezone().isoformat(timespec='seconds'))
@@ -376,6 +438,8 @@ def list_all(root: Path) -> dict:
                 "mtime": int(st.st_mtime),
                 "size": st.st_size,
                 "active": (d.name, f.name) in Recorder.ACTIVE,
+                "device_sns": record_sns(f),
+                "label": record_label(f),
             })
         if not segs:
             continue

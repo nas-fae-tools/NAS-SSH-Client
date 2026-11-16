@@ -93,7 +93,7 @@
       </ul>
       <div class="side-filter-tools" id="snap-toolbar" hidden>
         <div class="snap-toolbar">
-          <input type="search" id="snap-filter" aria-label="按会话名称搜索记录" placeholder="按会话名称搜索…" autocomplete="off">
+          <input type="search" id="snap-filter" aria-label="按会话名称或 SN 搜索记录" placeholder="按会话名称或 SN 搜索…" autocomplete="off">
           <button type="button" class="btn btn-sm snap-gear" id="snap-gear" title="会话记录设置" aria-label="会话记录设置">⚙</button>
           <button type="button" class="btn btn-sm" id="archive-open" title="NAS 记录备份">NAS</button>
         </div>
@@ -266,7 +266,7 @@
         <div class="row2"><div class="fld"><label for="archive-user">账号</label><input id="archive-user" autocomplete="off"></div><div class="fld"><label for="archive-password">密码</label><input type="password" id="archive-password" autocomplete="new-password" placeholder="已保存时留空不变"></div></div>
         <div class="fld"><label for="archive-path">SFTP 保存目录</label><input id="archive-path" autocomplete="off" placeholder="/会话记录留存"><p class="muted">请使用 SFTP 中显示的目录。绿联共享目录可能显示为 /共享名，对应 NAS 的 /volume1/共享名。</p></div>
         <label class="archive-auto"><input id="archive-enabled" type="checkbox"> 自动上传断开后的记录（含已有历史记录）</label>
-        <p class="muted">归档：年 / 月 / 开始时间_会话名_记录ID.zip。包含 TXT、原始记录及时间/校验信息。同一记录续写后更新原副本。NAS 上的记录由你管理；开启自动备份后，未成功备份的本地记录暂不自动清理，容量可能超出上限。</p>
+        <p class="muted">归档：年 / 月 / 开始时间_会话名_SN.zip（未获取 SN 时保留记录 ID，同名时加序号）。包含 TXT、原始记录及时间/校验信息。同一记录续写后更新原副本。NAS 上的记录由你管理；开启自动备份后，未成功备份的本地记录暂不自动清理，容量可能超出上限。</p>
         <p class="muted">凭据仅在本机加密保存。首次测试锁定服务器指纹，之后主机密钥变化会停止连接。</p>
         <div id="archive-fingerprint" class="muted"></div>
         <div class="archive-actions"><button type="button" class="btn btn-primary" id="archive-save">测试并保存</button><button type="button" class="btn" id="archive-upload-all">上传待备份记录</button><button type="button" class="btn" id="archive-disable">暂停自动备份</button></div>
@@ -555,13 +555,15 @@
           <span class="exit-symbol" aria-hidden="true">&gt;_</span>
           <div>
             <p id="exit-description">当前有 <strong id="exit-count">1</strong> 个 SSH 连接处于活动状态。</p>
-            <p class="muted">退出将断开这些连接，请先确认正在执行的操作已完成。</p>
+            <p class="muted" id="exit-hint">退出将断开这些连接，保存记录并完成 NAS 归档。请先确认正在执行的操作已完成。</p>
           </div>
         </div>
         <p id="exit-error" role="alert" hidden></p>
+        <p id="exit-progress" role="status" aria-live="polite" hidden></p>
       </div>
       <div class="modal-foot">
         <button class="btn" id="exit-cancel" type="button">取消</button>
+        <button class="btn" id="exit-local" type="button" hidden>保留本地记录后退出</button>
         <button class="btn btn-danger" id="exit-confirm" type="button">断开并退出</button>
       </div>
     </div>
