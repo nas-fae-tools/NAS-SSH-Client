@@ -158,14 +158,14 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.rt.close)
         self.origin = str(self.http.make_url('/').origin())
 
-    def prepare(self, *args):
-        self.events.append('prepare')
+    def prepare(self, *args, preflight=False):
+        self.events.append('probe' if preflight else 'prepare')
         self.assertEqual(args, (sys.executable, self.rt.client.downloaded_path,
                                 self.rt.client.manifest, Path(self.temp.name),
                                 self.rt.client.source))
-        return 'job.json', 'ready.json'
+        return runtime.updater.Handoff('job.json', 'ready.json', mock.Mock(poll=lambda: None))
 
-    def ready(self, job):
+    def ready(self, job, *, handoff):
         self.assertEqual(job, 'job.json')
         self.events.append('ready')
         return True
@@ -438,7 +438,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_post_ready_rechecks_merge_and_balance(self):
         await self.http.post('/api/btrfs/balance/start?sid=s1&mount=/volume1')
-        def ready(job):
+        def ready(job, *, handoff):
             self.session.balance = {'ok': True, 'state': 'running'}
             return True
         with mock.patch.object(runtime.updater, 'wait_ready', side_effect=ready):
@@ -447,7 +447,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.close_calls, 0)
         self.assertNotIn('commit', self.events)
         self.session.balance = {'ok': True, 'state': 'none'}
-        def merging(job):
+        def merging(job, *, handoff):
             self.session.restore_job = {'status': 'merging'}
             return True
         with mock.patch.object(runtime.updater, 'wait_ready', side_effect=merging):
@@ -491,10 +491,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
         release_thread = threading.Event()
-        def prepare(*args):
+        def prepare(*args, preflight=False):
             loop.call_soon_threadsafe(started.set)
             release_thread.wait(2)
-            return 'job.json', 'ready.json'
+            return runtime.updater.Handoff('job.json', 'ready.json', mock.Mock(poll=lambda: None))
         with mock.patch.object(runtime.updater, 'prepare_handoff', side_effect=prepare):
             try:
                 await self.apply()
@@ -515,7 +515,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         started = asyncio.Event()
         release_thread = threading.Event()
-        def ready(job):
+        def ready(job, *, handoff):
             loop.call_soon_threadsafe(started.set)
             release_thread.wait(2)
             return True
@@ -544,13 +544,29 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         async def archive(sessions):
             self.assertTrue(sessions)
             self.assertNotIn('prepare', self.events)
+            self.assertIn('probe', self.events)
             self.assertIn('close_all', self.events)
             self.events.append('archive')
         self.rt.archive_callback = archive
         await self.apply()
         await self.finish_apply()
+        self.assertLess(self.events.index('probe'), self.events.index('close_all'))
         self.assertLess(self.events.index('archive'), self.events.index('prepare'))
         self.assertLess(self.events.index('archive'), self.events.index('commit'))
+
+    async def test_failed_helper_preflight_preserves_ssh_and_explains_the_stage(self):
+        self.rt.archive_callback = mock.AsyncMock()
+        def wait(job, *, handoff):
+            self.assertIn('正在预检更新助手', self.rt.status()['message'])
+            return False
+        with mock.patch.object(runtime.updater, 'wait_ready', side_effect=wait):
+            await self.apply()
+            await self.finish_apply()
+        self.rt.archive_callback.assert_not_awaited()
+        self.assertEqual(self.manager.close_calls, 0)
+        self.assertIs(self.session.conn, self.connection)
+        self.assertIn('更新助手预检超时', self.rt.status()['message'])
+        self.assertNotIn('commit', self.events)
 
     async def test_failed_archive_prevents_update_commit_and_exit(self):
         async def archive(sessions):
