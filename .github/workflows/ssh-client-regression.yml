@@ -5,11 +5,60 @@ on:
     branches: [dev, main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      upgrade_tag:
+        description: '可选，使用指定 Release 中的签名候选包验证升级'
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  frozen-upgrade:
+    name: 真实 EXE 升级与失败回滚
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: 安装升级测试依赖
+        run: python -m pip install -r tests/requirements-ci.txt
+      - name: 读取并下载正式旧版及签名目标包
+        id: fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPGRADE_TAG: ${{ inputs.upgrade_tag }}
+        run: |
+          $extra = @()
+          if ($env:UPGRADE_TAG) { $extra = @('--tag', $env:UPGRADE_TAG) }
+          python tests/download_upgrade_fixtures.py --dir "$env:RUNNER_TEMP/upgrade-inputs" @extra
+      - name: 串行验证跨版直升、重启及上版回滚
+        env:
+          TARGET: ${{ steps.fixtures.outputs.version }}
+          PREVIOUS: ${{ steps.fixtures.outputs.previous }}
+          PREVIOUS_HASH: ${{ steps.fixtures.outputs.previous_hash }}
+        run: |
+          $inputs = "$env:RUNNER_TEMP/upgrade-inputs"
+          python -B tests/release_upgrade_matrix.py --manifest "$inputs/latest.json" `
+            --target-exe "$inputs/ugreen-NAS-SSH-Client-v$env:TARGET.exe" --baselines-dir $inputs `
+            --previous-version $env:PREVIOUS --previous-sha256 $env:PREVIOUS_HASH `
+            --scratch-dir "$env:RUNNER_TEMP/up" --report "$env:RUNNER_TEMP/upgrade-report.json"
+      - name: 保存带包哈希的升级结果
+        if: ${{ always() && steps.fixtures.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: frozen-upgrade-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upgrade-report.json
+          if-no-files-found: error
+          retention-days: 14
+
   regression:
     runs-on: windows-latest
     timeout-minutes: 20
