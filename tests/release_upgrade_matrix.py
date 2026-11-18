@@ -135,7 +135,7 @@ def run_case(updater, case, old, baseline, digest, package, manifest, rollback):
     env = dict(os.environ, APPDATA=str(case / 'appdata'), LOCALAPPDATA=str(case / 'local'),
                TEMP=str(case / 'temp'), TMP=str(case / 'temp'), WEBVIEW2_USER_DATA_FOLDER=str(case / 'webview'),
                PYWEBVIEW_STORAGE_PATH=str(case / 'local' / 'webview'))
-    with FixtureServer(('127.0.0.1', 0), FixtureHandler) as server, (case / 'launch.log').open('wb') as console:
+    with FixtureServer(('127.0.0.1', 0), FixtureHandler) as server:
         source = f'http://127.0.0.1:{server.server_port}/ssh-client/'
         settings, files = seed_profile(data, source)
         server.payloads = {'/ssh-client/latest.json': json.dumps(manifest).encode(),
@@ -144,7 +144,10 @@ def run_case(updater, case, old, baseline, digest, package, manifest, rollback):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            process = subprocess.Popen([str(target)], cwd=target.parent, env=env, stdout=console, stderr=console)
+            # Start like Explorer: no pipe/file stdout for the windowed frozen interpreter.
+            # Redirected stdout on a Western code page cannot encode the old client's startup message.
+            process = subprocess.Popen([str(target)], cwd=target.parent, env=env,
+                                       close_fds=True, creationflags=subprocess.DETACHED_PROCESS)
             try:
                 tree = TreeTracker(updater._Windows(), process, case)
             except BaseException:
@@ -178,7 +181,7 @@ def run_case(updater, case, old, baseline, digest, package, manifest, rollback):
                 finally:
                     tree.close()
         except Exception:
-            for path in [case / 'launch.log', data / 'nas-ssh-client.log', *data.glob('updates/handoff-*/update.log')]:
+            for path in [data / 'nas-ssh-client.log', *data.glob('updates/handoff-*/update.log')]:
                 if path.is_file():
                     print(f'{path.name} (tail):\n' + path.read_text(encoding='utf-8', errors='replace')[-6000:], flush=True)
             raise
