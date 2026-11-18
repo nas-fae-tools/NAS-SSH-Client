@@ -124,13 +124,34 @@ def exercise(updater, api, tree, process, data, target, old, manifest, source, r
     return installed
 
 
-def run_case(updater, case, old, baseline, digest, package, manifest, rollback):
+def windows_manifest(exe):
+    import pefile
+    with pefile.PE(str(exe), fast_load=True) as pe:
+        pe.parse_data_directories([pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_RESOURCE']])
+        resource = next(r for r in pe.DIRECTORY_ENTRY_RESOURCE.entries if r.id == 24)
+        data = resource.directory.entries[0].directory.entries[0].data.struct
+        return pe.get_data(data.OffsetToData, data.Size)
+
+
+def use_utf8_locale(target, package):
+    # Windows activation context for the hosted VM. Keep security, compatibility and DPI settings.
+    original = windows_manifest(target)
+    require(original == windows_manifest(package), '新旧 Windows 应用清单不同，请使用原生中文或 UTF-8 桌面')
+    anchor = b'</windowsSettings>'
+    require(original.count(anchor) == 1 and b'activeCodePage' not in original, '不支持的 Windows 应用清单')
+    setting = b'<activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>'
+    target.with_suffix('.exe.manifest').write_bytes(original.replace(anchor, setting + anchor))
+
+
+def run_case(updater, case, old, baseline, digest, package, manifest, rollback, utf8_locale):
     require_idle_client()
     for directory in ('install', 'local', 'temp'):
         (case / directory).mkdir(parents=True)
     target = case / 'install' / baseline.name
     shutil.copyfile(baseline, target)
     require(sha(target) == digest, '旧版正式 EXE 哈希不符')
+    if utf8_locale:
+        use_utf8_locale(target, package)
     data = case / 'appdata' / 'UGREEN' / 'NAS-SSH-Client'
     env = dict(os.environ, APPDATA=str(case / 'appdata'), LOCALAPPDATA=str(case / 'local'),
                TEMP=str(case / 'temp'), TMP=str(case / 'temp'), WEBVIEW2_USER_DATA_FOLDER=str(case / 'webview'),
@@ -200,8 +221,9 @@ def main():
     parser.add_argument('--previous-sha256', required=True)
     parser.add_argument('--scratch-dir', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--utf8-locale', action='store_true', help='Hosted CI only: external Windows locale manifest')
     args = parser.parse_args()
-    report = {'status': 'failed', 'cases': []}
+    report = {'status': 'failed', 'locale': 'UTF-8' if args.utf8_locale else 'native', 'cases': []}
     try:
         updater = rebuild._load_updater()
         manifest = updater.verify_manifest(read_json(args.manifest))
@@ -224,7 +246,7 @@ def main():
             report['cases'].append(case)
             print(f'RUN  {old} -> {version} ({mode})', flush=True)
             path = args.baselines_dir / f'ugreen-NAS-SSH-Client-v{old}.exe'
-            installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback)
+            installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback, args.utf8_locale)
             case.update(passed=True, installed_sha256=installed)
             print(f'PASS {old} -> {version} ({mode})', flush=True)
         report['status'] = 'passed'

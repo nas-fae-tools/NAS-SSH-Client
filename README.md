@@ -298,6 +298,8 @@ python -B extracted/probe_uglink_updates.py --output '<已有父目录下的结�
 
 Windows 常规回归的 `frozen-upgrade` 任务在每个 PR、dev/main 推送和手动运行时执行。默认目标取当前 GitHub 最新正式 Release 的在线 EXE 和 `latest.json`。旧版包括 `tests/upgrade_baselines.json` 中的长期基底，以及按版本号选出的紧邻目标的上一正式版。每个旧版分别直升同一目标，上一版另跑一次健康确认失败回滚。任何用例失败或缺少正式包，任务即失败。结果 JSON 记录新旧包及最终安装文件的 SHA-256。
 
+托管测试机为临时安装目录指定 UTF-8 代码页，因为历史版在西文代码页上输出中文启动日志时会失败。本机入口默认使用桌面原生区域设置。
+
 每次发布前用这次要分发的签名候选包再跑同一矩阵。可手动运行工作流并指定可读取的候选 Release 标签 `upgrade_tag`。也可在有 WebView2、客户端已退出的 Windows 测试桌面运行下列命令。`$baselines` 目录使用正式文件名，`$previousHash` 取上一正式版 EXE 的发布摘要。若有不同内容的分发包，每个包要分别配对自己的清单执行。
 
 ```powershell

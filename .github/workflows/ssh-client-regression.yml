@@ -46,7 +46,10 @@ jobs:
           PREVIOUS_HASH: ${{ steps.fixtures.outputs.previous_hash }}
         run: |
           $inputs = "$env:RUNNER_TEMP/upgrade-inputs"
-          python -B tests/release_upgrade_matrix.py --manifest "$inputs/latest.json" `
+          # Only this disposable hosted runner enables per-EXE locale manifests.
+          $sxs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide'
+          New-ItemProperty -Path $sxs -Name PreferExternalManifest -PropertyType DWord -Value 1 -Force | Out-Null
+          python -B tests/release_upgrade_matrix.py --utf8-locale --manifest "$inputs/latest.json" `
             --target-exe "$inputs/ugreen-NAS-SSH-Client-v$env:TARGET.exe" --baselines-dir $inputs `
             --previous-version $env:PREVIOUS --previous-sha256 $env:PREVIOUS_HASH `
             --scratch-dir "$env:RUNNER_TEMP/up" --report "$env:RUNNER_TEMP/upgrade-report.json"
