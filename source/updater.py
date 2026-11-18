@@ -860,8 +860,21 @@ class _OwnedProcess:
         self.job = None
 
 
-def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOURCE):
-    """返回 (job_path, ready_path)。仅运行中的冻结客户端可以发起交接。"""
+class Handoff:
+    def __init__(self, job_path, ready_path, process):
+        self.job_path = job_path
+        self.ready_path = ready_path
+        self.process = process
+
+    def check_running(self):
+        code = self.process.poll()
+        if code is not None:
+            _log(Path(self.job_path).parent, f'主程序检测到更新助手提前退出，退出码 {code}')
+            raise UpdateError(f'更新助手提前退出（退出码 {code}，详见更新日志）')
+
+
+def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOURCE, *, preflight=False):
+    """校验并启动独立助手。预检任务只确认就绪，不允许替换。"""
     manifest = verify_manifest(manifest)
     source = validate_source(server_url)
     target = _safe_path(target, exists=True)
@@ -893,12 +906,18 @@ def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOUR
                health=str(work / 'health.json'), token=token, restart_args=[], source=source,
                created=time.time())
     _write_json(job_path, job)
+    if preflight:
+        _write_json(work / 'probe.json', {'token': token})
+    _log(work, '主程序正在启动更新助手预检' if preflight else '主程序正在启动更新助手')
     try:
-        subprocess.Popen([str(helper), '--update-helper', str(job_path)], cwd=str(work),
-                         close_fds=True, creationflags=0x8 | 0x200)
-    except Exception as exc:
-        raise UpdateError(f'无法启动独立更新助手：{exc}') from exc
-    return str(job_path), str(ready_path)
+        # 每次都让 PyInstaller 独立解包，避免沿用旧客户端的运行环境。
+        env = {**os.environ, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
+        process = subprocess.Popen([str(helper), '--update-helper', str(job_path)], cwd=str(work),
+                                   close_fds=True, creationflags=0x8 | 0x200, env=env)
+    except OSError as exc:
+        _log(work, f'Windows 无法启动独立更新助手：{exc}')
+        raise UpdateError(f'Windows 无法启动独立更新助手：{exc}') from exc
+    return Handoff(str(job_path), str(ready_path), process)
 
 
 def _validate_job(job_path, *, runtime=True):
@@ -967,14 +986,20 @@ def _marker(path, token, version=None):
     return True
 
 
-def wait_ready(job_path, timeout=READY_TIMEOUT):
+def wait_ready(job_path, timeout=READY_TIMEOUT, *, handoff=None):
     """阻塞等待；主程序应通过 asyncio.to_thread 调用，不阻塞 UI。"""
     job = _validate_job(job_path, runtime=False)
     deadline = time.monotonic() + min(max(float(timeout), 0), READY_TIMEOUT)
     while time.monotonic() < deadline:
         if _marker(job['ready'], job['token']):
             return True
+        if handoff is not None and handoff.process.poll() is not None:
+            # 预检可能刚写好 ready 就正常退出，观察退出后再读一次。
+            if _marker(job['ready'], job['token']):
+                return True
+            handoff.check_running()
         time.sleep(0.05)
+    _log(Path(job_path).parent, '等待更新助手就绪超时，未提交更新')
     return False
 
 
@@ -985,6 +1010,8 @@ def commit_handoff(job_path):
             or _safe_path(sys.executable, exists=True) != Path(job['target'])
             or os.getpid() != job['processes'][0]['pid']):
         raise UpdateError('只有发起交接的旧客户端可以提交')
+    if _marker(Path(job_path).parent / 'probe.json', job['token']):
+        raise UpdateError('预检任务不能提交更新')
     if not _marker(job['ready'], job['token']):
         raise UpdateError('助手尚未就绪')
     _write_json(job['commit'], {'token': job['token']})
@@ -1163,12 +1190,29 @@ def _replace_and_restart(job, windows):
         lock.unlink(missing_ok=True)
 
 
+def _helper_log_work(job_path):
+    """只允许冻结助手在自身的交接目录中记录尚未通过任务校验的错误。"""
+    try:
+        path = _safe_path(job_path, exists=True)
+        work = path.parent
+        if (getattr(sys, 'frozen', False) and path.name == 'job.json'
+                and work.parent.name == 'updates' and re.fullmatch('handoff-[0-9a-f]{32}', work.name)
+                and _safe_path(sys.executable, exists=True) == work / 'ugreen-NAS-SSH-Updater.exe'):
+            return work
+    except (OSError, TypeError, ValueError, UpdateError):
+        pass
+    return None
+
+
 def run_helper(job_path):
     """同步助手入口，返回进程退出码；仅操作任务中唯一的客户端文件。"""
-    handles, windows, work = [], None, None
+    handles, windows = [], None
+    work = _helper_log_work(job_path)
+    stage = '任务校验'
     try:
         job = _validate_job(job_path)
         work = Path(job['helper']).parent
+        stage = '助手、旧文件及进程校验'
         windows = _Windows()
         verify_package(job['helper'], job['manifest'])
         if _hash_file(job['target']) != job['old_hash']:
@@ -1176,8 +1220,13 @@ def run_helper(job_path):
         handles = windows.capture_old(job['processes'], Path(job['target']))
         if any(Path(job[key]).exists() for key in ('ready', 'commit', 'health')):
             raise UpdateError('交接 marker 已存在，拒绝任务重放')
+        preflight = _marker(work / 'probe.json', job['token'])
         # ready 之前捕获全部句柄，避免 PID 复用与父进程提前消失。
         _write_json(job['ready'], {'token': job['token']})
+        if preflight:
+            _log(work, '更新助手预检通过')
+            return 0
+        stage = '等待提交及替换'
         _log(work, '旧进程句柄已捕获，等待主程序提交')
         _wait_commit(job)
         windows.wait_old(handles, EXIT_TIMEOUT)
@@ -1186,7 +1235,7 @@ def run_helper(job_path):
         return 0
     except Exception as exc:
         if work is not None:
-            _log(work, f'更新中止：{exc}')
+            _log(work, f'更新中止：{stage}：{exc}')
         return 1
     finally:
         if windows:

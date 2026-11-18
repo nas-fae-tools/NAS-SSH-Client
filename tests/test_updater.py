@@ -910,6 +910,48 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(u.run_helper(self.job_path), 0)
         self.assertEqual(events, ['capture', 'commit', 'wait', 'replace'])
 
+    def test_probe_checks_real_identity_without_waiting_for_commit_or_replacing(self):
+        u._write_json(self.work / 'probe.json', {'token': self.job['token']})
+        windows = mock.Mock()
+        windows.capture_old.return_value = [11, 22]
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.helper)), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u, '_wait_commit') as wait, \
+                mock.patch.object(u, '_replace_and_restart') as replace:
+            self.assertEqual(u.run_helper(self.job_path), 0)
+        self.assertTrue(u._marker(self.job['ready'], self.job['token']))
+        windows.capture_old.assert_called_once()
+        wait.assert_not_called()
+        replace.assert_not_called()
+        self.assertEqual(windows.close.call_args_list, [mock.call(11), mock.call(22)])
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)), \
+                mock.patch.object(u.os, 'getpid', return_value=123456):
+            with self.assertRaisesRegex(u.UpdateError, '预检任务不能提交'):
+                u.commit_handoff(self.job_path)
+
+    def test_pre_ready_exit_fails_immediately_and_logs_exit_code(self):
+        process = mock.Mock(poll=lambda: 42)
+        handoff = u.Handoff(str(self.job_path), self.job['ready'], process)
+        with mock.patch.object(u.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(u.UpdateError, '退出码 42'):
+                u.wait_ready(self.job_path, handoff=handoff)
+            sleep.assert_not_called()
+        self.assertIn('退出码 42', (self.work / 'update.log').read_text(encoding='utf-8'))
+
+    def test_early_validation_error_logs_only_in_own_handoff_directory(self):
+        self.job_path.write_text('{}', encoding='utf-8')
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)):
+            self.assertEqual(u.run_helper(self.job_path), 1)
+        self.assertFalse((self.work / 'update.log').exists())
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.helper)):
+            self.assertEqual(u.run_helper(self.job_path), 1)
+        self.assertIn('任务校验：交接任务格式无效', (self.work / 'update.log').read_text(encoding='utf-8'))
+        self.assertFalse((self.work / 'ready.json').exists())
+
     def test_helper_rejects_preexisting_commit(self):
         u._write_json(self.job['commit'], {'token': self.job['token']})
         windows = mock.Mock()
@@ -963,8 +1005,10 @@ class HandoffTests(unittest.TestCase):
                 mock.patch.object(sys, 'executable', str(self.target)), \
                 mock.patch.object(u, '_Windows', return_value=windows), \
                 mock.patch.object(u.subprocess, 'Popen') as launch:
-            job_path, ready = u.prepare_handoff(self.target, self.helper,
-                                               self.job['manifest'], self.root / 'data')
+            handoff = u.prepare_handoff(self.target, self.helper, self.job['manifest'], self.root / 'data')
+        job_path, ready = handoff.job_path, handoff.ready_path
+        self.assertIs(handoff.process, launch.return_value)
+        self.assertEqual(launch.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
         job = u._read_json(job_path)
         self.assertEqual(job['target'], str(self.target))
         self.assertEqual(job['ready'], ready)

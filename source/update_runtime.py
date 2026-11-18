@@ -351,9 +351,9 @@ class UpdateRuntime:
             if state not in ('done', 'none'):
                 raise updater.UpdateError(f'BTRFS {key[1]} 平衡仍运行、暂停或状态无法确认，请先处理')
 
-    async def _thread(self, function, *args):
+    async def _thread(self, function, *args, **kwargs):
         # 取消 asyncio task 不会停止线程；保留引用，禁止并行交接，close 时收尾。
-        task = asyncio.create_task(asyncio.to_thread(function, *args))
+        task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
         self._threads.add(task)
         def finished(done):
             self._threads.discard(done)
@@ -378,16 +378,22 @@ class UpdateRuntime:
             self._assert_quiet()
             await self._check_balances()
             self._assert_quiet()
-            async def prepare():
-                job, _ = await self._thread(updater.prepare_handoff, sys.executable,
-                                            self.client.downloaded_path, self.client.manifest,
-                                            self.data_dir, self.client.source)
-                if not await self._thread(updater.wait_ready, job):
-                    raise updater.UpdateError('更新助手就绪超时，保留旧客户端')
-                return job
-            # Archiving can take minutes. Start the helper's commit deadline only
-            # after the archive is complete, while retaining the operation gate.
-            job = await prepare() if self.archive_callback is None else None
+            async def prepare(*, preflight=False):
+                message = ('正在预检更新助手，就绪后再关闭 SSH 会话' if preflight else
+                           '正在启动更新助手并等待就绪')
+                self._display = dict(state='preparing', message=message)
+                handoff = await self._thread(updater.prepare_handoff, sys.executable,
+                                              self.client.downloaded_path, self.client.manifest,
+                                              self.data_dir, self.client.source, preflight=preflight)
+                if not await self._thread(updater.wait_ready, handoff.job_path, handoff=handoff):
+                    operation = '预检' if preflight else '就绪'
+                    raise updater.UpdateError(f'更新助手{operation}超时，保留旧客户端')
+                return handoff
+
+            # A probe checks the real helper before disconnecting SSH. Start the
+            # separate commit-capable task after the potentially long archive.
+            needs_archive = self.archive_callback is not None
+            handoff = await prepare(preflight=needs_archive)
             sessions = list(self.manager._sessions.values())
             self._assert_quiet(sessions)
             await self._check_balances()
@@ -411,11 +417,12 @@ class UpdateRuntime:
             if await self._callback(self.flush_callback) is False:
                 raise updater.UpdateError('配置落盘失败，未提交更新')
             self._assert_quiet(sessions)
-            if job is None:
-                job = await prepare()
+            if needs_archive:
+                handoff = await prepare()
                 self._assert_quiet(sessions)
             # commit 同步完成后立即标记，不允许取消介入 marker 写入与标记之间。
-            updater.commit_handoff(job)
+            handoff.check_running()
+            updater.commit_handoff(handoff.job_path)
             self._committed = True
             self._display = dict(state='restarting', message='更新已提交，正在正常退出并重启')
             self._exit_task = asyncio.create_task(self._exit())
