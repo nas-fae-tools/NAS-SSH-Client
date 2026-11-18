@@ -294,6 +294,23 @@ python -B extracted/probe_uglink_updates.py --output '<已有父目录下的结�
 
 上述限制描述 Docker 外网管理入口，不是用户主动授予读权限的文件夹分享。2026-10-14 已按维护者授权接入 SSH 专用匿名下载分享，固定分享范围内正常访问，不给普通客户端内置 NAS 管理员凭据，不修改系统网关绕过登录。开发者上传应使用独立最小权限发布服务与可撤销凭据、签名校验及原子发布；不能通过放开只读 Nginx 的任意 PUT 实现。目前没有部署上传接口，也没有对外发布新功能版本。
 
+## 正式 EXE 升级回归
+
+Windows 常规回归的 `frozen-upgrade` 任务在每个 PR、dev/main 推送和手动运行时执行。默认目标取当前 GitHub 最新正式 Release 的在线 EXE 和 `latest.json`。旧版包括 `tests/upgrade_baselines.json` 中的长期基底，以及按版本号选出的紧邻目标的上一正式版。每个旧版分别直升同一目标，上一版另跑一次健康确认失败回滚。任何用例失败或缺少正式包，任务即失败。结果 JSON 记录新旧包及最终安装文件的 SHA-256。
+
+托管测试机为临时安装目录指定 UTF-8 代码页，因为历史版在西文代码页上输出中文启动日志时会失败。本机入口默认使用桌面原生区域设置。
+
+每次发布前用这次要分发的签名候选包再跑同一矩阵。可手动运行工作流并指定可读取的候选 Release 标签 `upgrade_tag`。也可在有 WebView2、客户端已退出的 Windows 测试桌面运行下列命令。`$baselines` 目录使用正式文件名，`$previousHash` 取上一正式版 EXE 的发布摘要。若有不同内容的分发包，每个包要分别配对自己的清单执行。
+
+```powershell
+python -B tests/release_upgrade_matrix.py --baselines-dir $baselines `
+  --previous-version $previous --previous-sha256 $previousHash `
+  --target-exe $candidate --manifest $signedManifest `
+  --scratch-dir $scratch --report $report
+```
+
+测试在专用目录启动旧版，用本机回环源完成签名校验、下载、进程交接和重启，并检查新版加载的连接列表、主题、归档设置和同版更新提示。回滚用例阻止新版写入健康确认，检查磁盘文件已恢复到旧版哈希。临时目录保留本次的合成配置和启动日志供排查。
+
 ## 自动回归测试（源码、完整浏览器与真实前后端）
 
 `.github/workflows/ssh-client-regression.yml` 在 dev/main push、PR 及手动触发时使用 **Windows-latest + Python 3.13 + Node 22**。Python 依赖装入 runner 临时 venv，Playwright 及 Chromium 仅装到 runner 临时目录；不使用全局 npm，不需要生产私钥、NAS 凭据或 known_hosts；源码启动测试不依赖历史发布 EXE，不导入 `source/main.py`/pywebview。CI 另使用 runner 内置 `gh release download v2.15`，以仅 `contents: read` 的 `GH_TOKEN=${{ github.token }}` 从当前仓库下载正式产品包 `ugreen-NAS-SSH-Client-v2.15.exe` 到 runner 临时目录，严格核验 SHA-256 `558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74`；这里只读下载产品包，不上传、不发布、不提供生产私钥。依赖见 `tests/requirements-ci.txt`：aiohttp、asyncssh、cryptography、PyInstaller 6.11.1、pefile；GUI 打包运行所需 pywebview 不属于这套源码测试依赖。
