@@ -486,9 +486,9 @@
             autoSudo: payload.autoSudo,
             light: payload.light,
           };
-          savedConns[idx] = updated;
-          await saveOneConn(updated, editingKey);
-          Status.toast("已更新", "保存的连接信息已同步修改", "ok");
+          if (await saveOneConn(updated, editingKey)) {
+            Status.toast("已更新", "保存的连接信息已同步修改", "ok");
+          }
         }
       } else if (saveChecked) {
         promptSave({
@@ -1327,17 +1327,8 @@
     } catch (e) {}
     return [];
   }
-  async function saveSaved() {
-    try {
-      await fetch("/api/saved", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conn: savedConns[savedConns.length - 1] }),
-      });
-    } catch (e) {}
-    renderSaved();
-  }
   async function saveOneConn(conn, oldKey) {
-    // 精确保存/更新某一条连接；若 oldKey 存在，先按旧 key 删除再保存（用于编辑时改 IP/端口/账号）
+    // 后端返回保存后的完整顺序，编辑成功后再更新界面。
     try {
       const payload = { conn };
       if (oldKey) payload.oldKey = oldKey;
@@ -1347,10 +1338,13 @@
       });
       const j = await r.json();
       if (!j.ok) throw new Error(j.message);
+      if (Array.isArray(j.data.conns)) savedConns = j.data.conns;
+      renderSaved();
+      return true;
     } catch (e) {
       Status.toast("保存失败", e.message, "err");
+      return false;
     }
-    renderSaved();
   }
   // 全量同步（删除时调用）
   async function syncSavedAll() {
@@ -1369,6 +1363,8 @@
   function renderSaved() {
     const list = document.getElementById("saved-list");
     if (!list) return;
+    if (savedDrag) finishSavedDrag(false);
+    const scrollTop = list.scrollTop;
     const count = document.getElementById("saved-count");
     const total = savedConns.length;
     if (count) {
@@ -1395,7 +1391,7 @@
       if (!matchingConns.has(c)) return;
       const li = document.createElement("li");
       li.className = "saved-item";
-      li.draggable = true;
+      li.draggable = false;
       li.dataset.idx = String(idx);
       li.innerHTML =
         `<span class="drag-grip" title="拖拽排序">⋮⋮</span>` +
@@ -1432,49 +1428,183 @@
       bindSavedDrag(li, c);
       list.appendChild(li);
     });
+    list.scrollTop = scrollTop;
     renderWorkspaceContext();
   }
 
-  // 已保存连接列表拖拽重排（拖完序后整列回写后端，刷新后顺序保留）
-  let savedDragConn = null;
-  function bindSavedDrag(li, conn) {
-    li.addEventListener("dragstart", (e) => {
-      savedDragConn = conn;
-      li.classList.add("dragging");
-      try { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(savedConns.indexOf(conn))); } catch (err) {}
-    });
-    li.addEventListener("dragend", () => {
-      savedDragConn = null;
-      li.classList.remove("dragging");
-      document.querySelectorAll(".saved-item.drag-over").forEach((x) => x.classList.remove("drag-over"));
-    });
-    li.addEventListener("dragover", (e) => {
-      if (!savedDragConn || savedDragConn === conn) return;
-      e.preventDefault();
-      try { e.dataTransfer.dropEffect = "move"; } catch (err) {}
-      li.classList.add("drag-over");
-    });
-    li.addEventListener("dragleave", () => {
-      li.classList.remove("drag-over");
-    });
-    li.addEventListener("drop", (e) => {
-      e.preventDefault();
-      li.classList.remove("drag-over");
-      if (!savedDragConn || savedDragConn === conn) return;
-      const from = savedConns.indexOf(savedDragConn);
-      const to = savedConns.indexOf(conn);
-      if (from < 0 || to < 0) return;
-      savedConns.splice(to, 0, savedConns.splice(from, 1)[0]);
+  // Pointer 拖动保留鼠标滚轮事件；原生 HTML drag 会吞掉拖动期间的设备输入。
+  let savedDrag = null;
+  let savedDragSaving = false;
+  let savedDragClickUntil = 0;
+  const savedListEl = document.getElementById("saved-list");
+  function createSavedDragPreview(state) {
+    const preview = state.row.cloneNode(true);
+    // 独立视觉副本：不参与连接计数、命中判断或键盘/鼠标操作。
+    preview.className = "saved-drag-preview";
+    preview.removeAttribute("data-idx");
+    preview.removeAttribute("title");
+    preview.inert = true;
+    preview.setAttribute("aria-hidden", "true");
+    preview.querySelectorAll("button").forEach(button => { button.tabIndex = -1; });
+    preview.style.width = state.box.width + "px";
+    preview.style.height = state.box.height + "px";
+    document.body.appendChild(preview);
+    state.preview = preview;
+    // 插入提示独立于半透明卡片，置于列表旁边，避免遮住目标记录。
+    const indicator = document.createElement("div");
+    indicator.className = "saved-drop-indicator";
+    indicator.hidden = true;
+    indicator.inert = true;
+    indicator.setAttribute("aria-hidden", "true");
+    indicator.innerHTML = '<span class="saved-drop-label"><span class="saved-drop-direction"></span>'
+      + '<span class="saved-drop-name"></span><span class="saved-drop-side"></span></span>';
+    document.body.appendChild(indicator);
+    state.indicator = indicator;
+  }
+  function moveSavedDragPreview(state) {
+    // 使用按下时的抓取位置；列表滚动后仍保持与鼠标的相对位置。
+    state.preview.style.transform = `translate3d(${state.x - state.offsetX}px, ${state.y - state.offsetY}px, 0)`;
+  }
+  function clearSavedDropMarker() {
+    savedListEl.querySelectorAll(".drop-before,.drop-after").forEach(el => el.classList.remove("drop-before", "drop-after"));
+  }
+  function updateSavedDropTarget() {
+    const state = savedDrag;
+    if (!state || !state.active) return;
+    clearSavedDropMarker();
+    state.indicator.hidden = true;
+    state.target = null;
+    const rect = savedListEl.getBoundingClientRect();
+    if (state.x < rect.left || state.x > rect.right || state.y < rect.top || state.y > rect.bottom) return;
+    const rows = [...savedListEl.querySelectorAll(".saved-item")].filter(el => el !== state.row);
+    if (!rows.length) return;
+    let row = rows.find(el => state.y < el.getBoundingClientRect().bottom);
+    if (!row) row = rows[rows.length - 1];
+    const box = row.getBoundingClientRect();
+    state.before = state.y < box.top + box.height / 2;
+    state.target = savedConns[Number(row.dataset.idx)];
+    row.classList.add(state.before ? "drop-before" : "drop-after");
+    const indicator = state.indicator;
+    const boundary = state.before ? box.top - 3 : box.bottom + 3;
+    // 部分记录滚出可视区时，将标线留在列表边缘，滚轮期间持续更新。
+    const lineY = Math.max(rect.top + 2, Math.min(rect.bottom - 2, boundary));
+    indicator.style.left = box.left + "px";
+    indicator.style.top = (lineY - 1.5) + "px";
+    indicator.style.width = box.width + "px";
+    indicator.dataset.side = state.before ? "before" : "after";
+    const label = indicator.querySelector(".saved-drop-label");
+    label.style.maxWidth = Math.max(64, Math.min(320, document.documentElement.clientWidth - box.right - 24)) + "px";
+    indicator.querySelector(".saved-drop-direction").textContent = state.before ? "↑ 放在" : "↓ 放在";
+    indicator.querySelector(".saved-drop-name").textContent = state.target.name || `${state.target.username}@${state.target.host}`;
+    indicator.querySelector(".saved-drop-side").textContent = state.before ? "上方" : "下方";
+    indicator.hidden = false;
+  }
+  function scrollSavedDrag(time) {
+    const state = savedDrag;
+    if (!state || !state.active) return;
+    const rect = savedListEl.getBoundingClientRect();
+    const elapsed = Math.min(32, time - (state.time || time));
+    state.time = time;
+    if (state.x >= rect.left && state.x <= rect.right && state.y >= rect.top && state.y <= rect.bottom) {
+      const edge = Math.min(32, rect.height / 4);
+      const speed = state.y < rect.top + edge ? -(rect.top + edge - state.y) / edge
+        : state.y > rect.bottom - edge ? (state.y - rect.bottom + edge) / edge : 0;
+      if (speed) savedListEl.scrollTop += speed * elapsed * 0.55;
+    }
+    updateSavedDropTarget();
+    state.raf = requestAnimationFrame(scrollSavedDrag);
+  }
+  async function finishSavedDrag(commit) {
+    const state = savedDrag;
+    if (!state) return;
+    savedDrag = null;
+    cancelAnimationFrame(state.raf);
+    state.preview?.remove();
+    state.indicator?.remove();
+    clearSavedDropMarker();
+    state.row.classList.remove("dragging");
+    if (savedListEl.hasPointerCapture(state.id)) savedListEl.releasePointerCapture(state.id);
+    if (!state.active) return;
+    document.body.classList.remove("saved-reordering");
+    savedDragClickUntil = performance.now() + 400;
+    if (!commit || !state.target) return;
+    const original = savedConns.slice();
+    const from = savedConns.indexOf(state.conn);
+    if (from < 0) return;
+    const reordered = savedConns.filter(c => c !== state.conn);
+    const target = reordered.indexOf(state.target);
+    if (target < 0) return;
+    reordered.splice(target + (state.before ? 0 : 1), 0, state.conn);
+    if (reordered.every((c, i) => c === original[i])) return;
+    savedConns = reordered;
+    savedDragSaving = true;
+    renderSaved();
+    try {
+      const response = await fetch("/api/saved", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conns: reordered }),
+      });
+      const result = await response.json();
+      if (!result.ok) throw new Error(result.message || "保存排序失败");
+    } catch (error) {
+      // 不让失败的排序在界面上伪装成已经保存。
+      savedConns = await loadSaved();
       renderSaved();
-      // 整列回写，确保刷新/重开后顺序仍在
-      try {
-        fetch("/api/saved", {
-          method: "PUT", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conns: savedConns }),
-        }).catch(() => {});
-      } catch (e2) {}
+      Status.toast("排序保存失败", error.message, "err");
+    } finally { savedDragSaving = false; }
+  }
+  function bindSavedDrag(li, conn) {
+    li.addEventListener("dragstart", e => e.preventDefault());
+    li.addEventListener("pointerdown", e => {
+      savedDragClickUntil = 0;
+      if (e.button !== 0 || e.isPrimary === false || savedDragSaving || e.target.closest(".actions")) return;
+      if (e.pointerType === "touch" && !e.target.closest(".drag-grip")) return;
+      const box = li.getBoundingClientRect();
+      savedDrag = { row: li, conn, id: e.pointerId, startX: e.clientX, startY: e.clientY,
+        x: e.clientX, y: e.clientY, box, offsetX: e.clientX - box.left, offsetY: e.clientY - box.top,
+        active: false, raf: 0 };
     });
   }
+  document.addEventListener("pointermove", e => {
+    const state = savedDrag;
+    if (!state || state.id !== e.pointerId) return;
+    if (!(e.buttons & 1)) { finishSavedDrag(false); return; }
+    state.x = e.clientX; state.y = e.clientY;
+    if (!state.active) {
+      if (Math.hypot(state.x - state.startX, state.y - state.startY) < 5) return;
+      state.active = true;
+      createSavedDragPreview(state);
+      state.row.classList.add("dragging");
+      document.body.classList.add("saved-reordering");
+      savedListEl.setPointerCapture(e.pointerId);
+      state.raf = requestAnimationFrame(scrollSavedDrag);
+    }
+    e.preventDefault();
+    moveSavedDragPreview(state);
+    updateSavedDropTarget();
+  }, true);
+  document.addEventListener("pointerup", e => {
+    if (!savedDrag || savedDrag.id !== e.pointerId) return;
+    savedDrag.x = e.clientX; savedDrag.y = e.clientY;
+    updateSavedDropTarget();
+    finishSavedDrag(true);
+  }, true);
+  document.addEventListener("pointercancel", () => finishSavedDrag(false), true);
+  savedListEl.addEventListener("lostpointercapture", () => finishSavedDrag(false));
+  window.addEventListener("blur", () => finishSavedDrag(false));
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && savedDrag) { e.preventDefault(); finishSavedDrag(false); }
+  }, true);
+  savedListEl.addEventListener("click", e => {
+    if (performance.now() < savedDragClickUntil) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  document.addEventListener("wheel", e => {
+    if (!savedDrag || !savedDrag.active) return;
+    e.preventDefault(); e.stopPropagation();
+    const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? savedListEl.clientHeight : 1;
+    savedListEl.scrollTop += e.deltaY * unit;
+    updateSavedDropTarget();
+  }, { capture: true, passive: false });
   async function connectFromSaved(c) {
     // 点击已保存连接：先给一个右下角"连接中"反馈（toast 容器默认 fixed 右下角）
     Status.toast("连接中", `正在连接 ${c.username}@${c.host}:${c.port}…`, "info", 3000);
@@ -1526,11 +1656,12 @@
     } catch (e) {
       // 连接失败：把保存的配置回填到新建连接弹窗，方便用户修改 IP/端口/账号密码后重连
       const displayMsg = friendlyConnError(e.message);
-      Status.toast("连接失败", "已为你载入原配置，可修改后重连：" + displayMsg, "err");
+      Status.dismiss("连接中");
+      Status.toast("连接失败", displayMsg, "err");
       if (!/(账号或密码错误|当前账号为普通用户)/.test(displayMsg) && /Connection closed|仅允许本地网络访问|Connection lost|Connection reset|Broken pipe/i.test(e.message)) {
         Status.sshAccessHint();
       }
-      editSaved(c, "连接失败：" + displayMsg + "（IP/端口/账号密码可能已变更）");
+      editSaved(c);
     }
   }
   function editSaved(c, hint) {
@@ -1560,11 +1691,7 @@
   document.getElementById("save-confirm").addEventListener("click", async () => {
     if (!pendingSaveConn) return;
     const conn = pendingSaveConn;
-    const key = `${conn.host}:${conn.port}:${conn.username}`;
-    const idx = savedConns.findIndex((x) => `${x.host}:${x.port}:${x.username}` === key);
-    if (idx >= 0) savedConns[idx] = conn;
-    else savedConns.push(conn);
-    await saveSaved();
+    if (!await saveOneConn(conn)) return;
     Status.toast("已保存", `${conn.name || conn.username + "@" + conn.host} 的连接信息已保存到本机`, "ok");
     closeSaveModal();
   });
@@ -1795,9 +1922,18 @@
       nw: "nwse-resize", ne: "nesw-resize",
       se: "nwse-resize", sw: "nesw-resize",
     };
+    // 专用边缘热区与内容滚动条分开，避免浏览器先抓住原生滚动条。
+    for (const edge of Object.keys(CURSORS)) {
+      const handle = document.createElement("div");
+      handle.className = "window-resize-edge edge-" + edge;
+      handle.setAttribute("aria-hidden", "true");
+      handle.style.cursor = CURSORS[edge];
+      document.body.appendChild(handle);
+    }
 
     let dir = "";          // 当前命中方向: n/s/e/w/ne/nw/se/sw
     let resizing = false;
+    let resizeReady = false, gesture = 0, activePointer = null;
     // 鼠标起点（屏幕坐标，来自 e.screenX/screenY，与 GetWindowRect 同坐标系）
     let startScreenX = 0, startScreenY = 0;
     // 拖拽开始时的真实外框几何（来自后端 GetWindowRect，物理像素），作为绝对基准
@@ -1875,8 +2011,9 @@
       winResize(dir, g.x, g.y, g.w, g.h);
     }
 
-    document.addEventListener("mousemove", (e) => {
+    document.addEventListener("pointermove", (e) => {
       if (resizing) return;
+      if (savedDrag && savedDrag.active) return;
       const d = hitDir(e.clientX, e.clientY);
       if (d) {
         document.body.style.cursor = CURSORS[d] || "default";
@@ -1908,7 +2045,8 @@
       winResize("move", nx, ny, dragW, dragH);
     }
 
-    document.addEventListener("mousedown", async (e) => {
+    document.addEventListener("pointerdown", async (e) => {
+      if (e.button !== 0 || e.isPrimary === false) return;
       // 标题栏按钮（最小化/最大化/关闭）：放行，不拦截
       if (e.target && e.target.closest && e.target.closest(".titlebar-actions")) return;
       const d = hitDir(e.clientX, e.clientY);
@@ -1916,20 +2054,27 @@
       if (!d && !onTitlebar) return;   // 既不在边缘也不在标题栏：与本模块无关
       e.preventDefault();
       e.stopPropagation();  // 统一阻断 pywebview JS 拖动（无论缩放还是自研拖动）
+      const currentGesture = ++gesture;
+      activePointer = { target: e.target, id: e.pointerId };
+      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
       if (d) {
         // ── 边缘缩放（v1.35 逻辑原样恢复：含标题栏顶边/左上/右上热区）──
         resizing = true;
+        resizeReady = false;
         dir = d;
         startScreenX = e.screenX; startScreenY = e.screenY;
         document.body.classList.add("resizing");
         try {
           const g = await winGetGeometry();
+          if (!resizing || gesture !== currentGesture) return;
           startX = g.x || 0; startY = g.y || 0;
           startOW = g.w || window.innerWidth; startOH = g.h || window.innerHeight;
         } catch (e2) {
+          if (!resizing || gesture !== currentGesture) return;
           startX = 0; startY = 0;
           startOW = window.innerWidth; startOH = window.innerHeight;
         }
+        resizeReady = true;
         document.body.style.cursor = CURSORS[d] || "default";
       } else {
         // ── 标题栏拖动（v1.42 自研）──
@@ -1945,6 +2090,7 @@
           // 还原改到 mousemove 首次超阈值时走 window_drag_prepare（光标锚定），
           // 避免单击标题栏就触发还原（Windows 惯例：点击不还原，拖动才还原）
           const g = await winGetGeometry();
+          if (!dragging || gesture !== currentGesture) return;
           dragBaseX = g.x || 0; dragBaseY = g.y || 0;
           dragW = g.w || window.innerWidth; dragH = g.h || window.innerHeight;
         } catch (e2) {
@@ -1955,7 +2101,7 @@
       }
     }, true);  // capture：先于 pywebview 在 body(bubble) 上的拖动监听触发
 
-    document.addEventListener("mousemove", (e) => {
+    document.addEventListener("pointermove", (e) => {
       if (dragging) {
         // v1.87：未准备阶段——位移超过阈值才算真实拖动，此时才做最大化还原锚定
         if (!dragPrepared) {
@@ -1985,13 +2131,41 @@
         if (dragRaf === null) dragRaf = requestAnimationFrame(() => sendDragMove(nx, ny));
         return;
       }
-      if (!resizing) return;
+      if (!resizing || !resizeReady) return;
       const dx = e.screenX - startScreenX;
       const dy = e.screenY - startScreenY;
       if (rafId === null) rafId = requestAnimationFrame(() => sendResize(dx, dy));
     });
 
-    document.addEventListener("mouseup", (e) => {
+    function releaseWindowPointer() {
+      const pointer = activePointer;
+      activePointer = null;
+      if (pointer && pointer.target.hasPointerCapture(pointer.id)) pointer.target.releasePointerCapture(pointer.id);
+    }
+    function cancelWindowGesture() {
+      ++gesture;
+      resizing = resizeReady = dragging = dragPrepared = dragPreparing = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (dragRaf !== null) cancelAnimationFrame(dragRaf);
+      rafId = dragRaf = null;
+      dir = "";
+      document.body.classList.remove("resizing");
+      document.body.style.cursor = "";
+      releaseWindowPointer();
+    }
+    document.addEventListener("pointercancel", cancelWindowGesture);
+    window.addEventListener("blur", cancelWindowGesture);
+    document.addEventListener("lostpointercapture", e => {
+      if (activePointer && activePointer.id === e.pointerId) cancelWindowGesture();
+    });
+    document.addEventListener("wheel", e => {
+      if (resizing || dragging || e.target.closest(".window-resize-edge")) {
+        e.preventDefault(); e.stopPropagation();
+      }
+    }, { capture: true, passive: false });
+    document.addEventListener("pointerup", (e) => {
+      ++gesture;
+      releaseWindowPointer();
       if (dragging) {
         // v1.87：未超阈值（单击）或还原准备中松手——不外发移动，窗口保持原状
         const wasPrepared = dragPrepared && !dragPreparing;
@@ -2010,6 +2184,8 @@
       resizing = false;
       if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
       document.body.classList.remove("resizing");
+      if (!resizeReady) { dir = ""; document.body.style.cursor = ""; return; }
+      resizeReady = false;
       const dx = e.screenX - startScreenX;
       const dy = e.screenY - startScreenY;
       const g = computeGeometry(dx, dy);

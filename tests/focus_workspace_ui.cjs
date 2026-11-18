@@ -192,7 +192,7 @@ async function fixture(options = {}) {
           const conn = clone(entry.body.conn);
           const oldIndex = saved.findIndex(value => key(value) === (entry.body.oldKey || key(conn)));
           if (oldIndex >= 0) saved.splice(oldIndex, 1, conn); else saved.push(conn);
-          return fulfill(clone(saved));
+          return fulfill({ count: saved.length, conns: clone(saved) });
         }
         case 'PUT /api/saved/rename': {
           const conn = saved.find(value => key(value) === key(entry.body));
@@ -812,10 +812,9 @@ async function main() {
           value: async text => window.__copiedSupportText.push(text) });
       });
       await page.locator('.toast.copyable').getByRole('button', { name: '复制给客户' }).click();
-      await page.waitForFunction(() => document.querySelector('.t-feedback')?.textContent === '已复制');
+      await hidden(page, '.toast.copyable');
       assert.deepEqual(await page.evaluate(() => window.__copiedSupportText), [customerCopy]);
-      await page.waitForTimeout(12500);
-      assert.equal(await page.locator('.toast.copyable').isVisible(), true, 'Copyable advice must remain until explicitly closed');
+      await page.evaluate(() => Status.sshAccessHint());
       await page.click('#conn-cancel');
       await page.selectOption('#theme-select', 'carbonfox');
       await page.waitForFunction(() => document.documentElement.dataset.theme === 'carbonfox');
@@ -838,8 +837,9 @@ async function main() {
         };
       });
       await page.locator('.toast.copyable').getByRole('button', { name: '复制给客户' }).click();
-      await page.waitForFunction(() => document.querySelector('.t-feedback')?.textContent === '已复制');
+      await hidden(page, '.toast.copyable');
       assert.deepEqual(await page.evaluate(() => window.__copiedSupportText), [customerCopy, customerCopy], 'Clipboard fallback must copy identical plain text');
+      await page.evaluate(() => Status.sshAccessHint());
       await page.evaluate(() => { document.execCommand = () => false; });
       await page.locator('.toast.copyable').getByRole('button', { name: '复制给客户' }).click();
       await page.waitForFunction(() => document.querySelector('.t-feedback')?.textContent.includes('复制失败'));

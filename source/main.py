@@ -1224,19 +1224,23 @@ async def api_saved_save(request: web.Request) -> web.Response:
     if not conn.get("host") or not conn.get("username"):
         return json_err("连接信息不完整")
     data = load_saved_conns()
-    # 若前端传了旧 key（编辑已保存连接时修改了 IP/端口/账号），先删除旧记录
+    # 原地替换编辑项，改 IP/端口/账号也保留人工排列的位置。
     old_key = body.get("oldKey")
-    if old_key:
-        data = [x for x in data if f"{x.get('host')}:{x.get('port')}:{x.get('username')}" != old_key]
     key = f"{conn.get('host')}:{conn.get('port')}:{conn.get('username')}"
-    idx = next((i for i, x in enumerate(data) if f"{x.get('host')}:{x.get('port')}:{x.get('username')}" == key), -1)
+    def identity(value):
+        return f"{value.get('host')}:{value.get('port')}:{value.get('username')}"
+    idx = next((i for i, x in enumerate(data) if identity(x) == (old_key or key)), -1)
+    if idx < 0:
+        idx = next((i for i, x in enumerate(data) if identity(x) == key), -1)
     if idx >= 0:
-        data[idx] = conn
+        # 编辑为已有地址时合并重复项，以被编辑项的位置为准。
+        data = [conn if i == idx else x for i, x in enumerate(data)
+                if i == idx or identity(x) != key]
     else:
         data.append(conn)
     save_saved_conns(data)
     boot_log(f"保存连接：{conn.get('host')}:{conn.get('port')} ({conn.get('username')}) name={conn.get('name')}")
-    return json_ok({"count": len(data)})
+    return json_ok({"count": len(data), "conns": data})
 
 
 async def api_saved_delete(request: web.Request) -> web.Response:

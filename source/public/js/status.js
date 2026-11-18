@@ -50,6 +50,11 @@ const Status = (() => {
       copy.addEventListener("click", async () => {
         copy.disabled = true;
         const copied = await copyText(opts.copyText);
+        if (copied && opts.closeOnCopy) {
+          clearTimeout(el._timer);
+          el.remove();
+          return;
+        }
         feedback.textContent = copied ? "已复制" : "复制失败，请选中文案复制";
         copy.disabled = false;
       });
@@ -76,11 +81,10 @@ const Status = (() => {
   function sshAccessHint() {
     // Both saved and new connections use the same customer-facing copy.
     dismiss("排查建议");
-    const text = "您好，SSH 连接已中断，请协助检查 NAS 设置：\n" +
-      "1. 打开「控制面板 → 终端机 → 高级设置」。\n" +
-      "2. 如需从公网或其他网段连接，请确认「仅允许本地网络访问」已关闭。\n" +
-      "3. 确认 SSH 服务已开启后重新连接；如仍失败，请反馈报错截图。";
-    return toast("排查建议", text, "warn", 0, { copyText: text, persistent: true });
+    const text = "您好，SSH 无法连接，请协助检查 NAS 设置：\n" +
+      "1、打开「控制面板 → 终端机」，确认端口是否为 22，若非 22 端口请改为 22 后点击应用。\n" +
+      "2、打开「控制面板 → 终端机 → 高级设置」，请确认「仅允许本地网络访问」已关闭，取消勾选后点击应用。";
+    return toast("排查建议", text, "warn", 0, { copyText: text, persistent: true, closeOnCopy: true });
   }
 
   // v1.80：按标题立即移除提示（如「已连接」出现时关掉「连接中」，避免堆叠）

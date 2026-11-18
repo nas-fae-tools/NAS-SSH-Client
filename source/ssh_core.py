@@ -224,10 +224,7 @@ class Session(StorageTools):
         )
         if any(s in msg for s in signals):
             return (
-                "检测到连接已被服务端关闭（Connection closed）。\n"
-                "请检查目标 NAS：控制面板 → 终端机 → 高级设置 → "
-                "「仅允许本地网络访问」功能是否已关闭。\n"
-                "若该选项开启，则从公网 / 非本地网段（如 relay 域名）发起的 SSH 会被直接断开。"
+                "检测到连接已被服务端关闭（Connection closed）。"
             )
         return None
 

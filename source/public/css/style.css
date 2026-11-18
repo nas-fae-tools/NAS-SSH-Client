@@ -36,6 +36,20 @@ body.resizing .layout {
   overflow: hidden;
 }
 
+/* 窗口边缘专属 8px 热区。滚动条内缩到热区以内，互不抢占。 */
+.window-resize-edge { position: fixed; z-index: 2147483600; touch-action: none; user-select: none; }
+.window-resize-edge.edge-e { right: 0; top: 8px; bottom: 8px; width: 8px; }
+.window-resize-edge.edge-w { left: 0; top: 8px; bottom: 8px; width: 8px; }
+.window-resize-edge.edge-n { top: 0; left: 8px; right: 8px; height: 8px; }
+.window-resize-edge.edge-s { bottom: 0; left: 8px; right: 8px; height: 8px; }
+.window-resize-edge.edge-ne { top: 0; right: 0; width: 8px; height: 8px; }
+.window-resize-edge.edge-nw { top: 0; left: 0; width: 8px; height: 8px; }
+.window-resize-edge.edge-se { bottom: 0; right: 0; width: 8px; height: 8px; }
+.window-resize-edge.edge-sw { bottom: 0; left: 0; width: 8px; height: 8px; }
+body.saved-reordering, body.saved-reordering * { cursor: grabbing !important; user-select: none !important; }
+#saved-list .saved-item { user-select: none; }
+#saved-list .drag-grip { touch-action: none; }
+
 /* 滚动条：跟随主题色，细圆角 */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-corner { background: transparent; }
@@ -367,6 +381,7 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  padding: 0 8px 8px;
   overflow: hidden;
   -webkit-app-region: no-drag;  /* 默认不可拖拽，仅标题栏可拖 */
   /* 窗口边框/阴影由后端 WS_THICKFRAME 交给系统 DWM 绘制（标准 Windows 窗口外观），
@@ -558,7 +573,7 @@ button, input, select, textarea { font-family: inherit; }
 .session-item.drag-over { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,.18); }
 
 /* 已保存连接列表同样支持拖拽排序 */
-.saved-item .drag-grip {
+:is(.saved-item, .saved-drag-preview) .drag-grip {
   color: var(--muted); font-size: 13px; line-height: 1; letter-spacing: -2px;
   cursor: grab; user-select: none; padding: 2px 1px; opacity: .55;
 }
@@ -627,23 +642,23 @@ button, input, select, textarea { font-family: inherit; }
 }
 .saved-list-resizer:hover, .saved-list-resizer.dragging { background: rgba(37,99,235,.08); }
 .saved-list-resizer:hover::after, .saved-list-resizer.dragging::after { background: var(--primary); }
-.saved-item {
+:is(.saved-item, .saved-drag-preview) {
   display: flex; align-items: center; gap: 8px; padding: 8px;
   border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px;
   cursor: pointer; background: var(--panel-solid); transition: .15s;
 }
 .saved-item:hover { border-color: var(--primary); background: #f0f6ff; }
-.saved-item .meta { flex: 1; min-width: 0; }
-.saved-item .name { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.saved-item .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.saved-item .actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
-.saved-item .del, .saved-item .rename, .saved-item .edit {
+:is(.saved-item, .saved-drag-preview) .meta { flex: 1; min-width: 0; }
+:is(.saved-item, .saved-drag-preview) .name { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(.saved-item, .saved-drag-preview) .sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(.saved-item, .saved-drag-preview) .actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+:is(.saved-item, .saved-drag-preview) :is(.del, .rename, .edit) {
   color: var(--muted); font-size: 15px; width: 24px; height: 24px; border-radius: 6px;
   display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
   transition: .15s;
 }
 .saved-item .del:hover { background: #fee2e2; color: var(--danger); }
-.saved-item .rename { font-size: 14px; }
+:is(.saved-item, .saved-drag-preview) .rename { font-size: 14px; }
 .saved-item .rename:hover { background: #e0f2fe; color: #0284c7; }
 .saved-item .edit:hover { background: #ede9fe; color: #7c3aed; }
 .sftp-path { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
@@ -1109,7 +1124,7 @@ button, input, select, textarea { font-family: inherit; }
 select.theme-select { max-width: 100%; }
 .sidebar { flex-shrink: 0; min-width: 0; }
 .sidebar-head { flex-shrink: 0; padding: 10px 12px; line-height: 1.4; }
-:is(.saved-item, .session-item) .sub { margin-top: 2px; }
+:is(.saved-item, .session-item, .saved-drag-preview) .sub { margin-top: 2px; }
 .session-list { min-height: 0; }
 .tabs { flex-shrink: 0; min-height: 37px; }
 .panes { min-width: 0; }
@@ -1225,15 +1240,16 @@ body.focus-workspace {
 .focus-workspace .saved-list { flex-basis: 43%; }
 .focus-workspace .saved-list-resizer { height: 5px; }
 .focus-workspace .saved-list-resizer::after { height: 1px; opacity: 1; background: var(--focus-line); }
-.focus-workspace :is(.saved-item, .session-item) { border: 1px solid var(--focus-rule); background: var(--panel); padding: 11px 8px; gap: 8px; margin-bottom: 7px; border-radius: 7px; }
+.focus-workspace :is(.saved-item, .session-item, .saved-drag-preview) { border: 1px solid var(--focus-rule); background: var(--panel); padding: 11px 8px; gap: 8px; margin-bottom: 7px; border-radius: 7px; }
 .focus-workspace :is(.saved-item, .session-item):hover { border-color: var(--focus-line); background: var(--hover); }
 .focus-workspace :is(.saved-item, .session-item).active { border-color: var(--focus-accent); background: var(--focus-soft); box-shadow: inset 2px 0 var(--focus-accent); }
 .focus-workspace :is(.saved-item, .session-item).drag-over { border-color: var(--focus-accent); box-shadow: 0 0 0 2px var(--focus-soft); }
-.focus-workspace :is(.saved-item, .session-item) .name { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; line-height: 1.5; }
-.focus-workspace :is(.saved-item, .session-item) .sub { font-family: Consolas, "Microsoft YaHei", monospace; font-size: 11px; line-height: 1.5; margin-top: 4px; }
+.focus-workspace :is(.saved-item, .session-item, .saved-drag-preview) .name { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; line-height: 1.5; }
+.focus-workspace :is(.saved-item, .session-item, .saved-drag-preview) .sub { font-family: Consolas, "Microsoft YaHei", monospace; font-size: 11px; line-height: 1.5; margin-top: 4px; }
 .focus-workspace .saved-item .actions { width: 0; opacity: 0; overflow: hidden; transition: width .12s, opacity .12s; }
 .focus-workspace .saved-item:is(:hover, :focus-within) .actions { width: 76px; opacity: 1; }
-.focus-workspace .saved-item :is(.rename, .edit, .del) { flex-shrink: 0; border: 0; padding: 0; background: transparent; }
+.focus-workspace :is(.saved-item, .saved-drag-preview) :is(.rename, .edit, .del) { flex-shrink: 0; border: 0; padding: 0; background: transparent; }
+.focus-workspace .saved-drag-preview .actions { width: 76px; }
 .focus-workspace .session-item .session-actions { display: flex; align-items: center; flex-shrink: 0; }
 .focus-workspace .session-item .session-actions button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; padding: 0; border: 1px solid var(--focus-rule); border-radius: 5px; background: var(--panel); color: var(--text); transition: background .13s, border-color .13s, color .13s; }
 .focus-workspace .session-item .session-actions .close { color: var(--danger); }
@@ -1248,7 +1264,38 @@ body.focus-workspace {
      回放卡 3 个、会话卡 4 个），自动布局会把 meta 塞进 6px 中列，文字被裁成单字符。
      统一保持 .session-item 的 flex 布局（meta min-width:0 省略号、session-actions 已 flex-shrink:0）。 */
 }
-.focus-workspace :is(.saved-item, .session-item) .drag-grip { flex-shrink: 0; width: 10px; padding: 0; letter-spacing: -3px; opacity: .45; }
+.focus-workspace :is(.saved-item, .session-item, .saved-drag-preview) .drag-grip { flex-shrink: 0; width: 10px; padding: 0; letter-spacing: -3px; opacity: .45; }
+/* 浮动卡片置于滚动容器外，位移不做过渡，避免拖动滞后。 */
+.saved-drag-preview {
+  position: fixed; left: 0; top: 0; z-index: 2147483601;
+  margin: 0; pointer-events: none; list-style: none; opacity: .30;
+  border-color: var(--primary); background: var(--panel-solid);
+  box-shadow: 0 3px 10px var(--shadow); transition: none;
+}
+.focus-workspace .saved-drag-preview {
+  margin: 0; border-color: var(--primary); background: var(--panel-solid);
+}
+.saved-drop-indicator {
+  position: fixed; z-index: 2147483602; height: 3px; pointer-events: none;
+  color: var(--focus-accent, var(--primary)); background: currentColor; border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--panel-solid);
+}
+.saved-drop-indicator[hidden] { display: none; }
+.saved-drop-indicator::before, .saved-drop-indicator::after {
+  content: ""; position: absolute; top: -2px; width: 7px; height: 7px;
+  border-radius: 50%; background: currentColor; box-shadow: 0 0 0 1px var(--panel-solid);
+}
+.saved-drop-indicator::before { left: 0; }
+.saved-drop-indicator::after { right: 0; }
+.saved-drop-label {
+  position: absolute; left: calc(100% + 12px); top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; gap: 4px; width: max-content; padding: 5px 8px;
+  border: 1px solid currentColor; border-radius: 5px; background: var(--panel-solid);
+  font: 12px/1.5 "Microsoft YaHei", sans-serif; white-space: nowrap;
+  box-shadow: 0 2px 8px var(--shadow);
+}
+.saved-drop-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.saved-drop-direction, .saved-drop-side { flex-shrink: 0; }
 .focus-workspace .session-item .dot { width: 6px; height: 6px; }
 .focus-workspace .sidebar-resizer, .focus-workspace .pane-resizer { width: 5px; }
 .focus-workspace :is(.sidebar-resizer, .pane-resizer)::after { width: 1px; left: 2px; background: var(--focus-line); }
