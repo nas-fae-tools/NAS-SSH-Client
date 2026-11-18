@@ -385,7 +385,8 @@ def port_owner(port):
 
 
 class API:
-    def __init__(self, data, tracker, target):
+    def __init__(self, data, tracker, target, timeout=0.6):
+        self.timeout = timeout
         from urllib.request import build_opener, ProxyHandler
         self.opener = build_opener(ProxyHandler({}))
         self.data, self.tracker, self.target = data, tracker, target
@@ -401,7 +402,7 @@ class API:
         if token:
             headers['X-Update-Token'] = token
         request = Request(origin + route, data=None if body is None else json.dumps(body).encode(), headers=headers)
-        with self.opener.open(request, timeout=5 if route == '/api/window/close' else 0.6) as response:
+        with self.opener.open(request, timeout=5 if route == '/api/window/close' else self.timeout) as response:
             payload = json.load(response)
         require(payload.get('ok') is True, '测试API返回失败')
         return payload.get('data', {})

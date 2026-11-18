@@ -151,7 +151,7 @@ def run_case(updater, case, old, baseline, digest, package, manifest, rollback):
                 process.terminate()
                 process.wait(timeout=10)
                 raise
-            api = API(data, tree, target)
+            api = API(data, tree, target, timeout=5)
             try:
                 installed = exercise(updater, api, tree, process, data, target, old, manifest, source, rollback)
                 require({p.split('?', 1)[0] for p in server.requests_seen} == set(server.payloads),
@@ -177,6 +177,11 @@ def run_case(updater, case, old, baseline, digest, package, manifest, rollback):
                     require(not tree.members() and not tree.errors, '进程跟踪或清理失败')
                 finally:
                     tree.close()
+        except Exception:
+            for path in [case / 'launch.log', data / 'nas-ssh-client.log', *data.glob('updates/handoff-*/update.log')]:
+                if path.is_file():
+                    print(f'{path.name} (tail):\n' + path.read_text(encoding='utf-8', errors='replace')[-6000:], flush=True)
+            raise
         finally:
             server.shutdown()
             worker.join()
