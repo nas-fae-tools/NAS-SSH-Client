@@ -1878,12 +1878,7 @@
       e && e.preventDefault();
       try { window.pywebview.api.window_toggle_maximize(); } catch (err) {}
     };
-    const titleDrag = document.getElementById("titlebar-drag");
-    if (titleDrag) titleDrag.addEventListener("dblclick", doToggleMax);
-    if (titlebarEl) {
-      // 标题栏空白处双击也触发（drag-region 不影响 dblclick）
-      titlebarEl.addEventListener("dblclick", doToggleMax);
-    }
+    if (titlebarEl) titlebarEl.addEventListener("dblclick", doToggleMax);
 
     // 根据最大化状态切换按钮图标（▢ 方框 = 可最大化；🗗/⤢ 双框 = 可还原）
     function setMaxIcon(maximized) {
@@ -2012,7 +2007,7 @@
     }
 
     document.addEventListener("pointermove", (e) => {
-      if (resizing) return;
+      if (resizing || dragging) return;
       if (savedDrag && savedDrag.active) return;
       const d = hitDir(e.clientX, e.clientY);
       if (d) {
@@ -2022,17 +2017,7 @@
       }
     });
 
-    // ── v1.42 窗口拖动 + 边缘缩放（统一自研，彻底摆脱 pywebview 拖动） ──
-    // 历史教训：pywebview 的 JS 拖动（customize.js 的 mousemove → window.move()）在本机
-    // WebView2 上不可靠——v1.40/1.41 实测无法移动窗口；v1.35~v1.41 期间靠"放行 pywebview
-    // 拖动"的方案全部失败。现改用与边缘缩放同一套久经验证的路径：
-    //   前端 mousedown 记录 GetWindowRect 基准 → mousemove 算目标几何 →
-    //   后端 resize_from_edge（ctypes SetWindowPos）一次性设完整外框。
-    // 规则（与 Windows 原生习惯一致）：
-    //   - 标题栏（非按钮、非边缘 8px）→ 拖动窗口
-    //   - 视口边缘 8px / 四角（含标题栏顶边）→ 缩放
-    //   - 标题栏按钮 → 放行（click 等正常触发）
-    // 两种场景都 stopPropagation 阻断 pywebview 的 JS 拖动，杜绝机制打架。
+    // 鼠标标题栏拖动只向 Windows 交接一次。边缘缩放和触控输入保留几何路径。
     let dragging = false;
     let dragStartSX = 0, dragStartSY = 0;
     let dragBaseX = 0, dragBaseY = 0, dragW = 0, dragH = 0;
@@ -2077,55 +2062,48 @@
         resizeReady = true;
         document.body.style.cursor = CURSORS[d] || "default";
       } else {
-        // ── 标题栏拖动（v1.42 自研）──
+        // 单击与双击无需读取几何或还原最大化窗口。
         dragging = true;
-        dragPrepared = false; dragPreparing = false;
+        dragPrepared = dragPreparing = false;
         dragStartSX = e.screenX; dragStartSY = e.screenY;
-        try {
-          // 指针捕获：拖出窗口边界后 mousemove 仍持续送达，拖动不中断
-          if (e.target.setPointerCapture && e.pointerId !== undefined) {
-            try { e.target.setPointerCapture(e.pointerId); } catch (err) {}
-          }
-          // v1.87：mousedown 只取当前几何作基准，不做最大化还原——
-          // 还原改到 mousemove 首次超阈值时走 window_drag_prepare（光标锚定），
-          // 避免单击标题栏就触发还原（Windows 惯例：点击不还原，拖动才还原）
-          const g = await winGetGeometry();
-          if (!dragging || gesture !== currentGesture) return;
-          dragBaseX = g.x || 0; dragBaseY = g.y || 0;
-          dragW = g.w || window.innerWidth; dragH = g.h || window.innerHeight;
-        } catch (e2) {
-          dragging = false;
-          return;
-        }
-        document.body.style.cursor = "default";
       }
     }, true);  // capture：先于 pywebview 在 body(bubble) 上的拖动监听触发
 
-    document.addEventListener("pointermove", (e) => {
+    document.addEventListener("pointermove", async (e) => {
+      if (!activePointer || activePointer.id !== e.pointerId) return;
       if (dragging) {
-        // v1.87：未准备阶段——位移超过阈值才算真实拖动，此时才做最大化还原锚定
+        if (dragPreparing) return;
         if (!dragPrepared) {
           if (Math.hypot(e.screenX - dragStartSX, e.screenY - dragStartSY) < 4) return;
-          dragPrepared = true; dragPreparing = true;
-          const ev = e;
-          (async () => {
+          const currentGesture = gesture;
+          dragPreparing = true;
+          if (e.pointerType === "mouse") {
+            // WebView2 relinquishes its capture before Win32 claims the mouse.
+            activePointer.handoff = true;
+            if (activePointer.target.hasPointerCapture(e.pointerId)) {
+              activePointer.target.releasePointerCapture(e.pointerId);
+            }
             try {
-              {
-                const g2 = await winDragPrepare();
-                if (dragging && g2 && g2.w
-                    && (g2.x !== dragBaseX || g2.y !== dragBaseY || g2.w !== dragW || g2.h !== dragH)) {
-                  // 最大化 → 已还原：以还原几何为新基准，拖动起点重置为当前光标
-                  dragBaseX = g2.x || 0; dragBaseY = g2.y || 0;
-                  dragW = g2.w || window.innerWidth; dragH = g2.h || window.innerHeight;
-                  dragStartSX = ev.screenX; dragStartSY = ev.screenY;
-                }
-              }
-            } catch (e3) {}
-            dragPreparing = false;
-          })();
+              const result = await winHttp("/api/window/title_drag");
+              if (currentGesture !== gesture) return;
+              if (result.queued) { cancelWindowGesture(); return; }
+            } catch (_) { /* 旧后端或系统接口不可用时走几何拖动。 */ }
+            if (currentGesture !== gesture) return;
+            activePointer.handoff = false;
+            try { activePointer.target.setPointerCapture(e.pointerId); } catch (_) {}
+          }
+          if (currentGesture !== gesture) return;
+          try {
+            const g = await winDragPrepare();
+            if (currentGesture !== gesture) return;
+            dragBaseX = g.x; dragBaseY = g.y;
+            dragW = g.w; dragH = g.h;
+            dragStartSX = e.screenX; dragStartSY = e.screenY;
+            dragPrepared = true;
+          } catch (_) { if (currentGesture === gesture) cancelWindowGesture(); }
+          if (currentGesture === gesture) dragPreparing = false;
           return;
         }
-        if (dragPreparing) return;   // 准备中（await 往返）：本帧不动，防旧基准外发
         const nx = dragBaseX + (e.screenX - dragStartSX);
         const ny = dragBaseY + (e.screenY - dragStartSY);
         if (dragRaf === null) dragRaf = requestAnimationFrame(() => sendDragMove(nx, ny));
@@ -2153,10 +2131,12 @@
       document.body.style.cursor = "";
       releaseWindowPointer();
     }
-    document.addEventListener("pointercancel", cancelWindowGesture);
+    document.addEventListener("pointercancel", e => {
+      if (activePointer && activePointer.id === e.pointerId) cancelWindowGesture();
+    });
     window.addEventListener("blur", cancelWindowGesture);
     document.addEventListener("lostpointercapture", e => {
-      if (activePointer && activePointer.id === e.pointerId) cancelWindowGesture();
+      if (activePointer && !activePointer.handoff && activePointer.id === e.pointerId) cancelWindowGesture();
     });
     document.addEventListener("wheel", e => {
       if (resizing || dragging || e.target.closest(".window-resize-edge")) {
@@ -2164,6 +2144,7 @@
       }
     }, { capture: true, passive: false });
     document.addEventListener("pointerup", (e) => {
+      if (!activePointer || activePointer.id !== e.pointerId) return;
       ++gesture;
       releaseWindowPointer();
       if (dragging) {

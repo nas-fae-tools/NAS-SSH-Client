@@ -732,7 +732,8 @@ def _restore_for_drag() -> dict | None:
         ctypes.windll.user32.SetWindowLongW(hwnd_i, GWL_STYLE, _get_window_style(hwnd) & ~_SW_MAXIMIZE)
         _apply_geometry(hwnd_i, x, y, w, h)
         _persist_ui_state({"window": {"maximized": False}})
-        _notify_max_state(False)
+        # 此处也运行于 WinForms UI 回调；同步 evaluate_js 会等待同一线程。
+        threading.Thread(target=_notify_max_state, args=(False,), daemon=True).start()
         return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
     except Exception:  # noqa: BLE001
         return None
@@ -943,6 +944,42 @@ class WindowApi:
     def cancel_window_close(self, token=None) -> dict:
         """取消关闭仅清除确认请求，不触碰 SSH 会话。"""
         return _cancel_window_close(token)
+
+    def queue_title_drag(self) -> bool:
+        """在拥有主窗的 UI 线程进入系统移动循环，HTTP 和 SSH 事件循环立即返回。"""
+        try:
+            from System import Action
+            form = webview.windows[0].native
+            hwnd = _get_main_hwnd()
+            if not hwnd or form is None or not form.IsHandleCreated or form.Handle.ToInt64() != hwnd:
+                return False
+            user32 = ctypes.windll.user32
+
+            def begin():
+                try:
+                    # 请求排队期间可能已松手或切到另一程序。检查真实主键（含左右键互换）。
+                    button = 0x02 if user32.GetSystemMetrics(23) else 0x01  # SM_SWAPBUTTON
+                    def still_pressed():
+                        return (user32.GetForegroundWindow() == hwnd
+                                and bool(user32.GetAsyncKeyState(button) & 0x8000))
+                    if not still_pressed():
+                        return
+                    _restore_for_drag()
+                    pt = ctypes.wintypes.POINT()
+                    if not user32.GetCursorPos(ctypes.byref(pt)) or not still_pressed():
+                        return
+                    pos = (pt.x & 0xffff) | ((pt.y & 0xffff) << 16)
+                    user32.ReleaseCapture()
+                    # 在同一 UI 回调中立即接管，包含负坐标副屏的光标位置。
+                    user32.SendMessageW(hwnd, 0x00A1, 2, pos)  # WM_NCLBUTTONDOWN, HTCAPTION
+                except Exception as exc:
+                    boot_log(f"系统标题栏拖动失败：{exc!r}")
+
+            form.BeginInvoke(Action(begin))
+            return True
+        except Exception as exc:
+            boot_log(f"系统标题栏拖动不可用：{exc!r}")
+            return False
 
     def window_start_drag(self) -> None:
         """由前端在 mousedown 回调中调用，触发系统原生窗口移动循环。
@@ -1417,6 +1454,12 @@ async def api_window_drag_prepare_http(request: web.Request) -> web.Response:
         return web.json_response({"ok": True, "data": WindowApi().window_drag_prepare()})
     except Exception as e:  # noqa: BLE001
         return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_title_drag_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    return web.json_response({"ok": True, "data": {"queued": WindowApi().queue_title_drag()}})
 
 
 async def api_window_resize_http(request: web.Request) -> web.Response:
@@ -2742,6 +2785,7 @@ def build_app() -> web.Application:
     # 窗口按钮全灭），改走本地 HTTP（页面本身由该服务器服务，永远可用）。仅本机可调。
     for _wname, _wh in (("geometry", api_window_geometry_http),
                         ("drag_prepare", api_window_drag_prepare_http),
+                        ("title_drag", api_window_title_drag_http),
                         ("resize", api_window_resize_http),
                         ("minimize", api_window_minimize_http),
                         ("maximize_toggle", api_window_maximize_http),
@@ -3443,7 +3487,7 @@ def main() -> None:
                 min_size=(900, 600),
                 text_select=True,
                 frameless=True,
-                easy_drag=False,  # 关闭整窗拖拽，仅 .pywebview-drag-region（标题栏）可拖
+                easy_drag=False,  # 标题栏由应用交给 Windows 移动循环
                 js_api=WindowApi(),
             )
             if window is not None:
