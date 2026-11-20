@@ -2035,10 +2035,12 @@ async def api_termsnap_text(request: web.Request) -> web.Response:
     host = request.query.get("host", "")
     name = request.query.get("name", "")
     try:
-        raw = term_snapshot.read_raw(SNAP_ROOT, host, name)
+        lines = await _snap_read_job(term_snapshot.get_text_lines, SNAP_ROOT, host, name)
     except FileNotFoundError:
         return json_err("快照不存在", code=404)
-    return web.json_response({"ok": True, "text": term_snapshot.to_text(raw)})
+    except ValueError as e:
+        return json_err(str(e))
+    return web.json_response({"ok": True, "text": "\n".join(lines)})
 
 
 async def api_termsnap_toggle(request: web.Request) -> web.Response:
@@ -2130,7 +2132,7 @@ async def api_termsnap_export(request: web.Request) -> web.Response:
     if not dest:
         return json_err("缺少保存路径")
     try:
-        written = term_snapshot.export_to(SNAP_ROOT, host, name, dest)
+        written = await _snap_read_job(term_snapshot.export_to, SNAP_ROOT, host, name, dest)
     except FileNotFoundError:
         return json_err("快照不存在", code=404)
     except Exception as e:  # noqa: BLE001
@@ -2158,7 +2160,7 @@ async def api_termsnap_npp_open(request: web.Request) -> web.Response:
     safe_name = re.sub(r"[^\w.-]", "_", name)[:60]
     dest = Path(os.environ.get("TEMP", ".")) / f"ugreen-ssh-snapshot-{safe_label}-{safe_name}.txt"
     try:
-        written = term_snapshot.export_to(SNAP_ROOT, host, name, str(dest))
+        written = await _snap_read_job(term_snapshot.export_to, SNAP_ROOT, host, name, str(dest))
     except FileNotFoundError:
         return json_err("快照不存在", code=404)
     except Exception as e:  # noqa: BLE001

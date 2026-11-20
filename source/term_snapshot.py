@@ -13,6 +13,7 @@ import json
 import os
 import re
 import time
+from terminal_transcript import transcript
 import regex as text_regex
 from pathlib import Path
 
@@ -21,11 +22,6 @@ KEEP_DAYS = 30
 DEFAULT_CAP_GB = 10
 DEFAULT_CAP_BYTES = DEFAULT_CAP_GB * 1024 * 1024 * 1024  # 默认容量上限 10 GB（可配置）
 MAX_SEG_BYTES = 256 * 1024 * 1024         # 单段超 256MB 强制封段（异常灌屏保护）
-
-_CSI_RE = re.compile(rb"\x1b\[[0-9;?<=>! ]*[ -/]*[@-~]")
-_OSC_RE = re.compile(rb"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_ESC_RE = re.compile(rb"\x1b[@-Z\\-_]")
-_CTRL_RE = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")  # 保留 \n(\x0a) 与 \t(\x09)
 
 _META_NAME = "_meta.json"
 
@@ -461,12 +457,11 @@ def read_raw(root: Path, host: str, name: str) -> bytes:
 
 
 def to_text(raw: bytes) -> str:
-    b = _CSI_RE.sub(b"", raw)
-    b = _OSC_RE.sub(b"", b)
-    b = _ESC_RE.sub(b"", b)
-    b = _CTRL_RE.sub(b"", b)
-    # v2.22.1: UTF-8 优先/GBK 回退混合解码（GBK 序列不含 ESC，清洗后再修正安全）
-    return _smart_utf8(b).decode("utf-8", "replace")
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        text = '\n'.join(_smart_utf8(line).decode('utf-8') for line in raw.split(b'\n'))
+    return transcript(text)
 
 
 def _gbk_run(b: bytes, start: int):
@@ -593,12 +588,31 @@ def get_lines(root: Path, host: str, name: str):
     return lines, len(lines)
 
 
+# Only retain a small number of rendered transcripts. The raw API keeps its own
+# physical lines since the two kinds of line numbers now intentionally differ.
+_text_cache = {}
+
+
+def get_text_lines(root, host, name):
+    path = root / _safe_name(host) / _safe_name(name)
+    stat = path.stat()
+    key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
+    cached = _text_cache.get(key)
+    if cached is None:
+        cached = to_text(read_raw(root, host, name)).split('\n')
+        if len(_text_cache) >= 2:
+            _text_cache.clear()
+        _text_cache[key] = cached
+    return cached
+
+
 def text_page(root: Path, host: str, name: str, start=0, count=1000) -> dict:
-    """显示与搜索使用同一种 ANSI 清洗、编码和行号；不执行终端控制序列。"""
-    lines, total = get_lines(root, host, name)
+    """显示、搜索、导出共用还原后的逻辑文本与行号。"""
+    lines = get_text_lines(root, host, name)
+    total = len(lines)
     last_page = max(0, (total - 1) // count) * count
     start = last_page if start < 0 else min(start, last_page)
-    return {"lines": [to_text(ln) for ln in lines[start:start + count]],
+    return {"lines": lines[start:start + count],
             "start": start, "total_lines": total}
 
 
@@ -617,17 +631,17 @@ def search(root: Path, host: str, name: str, q: str, regex: bool = False,
                                 0 if case_sensitive else text_regex.IGNORECASE)
     except text_regex.error as e:
         raise ValueError(f"正则表达式无效：{e}") from e
-    lines, total_lines = get_lines(root, host, name)
+    lines = get_text_lines(root, host, name)
+    total_lines = len(lines)
     hits, matches = [], []
     hit_total = match_total = 0
     deadline = time.monotonic() + timeout
     if q:
         try:
-            for i, raw in enumerate(lines):
+            for i, line in enumerate(lines):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError
-                line = to_text(raw)
                 found = False
                 for match in rx.finditer(line, timeout=remaining, concurrent=True):
                     if time.monotonic() > deadline:
