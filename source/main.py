@@ -733,7 +733,7 @@ def _restore_for_drag() -> dict | None:
         _apply_geometry(hwnd_i, x, y, w, h)
         _persist_ui_state({"window": {"maximized": False}})
         # 此处也运行于 WinForms UI 回调；同步 evaluate_js 会等待同一线程。
-        threading.Thread(target=_notify_max_state, args=(False,), daemon=True).start()
+        _notify_max_state(False)
         return {"x": int(x), "y": int(y), "w": int(w), "h": int(h)}
     except Exception:  # noqa: BLE001
         return None
@@ -2991,12 +2991,31 @@ def _on_window_restored() -> None:
 
 
 def _notify_max_state(maximized: bool) -> None:
-    """把最大化状态推给前端，切换标题栏按钮图标。"""
+    """Schedule the title-bar icon without waiting for the window's message loop."""
+    js = f"(window.__setMaxIcon && window.__setMaxIcon({str(maximized).lower()}));"
     try:
-        js = f"(window.__setMaxIcon && window.__setMaxIcon({str(maximized).lower()}));"
-        webview.windows[0].evaluate_js(js)
-    except Exception:  # noqa: BLE001
-        pass
+        window = webview.windows[0]
+        if os.name != "nt":
+            window.evaluate_js(js)
+            return
+        from System import Action
+        form = window.native
+        if form is None or form.IsDisposed or not form.IsHandleCreated:
+            return
+
+        def update_icon():
+            try:
+                if not form.IsDisposed:
+                    # WebView2's completion also runs on this UI thread. The icon
+                    # has no return value; never wait on this task from WndProc.
+                    form.browser.webview.ExecuteScriptAsync(js)
+            except Exception:
+                pass  # The window may have closed since BeginInvoke.
+
+        form.BeginInvoke(Action(update_icon))
+    except Exception:
+        pass  # An icon update is optional during startup and shutdown.
+
 
 
 _close_lock = threading.Lock()
@@ -3418,24 +3437,29 @@ def main() -> None:
                         ctypes.wintypes.WPARAM,
                         ctypes.wintypes.LPARAM,
                     )
-                    state = {"was_max": False}
 
                     def _taskbar_wndproc(hwnd, msg, wParam, lParam):
                         if msg == WM_SYSCOMMAND:
                             cmd = wParam & 0xFFF0
                             if cmd == SC_MINIMIZE:
                                 try:
-                                    state["was_max"] = _is_workarea_maximized()
-                                    webview.windows[0].minimize()
+                                    ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
                                 except Exception:
                                     pass
                                 return 0
                             if cmd == SC_RESTORE:
                                 try:
-                                    if state["was_max"]:
-                                        _maximize_to_workarea()
+                                    user32 = ctypes.windll.user32
+                                    was_max = _is_workarea_maximized()
+                                    if user32.IsIconic(hwnd):
+                                        # Clear the minimized state before positioning the window.
+                                        user32.ShowWindow(hwnd, SW_RESTORE)
+                                        if was_max:
+                                            _maximize_to_workarea()
+                                    elif was_max:
+                                        _restore_normal_geometry()
                                     else:
-                                        webview.windows[0].restore()
+                                        user32.ShowWindow(hwnd, SW_RESTORE)
                                 except Exception:
                                     pass
                                 return 0

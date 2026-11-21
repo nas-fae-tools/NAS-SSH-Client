@@ -60,6 +60,8 @@ def load_hook(user32, kernel32):
         '_get_window_style': lambda hwnd: user32.GetWindowLongW(hwnd, -16),
         '_is_workarea_maximized': lambda: False,
         '_maximize_to_workarea': Mock(),
+        '_restore_normal_geometry': Mock(),
+        'SW_RESTORE': 9,
         'webview': SimpleNamespace(windows=[SimpleNamespace(minimize=Mock(), restore=Mock())]),
         'boot_log': Mock(),
     }
@@ -112,6 +114,8 @@ class FakeUser32:
         self.SetWindowLongW = Mock(return_value=1)
         self.SetWindowLongPtrW = FakeSetter(self)
         self.CallWindowProcW = Mock(return_value=73)
+        self.ShowWindow = Mock()
+        self.IsIconic = Mock(return_value=True)
 
     @staticmethod
     def _text(text, buffer):
@@ -135,6 +139,46 @@ class TaskbarHookTests(unittest.TestCase):
         self.assertIsNone(current)
         self.assertEqual(installed, {})
         self.assertFalse(any('已安装' in str(call) for call in self.env['boot_log'].call_args_list))
+
+    def test_restore_from_iconic_preserves_maximized_geometry(self):
+        self.env['_is_workarea_maximized'] = lambda: True
+        order = []
+        self.user.ShowWindow.side_effect = lambda h, cmd: order.append((h, cmd))
+        self.env['_maximize_to_workarea'].side_effect = lambda: order.append('workarea')
+        self.install()
+        wndproc = self.state()[0]
+        self.assertEqual(wndproc(101, 0x112, 0xF020, 0), 0)
+        self.assertEqual(wndproc(101, 0x112, 0xF120, 0), 0)
+        self.assertEqual(order, [(101, 6), (101, 9), 'workarea'])
+
+    def test_restore_works_after_titlebar_minimize_and_from_normal(self):
+        self.install()
+        wndproc = self.state()[0]
+        self.assertEqual(wndproc(101, 0x112, 0xF120, 0), 0)
+        self.user.ShowWindow.assert_called_once_with(101, 9)
+        self.env['_maximize_to_workarea'].assert_not_called()
+        self.env['_is_workarea_maximized'] = lambda: True
+        self.user.IsIconic.return_value = False
+        self.assertEqual(wndproc(101, 0x112, 0xF120, 0), 0)
+        self.env['_restore_normal_geometry'].assert_called_once_with()
+
+    def test_icon_update_queued_without_waiting_for_script_completion(self):
+        import sys
+        from unittest.mock import patch
+        source = ast.parse(MAIN.read_text(encoding='utf-8'))
+        notify = next(n for n in source.body if getattr(n, 'name', None) == '_notify_max_state')
+        form = Mock(IsHandleCreated=True, IsDisposed=False)
+        window = SimpleNamespace(native=form, evaluate_js=Mock(side_effect=AssertionError('synchronous bridge')))
+        env = {'os': SimpleNamespace(name='nt'), 'webview': SimpleNamespace(windows=[window])}
+        exec(compile(ast.Module(body=[notify], type_ignores=[]), str(MAIN), 'exec'), env)
+        with patch.dict(sys.modules, {'System': SimpleNamespace(Action=lambda cb: cb)}):
+            env['_notify_max_state'](True)
+        form.browser.webview.ExecuteScriptAsync.assert_not_called()
+        callback, = form.BeginInvoke.call_args.args
+        callback()
+        form.browser.webview.ExecuteScriptAsync.assert_called_once()
+        window.evaluate_js.assert_not_called()
+        self.assertFalse(form.browser.webview.ExecuteScriptAsync.return_value.mock_calls)
 
     def test_repeated_loaded_installs_same_hwnd_only_once(self):
         self.install()
