@@ -266,16 +266,16 @@ async function main() {
     await search('ERROR',3);
     await p.waitForFunction(() => !document.querySelector('#toasts .toast'),null,{timeout:22000});
     await p.screenshot({path:path.join(output,'record-search-v223.png')});
-    await check('bcache removed; three remaining modules open and back returns', async () => {
+    await check('four storage modules open and back returns; legacy bcache routes stay unused', async () => {
       await p.locator('.session-item[data-sid="fixture-a"] .name').click();
       await p.locator('#tab-tool').click();
-      assert.deepEqual(await p.locator('#tool-body .tool-module-card').evaluateAll(es=>es.map(e=>e.dataset.module)),['snapshot','btrfs','volscan']);
-      for(const module of ['snapshot','btrfs','volscan']) {
+      assert.deepEqual(await p.locator('#tool-body .tool-module-card').evaluateAll(es=>es.map(e=>e.dataset.module)),['snapshot','btrfs','recovery','volscan']);
+      for(const module of ['snapshot','btrfs','recovery','volscan']) {
         await p.locator(`[data-module="${module}"]`).click();
         assert(await p.locator('#tool-back').isVisible()); await p.locator('#tool-back').click();
-        assert.equal(await p.locator('#tool-body .tool-module-card').count(),3);
+        assert.equal(await p.locator('#tool-body .tool-module-card').count(),4);
       }
-      assert(!requests.some(s=>s.includes('bcache')));
+      assert(!requests.some(s=>/\/api\/bcache\/(?!recovery(?:\?|$))/.test(s)));
     });
     report.errors=f.evidence.pageErrors; assert.deepEqual(report.errors,[]);
     report.sshInputs=f.evidence.inputs.length;

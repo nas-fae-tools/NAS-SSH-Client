@@ -145,7 +145,8 @@ async function fixture(options = {}) {
         if (resize.type === 'resize') { evidence.resizes.push({ sid, cols: resize.cols, rows: resize.rows }); return; }
       } catch (_) {}
       evidence.inputs.push({ sid, data });
-      socket.send(Buffer.from(data));
+      if (options.terminalEcho) options.terminalEcho(socket, data);
+      else socket.send(Buffer.from(data));
     });
   });
   const key = conn => `${conn.host}:${conn.port}:${conn.username}`;
@@ -982,9 +983,9 @@ async function main() {
       }
       await page.locator('#tab-device').focus(); await page.keyboard.press('Enter'); await visible(page, '#body-device');
       await page.click('#tab-tool'); await visible(page, '#body-tool'); await hidden(page, '#body-device');
-      assert.equal(await page.locator('.tool-module-card').count(), 3);
+      assert.equal(await page.locator('.tool-module-card').count(), 4);
       await page.locator('.tool-module-card[data-module="snapshot"]').click(); await visible(page, '#tool-back');
-      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 3);
+      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 4);
       await page.click('#tab-sftp');
       await page.click('#btn-services'); await visible(page, '#services-modal'); await page.click('#services-check');
       await page.waitForFunction(() => document.getElementById('services-summary').textContent.includes('未检测到'));

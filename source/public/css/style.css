@@ -1539,3 +1539,59 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 :is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .snap-live { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 :is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .dot.snap-dot { background: var(--warn); }
 :is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .dot.snap-dot-live { background: var(--ok); }
+
+/* Bcache recovery uses the same volume card throughout the workflow. */
+#body-tool.rc-view .tool-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+#body-tool.rc-view #tool-title { font-size:19px; line-height:1.35; }
+#body-tool.rc-view #tool-subtitle { display:none; }
+#body-tool.rc-view #tool-detect { width:auto; min-height:30px; padding:4px 10px; flex:none; }
+#body-tool.rc-view #tool-detect::before { content:'↻'; margin-right:5px; }
+.rc-view { --rc-green:#176741; --rc-green-bg:#e3f5eb; --rc-blue:#205f96; --rc-blue-bg:#e3effa; --rc-amber:#734708; --rc-amber-bg:#fff0cc; --rc-red:#a32c3d; --rc-red-bg:#fce7ea; }
+:is([data-theme=dark],[data-theme=carbonfox],[data-theme=kanagawa],[data-theme=obsidian],[data-theme=rosepine]) .rc-view { --rc-green:#8ae5b0; --rc-green-bg:#19372a; --rc-blue:#a6d5ff; --rc-blue-bg:#233849; --rc-amber:#f0ce8c; --rc-amber-bg:#3c3020; --rc-red:#ffadb4; --rc-red-bg:#40252b; }
+.rc-stack { display:grid; gap:10px; min-width:0; font:14px/1.5 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif; color:var(--text); }
+.rc-pool,.rc-heading,.rc-foot,.rc-actions,.rc-progress { display:flex; align-items:center; gap:8px; }
+.rc-pool,.rc-heading,.rc-foot { justify-content:space-between; }
+.rc-pool { padding:2px 2px 0; flex-wrap:wrap; overflow-wrap:anywhere; }
+.rc-pool strong { font-weight:600; } .rc-pool span,.rc-foot,.rc-note,.rc-location span,.rc-metrics span,.rc-details dt { color:var(--muted); font-size:13px; }
+.rc-card { min-width:0; border:1px solid var(--border); border-radius:9px; background:var(--hover); padding:13px 14px; overflow-wrap:anywhere; }
+.rc-heading { align-items:flex-start; } .rc-heading h3 { margin:0; color:var(--text); font-size:19px; font-weight:600; line-height:1.35; }
+.rc-badge { display:inline-flex; align-items:center; gap:5px; flex:none; font-size:12px; font-weight:600; border-radius:24px; line-height:20px; padding:2px 8px; white-space:nowrap; }
+.rc-badge i { font:700 11px/14px 'Segoe UI Symbol','Segoe UI',sans-serif; text-align:center; width:14px; height:14px; border-radius:50%; color:var(--rc-surface); background:var(--rc-ink); }
+.rc-good { --rc-ink:var(--rc-green); --rc-surface:var(--rc-green-bg); } .rc-active { --rc-ink:var(--rc-blue); --rc-surface:var(--rc-blue-bg); } .rc-attention { --rc-ink:var(--rc-amber); --rc-surface:var(--rc-amber-bg); } .rc-error { --rc-ink:var(--rc-red); --rc-surface:var(--rc-red-bg); } .rc-neutral { --rc-ink:var(--text); --rc-surface:var(--panel-2); }
+.rc-badge { color:var(--rc-ink); background:var(--rc-surface); }
+.rc-metrics { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:8px; margin-top:13px; }
+.rc-metrics>div,.rc-location { display:grid; gap:3px; }
+.rc-metrics strong { font-size:26px; line-height:1.2; font-weight:600; font-variant-numeric:tabular-nums; } .rc-metrics strong small { color:var(--muted); font-size:14px; font-weight:500; }
+.rc-card code { color:var(--text); font:14px/1.5 Consolas,'Cascadia Mono',monospace; white-space:normal; overflow-wrap:anywhere; }
+.rc-note,.rc-alert,.rc-location,.rc-actions,.rc-progress { margin:10px 0 0; }
+.rc-alert { color:var(--rc-red); border-inline-start:2px solid currentColor; padding-inline-start:9px; }
+.rc-progress progress { flex:1; min-width:0; height:9px; accent-color:var(--primary); } .rc-progress span { font-variant-numeric:tabular-nums; }
+.rc-actions { flex-wrap:wrap; } .rc-delete { border-top:1px solid var(--border); padding-top:9px; justify-content:space-between; }
+.rc-delete label { display:inline-flex; align-items:center; gap:5px; font-size:13px; } .rc-delete input { margin:0; }
+.rc-foot { align-items:baseline; border-top:1px solid var(--border); margin-top:11px; padding-top:8px; flex-wrap:wrap; }
+.rc-foot { position:relative; display:block; }
+.rc-foot>span { position:absolute; top:12px; left:0; pointer-events:none; }
+.rc-foot .rc-details { width:100%; }
+.rc-details summary { display:block; min-height:28px; padding:3px 0; text-align:right; list-style:none; }
+.rc-details summary::-webkit-details-marker { display:none; }
+.rc-details summary::before { content:'▸'; margin-right:5px; }
+.rc-details[open] summary::before { content:'▾'; }
+.rc-details:not([open]) .rc-open-label,.rc-details[open] .rc-closed-label { display:none; }
+.rc-details summary { cursor:pointer; color:var(--text); } .rc-details summary:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+.rc-details dl { margin:8px 0 0; } .rc-details dl>div+div { margin-top:6px; } .rc-details dd { margin:0; } .rc-details code { font-size:13px; }
+.rc-actions .btn:disabled { opacity:.5; cursor:not-allowed; }
+.rc-delete label:has(input:disabled) { color:var(--muted); }
+
+/* Final verified mount and the gated data confirmation are distinct at a glance. */
+.rc-readonly { display:grid; gap:4px; padding:10px 12px; margin:10px 0; border-radius:6px; border-inline-start:3px solid var(--rc-green); background:var(--rc-green-bg); }
+.rc-readonly strong { color:var(--rc-green); font-size:16px; line-height:1.4; }
+.rc-readonly code { color:var(--rc-green); font-size:15px; }
+.rc-manual-mount { border-inline-start-color:var(--rc-amber); background:var(--rc-amber-bg); }
+.rc-manual-mount strong { color:var(--rc-amber); }
+.rc-manual-mount span { color:var(--text); font-size:14px; }
+.rc-locked { flex:1 0 100%; font-size:12px; color:var(--muted); }
+.rc-locked b { display:inline-block; margin-right:6px; padding:1px 6px; border:1px solid var(--border); border-radius:4px; color:var(--text); }
+.rc-delete label:has(input:disabled) { cursor:not-allowed; }
+
+/* Plain Readline paste echo inherits the active terminal theme. */
+#term-host .xterm-rows .term-paste-echo { color:inherit !important; background-color:transparent !important; }

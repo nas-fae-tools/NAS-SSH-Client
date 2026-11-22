@@ -21,7 +21,14 @@ LEGACY_THEME_SCOPE = (':is([data-theme="carbonfox"],[data-theme="kanagawa"],'
                    '[data-theme="obsidian"],[data-theme="porcelain"]) ')
 NEW_THEME_SCOPE = LEGACY_THEME_SCOPE.replace(']) ', '],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) ')
 SOFT_THEME_ROOTS = {'[data-theme="linen"]', '[data-theme="mist"]', '[data-theme="sage"]'}
+# Component-local tokens must not change the legacy theme defaults.
+RECOVERY_TOKEN_SCOPES = {
+    '.rc-view', ':is([data-theme=dark],[data-theme=carbonfox],[data-theme=kanagawa],'
+    '[data-theme=obsidian],[data-theme=rosepine]) .rc-view',
+    '.rc-good', '.rc-active', '.rc-attention', '.rc-error', '.rc-neutral',
+}
 FEATURE_BUTTON_RULES = {
+    '.rc-actions .btn:disabled': {'opacity': '.5', 'cursor': 'not-allowed'},
     '#body-tool .tool-actions > .btn:not(.ibtn)': {'flex': '1 1 160px', 'white-space': 'normal'},
     '.snap-headbar .btn': {'white-space': 'nowrap', 'flex-shrink': '0'},
     '.snap-headbar .btn.on': {'border-color': 'var(--primary)',
@@ -335,10 +342,14 @@ class DownloadHighlightTests(unittest.TestCase):
         # dark/light 与 git HEAD 的逐项比较由 test_ui_themes 单独锁定。
         # New soft palettes have separate contrast/persistence tests. Preserve the
         # reviewed eight-theme digest after removing only the three new scopes.
+        component_tokens = [(selector, name) for selector, declarations in self.legacy_rules
+                            if selector in RECOVERY_TOKEN_SCOPES for name in declarations if name.startswith('--')]
+        self.assertEqual({selector for selector, _ in component_tokens}, RECOVERY_TOKEN_SCOPES)
+        self.assertTrue(all(name.startswith('--rc-') for _, name in component_tokens))
         themes = [(legacy_theme_selector(selector), {name: value for name, value in declarations.items()
                               if name.startswith('--')})
                   for selector, declarations in self.legacy_rules
-                  if any(name.startswith('--') for name in declarations) and selector not in SOFT_THEME_ROOTS]
+                  if any(name.startswith('--') for name in declarations) and selector not in SOFT_THEME_ROOTS | RECOVERY_TOKEN_SCOPES]
         self.assertEqual(len(themes), 10)
         self.assertEqual(digest(themes),
                          '6e5a500055a3c3b0e2de23fc2e33f3856ad1aa8f3568c70a16700fad9c9a90ba')
