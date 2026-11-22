@@ -57,6 +57,7 @@ const TermMgr = (() => {
   }
 
   function connectWs(s, sid) {
+    s.pasteAppearance.clear();
     const ws = new WebSocket(`/ws/terminal?sid=${encodeURIComponent(sid)}`);
     ws.binaryType = "arraybuffer";
     s.ws = ws;
@@ -111,6 +112,7 @@ const TermMgr = (() => {
     //（v1.90「编辑连接信息」首次触发该场景，表现为保存后终端一直重连）。
     ws.onclose = () => {
       if (s.ws !== ws) return;
+      s.pasteAppearance.clear();
       onWsClose(s, sid);
       // v2.22.13: 会话结束 → 刷新会话记录列表（"记录中"绿标待后台收尾完成后由轮询去除）
       setTimeout(() => { if (window.SnapMgr) { try { SnapMgr.refreshList(); } catch (e) {} } }, 1500);
@@ -131,6 +133,62 @@ const TermMgr = (() => {
       s.fit.fit();
     } catch (e) {}
     sendResize(s);
+  }
+
+  // Readline echoes a bracketed paste in reverse video. Mask that echo in the
+  // DOM renderer only; the terminal buffer and bytes on the SSH channel stay intact.
+  function bindPasteAppearance(term) {
+    const rows = term.element.querySelector('.xterm-rows');
+    let paste = null;
+    function clear() {
+      paste?.marker.dispose();
+      paste = null;
+    }
+    term.buffer.onBufferChange(clear);
+    term.onRender(({start, end}) => {
+      if (!paste || !rows) return;
+      const buffer = term.buffer.active;
+      if (buffer.type !== 'normal' || !term.modes.bracketedPasteMode) { clear(); return; }
+      const cursorRow = buffer.baseY + buffer.cursorY;
+      const first = paste.marker.line;
+      for (let y = Math.max(start, first - buffer.viewportY); y <= Math.min(end, cursorRow - buffer.viewportY); y++) {
+        const row = rows.children[y];
+        if (!row?.querySelector('.xterm-bg-257')) continue;
+        const lineNumber = buffer.viewportY + y;
+        const line = buffer.getLine(lineNumber);
+        if (!line) continue;
+        const from = lineNumber === first ? line.translateToString(false, 0, paste.column).length : 0;
+        const to = lineNumber === cursorRow ? line.translateToString(false, 0, buffer.cursorX).length : Infinity;
+        let offset = 0;
+        for (const span of row.children) {
+          const text = span.textContent;
+          const next = offset + text.length;
+          // 257 denotes xterm's inverse default color pair. Mouse selections,
+          // explicit application colors and the caret have their own styling.
+          if (offset >= from && next <= to && span.classList.contains('xterm-bg-257') &&
+              !span.classList.contains('xterm-cursor') && (paste.text.includes(text) ||
+                (paste.tabText && paste.tabText.includes(text.replace(/ +/g, ' '))))) {
+            span.classList.add('term-paste-echo');
+          }
+          offset = next;
+        }
+      }
+    });
+    return {
+      clear,
+      onInput(data) {
+        clear();
+        const open = '\x1b[200~', close = '\x1b[201~';
+        if (!rows || term.buffer.active.type !== 'normal' || !term.modes.bracketedPasteMode ||
+            !data.startsWith(open) || !data.endsWith(close)) return;
+        const marker = term.registerMarker(0);
+        if (marker) {
+          const text = data.slice(open.length, -close.length);
+          paste = {marker, column: term.buffer.active.cursorX, text,
+            tabText: text.includes('\t') ? text.replace(/[ \t]+/g, ' ') : ''};
+        }
+      },
+    };
   }
 
   function attach(sid) {
@@ -158,40 +216,7 @@ const TermMgr = (() => {
 
     const s = { div, term, fit, ws: null, closedByUser: false, refused: false, waitingKey: false, needsSshReconnect: false, receivedData: false, retries: 0 };
     sessions[sid] = s;
-
-    // 复制函数：统一走后端 Windows API，避免 WebView2 剪贴板权限弹窗
-    // 复制后不 clearSelection，避免 xterm 自动把焦点/滚动跳回输入行
-    const doCopy = async () => {
-      const text = term.getSelection();
-      if (!text) return false;
-      try {
-        const r = await fetch("/api/clipboard/write", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
-        });
-        const j = await r.json();
-        if (j.ok) return true;
-      } catch (e) {}
-      return false;
-    };
-
-    const hasSel = () => term.getSelection().length > 0;
-
-    // 捕获阶段拦截 Ctrl+C：像 PowerShell 那样，有选区时只复制、不滚动、不发送 \x03。
-    // 在 capture 阶段（早于 xterm 自身的 keydown 处理）拦截，可彻底避免 xterm 因用户
-    // 输入而把视口滚动到光标（复制后焦点/定位不会被打乱）。
-    term.element.addEventListener("keydown", (ev) => {
-      if (ev.ctrlKey && !ev.shiftKey && (ev.key === 'c' || ev.key === 'C')) {
-        if (hasSel()) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          // 不清除选区，保持用户当前滚动定位
-          doCopy();
-        }
-        // 无选区时不拦截：\x03 交由 xterm 正常发送，保留「中断当前命令」行为
-      }
-    }, true);
+    s.pasteAppearance = bindPasteAppearance(term);
 
     // 键盘 / 尺寸事件绑定到当前 s.ws（重连后自动指向新连接）
     term.onData((data) => {
@@ -203,7 +228,10 @@ const TermMgr = (() => {
         connectWs(s, sid);
         return;
       }
-      if (s.ws && s.ws.readyState === WebSocket.OPEN) s.ws.send(data);
+      if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+        s.ws.send(data);
+        s.pasteAppearance.onInput(data);
+      }
     });
     term.onResize((size) => sendResize(s));
 
@@ -231,7 +259,7 @@ const TermMgr = (() => {
     }, { passive: false });
 
     // 复制/粘贴快捷键：Ctrl+Shift+C/V；Ctrl+C 在存在选区时复制
-    bindClipboard(term, s, hasSel, doCopy);
+    bindClipboard(s);
 
     emitStatus(sid, "connecting");
     connectWs(s, sid);
@@ -242,59 +270,81 @@ const TermMgr = (() => {
     return s;
   }
 
-  function writeToTerm(s, text) {
-    // 把文本作为键盘输入发到后端（不直接 term.write，避免本地回显错位）
-    if (canInteract(s) && s.ws && s.ws.readyState === WebSocket.OPEN) {
-      s.ws.send(text);
-    }
-  }
+  function bindClipboard(s) {
+    const { term, div } = s;
+    let copying = null;
+    let copyKeyHeld = false;
+    const active = () => div.isConnected && canInteract(s);
+    const selectionPosition = () => JSON.stringify(term.getSelectionPosition());
 
-  function bindClipboard(term, s, hasSel, doCopy) {
-    // 粘贴函数：统一走后端 Windows API，避免 WebView2 剪贴板权限弹窗
-    const doPaste = async () => {
+    function copySelection() {
+      const text = term.getSelection();
+      if (!text || copying) return;
+      const position = selectionPosition();
+      copying = (async () => {
+        try {
+          const r = await fetch("/api/clipboard/write", {
+            method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text}),
+          });
+          if (!(await r.json()).ok) throw Error();
+          if (div.isConnected && position === selectionPosition() && text === term.getSelection()) {
+            term.clearSelection();
+          }
+          if (active()) {
+            Status.dismiss("复制成功");
+            Status.toast("复制成功", "", "ok", 2000, {compact: true});
+          }
+          return true;
+        } catch (_) {
+          if (active()) Status.toast("复制失败，请重试", "", "err", 2000, {compact: true});
+          return false;
+        }
+      })().finally(() => { copying = null; });
+    }
+
+    async function pasteClipboard(ws) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
       try {
         const r = await fetch("/api/clipboard/read");
         const j = await r.json();
-        if (j.ok && j.data && j.data.text) {
-          writeToTerm(s, j.data.text);
-          try { if (canInteract(s)) s.term.focus(); } catch (e) {}
-          return true;
+        if (active() && ws === s.ws && ws.readyState === WebSocket.OPEN && j.ok && j.data?.text) {
+          term.paste(j.data.text);
+          term.focus();
         }
-      } catch (e) {}
-      return false;
-    };
+      } catch (_) {}
+    }
 
-    term.onKey(async (e) => {
-      const ev = e.domEvent;
-      // Ctrl+Shift+C => 复制
-      if (ev.ctrlKey && ev.shiftKey && (ev.key === 'C' || ev.key === 'c')) {
-        ev.preventDefault();
-        await doCopy();
-        return;
-      }
-      // Ctrl+Shift+V => 粘贴
-      if (ev.ctrlKey && ev.shiftKey && (ev.key === 'V' || ev.key === 'v')) {
-        ev.preventDefault();
-        await doPaste();
-        return;
-      }
-      // Ctrl+V => 粘贴（Windows 用户最自然的粘贴习惯）
-      if (ev.ctrlKey && !ev.shiftKey && (ev.key === 'V' || ev.key === 'v')) {
-        ev.preventDefault();
-        await doPaste();
-        return;
-      }
-      // Ctrl+C 的复制逻辑已移至 capture 阶段拦截（见上方 keydown 监听器），
-      // 此处不再处理，避免与捕获阶段重复触发。
-    });
-
-    // 右键直接粘贴（不弹菜单）：右键 = 把系统剪贴板内容送入终端
-    term.element.addEventListener("contextmenu", (ev) => {
+    // Capture before xterm's textarea handles the keystroke. A held copy key must
+    // not turn into SIGINT when the asynchronous clipboard write clears selection.
+    div.addEventListener("keydown", ev => {
+      if (!ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      const key = ev.key.toLowerCase();
+      if (key === "c") {
+        if (!ev.repeat) copyKeyHeld = term.hasSelection() || ev.shiftKey;
+        if (!copyKeyHeld) return;
+      } else if (key !== "v") return;
       ev.preventDefault();
-      // 先让 xterm 重新获得焦点，再粘贴，保证粘贴后回车等按键正常
-      try { term.focus(); } catch (e) {}
-      doPaste();
-    });
+      ev.stopPropagation();
+      if (ev.repeat) return;
+      if (key === "c") copySelection();
+      else pasteClipboard(s.ws);
+    }, true);
+
+    // Reserve the right button for local clipboard actions even in mouse-aware TUIs.
+    for (const event of ["mousedown", "mouseup"]) {
+      div.addEventListener(event, ev => {
+        if (ev.button === 2) { ev.preventDefault(); ev.stopPropagation(); }
+      }, true);
+    }
+    div.addEventListener("contextmenu", async ev => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const ws = s.ws;
+      if (copying && !(await copying)) return;
+      if (!active() || ws !== s.ws) return;
+      if (term.hasSelection()) copySelection();
+      else await pasteClipboard(ws);
+    }, true);
   }
 
   function show(sid) {
@@ -344,6 +394,7 @@ const TermMgr = (() => {
     if (!s) return;
     s.closedByUser = true;          // 主动关闭，不再重连
     try { s.ws.close(); } catch (e) {}
+    s.pasteAppearance.clear();
     try { s.term.dispose(); } catch (e) {}
     if (s.div.parentNode) s.div.parentNode.removeChild(s.div);
     delete sessions[sid];

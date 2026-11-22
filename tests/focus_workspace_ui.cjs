@@ -145,7 +145,8 @@ async function fixture(options = {}) {
         if (resize.type === 'resize') { evidence.resizes.push({ sid, cols: resize.cols, rows: resize.rows }); return; }
       } catch (_) {}
       evidence.inputs.push({ sid, data });
-      socket.send(Buffer.from(data));
+      if (options.terminalEcho) options.terminalEcho(socket, data);
+      else socket.send(Buffer.from(data));
     });
   });
   const key = conn => `${conn.host}:${conn.port}:${conn.username}`;

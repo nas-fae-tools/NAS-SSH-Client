@@ -113,7 +113,7 @@ const Status = (() => {
     pill.lastChild.textContent = ` 会话：${connected}/${total}`;
   }
 
-  return { toast, dismiss, setLocal, setSessions, sshAccessHint };
+  return { toast, dismiss, copyText, setLocal, setSessions, sshAccessHint };
 })();
 // v2.22.3: const 声明不挂 window——snapshot.js/sftp.js 里 "if (window.Status && Status.toast)"
 // 守卫永远为假，toast 全部静默（保存/清理成功失败均无任何反馈）。显式挂载修复。

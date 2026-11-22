@@ -106,6 +106,7 @@ const Tool = (() => {
         module: null, token: meta(s).toolToken || "",
         snap: { html: SNAP_EMPTY, lvmCache: null },
         btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
+        recovery: {html:"", checked:{}, openDetails:new Set(), unmountErrors:new Map(), pollErrors:new Map()},
         volscan: { html: VOLSCAN_EMPTY, cache: null },
       });
     }
@@ -113,6 +114,7 @@ const Tool = (() => {
   }
 
   function slotOf(st) {
+    if (st.module === "recovery") return st.recovery;
     if (st.module === "btrfs") return st.btrfs;
     if (st.module === "volscan") return st.volscan;
     return st.snap;
@@ -150,7 +152,9 @@ const Tool = (() => {
     } else {
       const slot = slotOf(st);
       renderedModule = st.module;
-      if (slot.renderCached) {
+      if (st.module === "recovery") {
+        paintRecovery(slot); recoveryRequest(s);
+      } else if (slot.renderCached) {
         slot.renderCached = false;
         if (st.module === "snapshot") renderForm(slot.lvmCache);
         else if (st.module === "btrfs") renderBtrfs(slot.volCache);
@@ -173,6 +177,7 @@ const Tool = (() => {
 
   // 会话被停止/移除时清理（可选，避免内存无限增长）
   function drop(s) {
+    clearTimeout(stateBySid.get(s)?.recovery?.timer);
     btrfsStopPoller(s); // v1.79：同时清理 BTRFS balance 轮询器
     btrfsStopOverviewPoller(s); // v1.81：清理总览轮询器
     stateBySid.delete(s);
@@ -251,16 +256,25 @@ const Tool = (() => {
   function updateHead(s) {
     const st = ensureState(s);
     const module = {
+      recovery: {title:"Bcache 脏数据恢复",description:"选择目标存储空间",action:"扫描"},
       snapshot: { title: "LVM 快照", description: "创建、查看与恢复逻辑卷快照", action: "🔍 探测 LVM" },
       btrfs: { title: "BTRFS 平衡", description: "检查卷空间分配，按需执行平衡", action: "🔍 扫描存储卷" },
       volscan: { title: "卷占用扫描", description: "查看占用挂载点的进程与服务", action: "🔍 扫描卷占用" },
     }[st.module];
+    const recovery = st.module === 'recovery';
+    body.parentElement.classList.toggle('rc-view', recovery);
+    if (headDetect && probeBar) {
+      const parent = recovery ? headTitle.parentElement : probeBar;
+      if (headDetect.parentElement !== parent) parent.append(headDetect);
+      if (recovery) headDetect.setAttribute('aria-label', '扫描缓存卷');
+      else headDetect.removeAttribute('aria-label');
+    }
     if (headTitle) headTitle.textContent = module ? module.title : "工具列表";
     if (headSubtitle) headSubtitle.textContent = module ? module.description : "选择需要使用的工具";
     if (headDetect) {
       headDetect.textContent = module ? module.action : "🔍 探测 LVM";
     }
-    if (probeBar) probeBar.hidden = !module;
+    if (probeBar) probeBar.hidden = !module || recovery;
     if (headBack) headBack.hidden = !module;
   }
 
@@ -288,6 +302,7 @@ const Tool = (() => {
           </div>
           <div class="tm-arrow">›</div>
         </button>
+        <button type="button" class="tool-module-card" data-module="recovery"><div class="tm-icon">▤</div><div class="tm-info"><div class="tm-name">Bcache 脏数据恢复</div><div class="tm-desc">回写缓存、查看数据与卸载</div></div><div class="tm-arrow">›</div></button>
         <button type="button" class="tool-module-card" data-module="volscan">
           <div class="tm-icon">🔎</div>
           <div class="tm-info">
@@ -313,6 +328,7 @@ const Tool = (() => {
   // ---------- 统一探测入口（头部按钮） ----------
   async function detect() {
     const st = ensureState(sid());
+    if (st.module === "recovery") return recoveryRequest(sid());
     if (st.module === "btrfs") return btrfsDetect();
     if (st.module === "volscan") return volscanDetect();
     return snapshotDetect();
@@ -1479,5 +1495,240 @@ const Tool = (() => {
     headBack.addEventListener("click", () => renderModuleList(sid()));
   }
 
+  const recoveryStates = new Map(Object.entries({
+    online: ['good', '✓', '正常'], clean: ['good', '✓', '无需回写'],
+    eligible: ['attention', '!', '待回写'], starting: ['active', '…', '准备中'],
+    flushing: ['active', '↻', '回写中'], mounted: ['good', '✓', '已挂载'],
+    unmounted: ['neutral', '−', '已卸载'], removing: ['attention', '…', '删除中'],
+    manual_mount: ['attention', '!', '待手动挂载'], done: ['good', '✓', '已恢复'], blocked: ['error', '!', '任务已停止'],
+    abnormal: ['error', '!', '状态异常'], scanning: ['active', '↻', '扫描中'],
+    empty: ['neutral', '−', '无缓存卷'], failed: ['error', '!', '请求失败'],
+  }));
+
+  function recoveryHeading(name, state) {
+    const [tone, icon, label] = recoveryStates.get(state) || recoveryStates.get('abnormal');
+    return `<div class="rc-heading"><h3>${escapeHtml(name)}</h3><span role="status" class="rc-badge rc-${tone}"><i aria-hidden="true">${icon}</i>${label}</span></div>`;
+  }
+
+  function recoveryMetrics(label, dirty, device) {
+    if (!label && !device) return '';
+    const parts = /^(\d+(?:\.\d+)?)([kKMGTPE]?)$/.exec(dirty || '');
+    const value = parts ? `${parts[1]} <small>${parts[2] || 'B'}</small>` : '—';
+    return `<div class="rc-metrics">${label ? `<div><span>${label}</span><strong>${value}</strong></div>` : ''}
+      ${device ? `<div><span>当前设备</span><code>${escapeHtml(device)}</code></div>` : ''}</div>`;
+  }
+
+  function recoveryDetails(record, slot) {
+    const fields = [['配置来源', record.device_only ? '现场 LVM 与 bcache 超级块' : record.from_backup ? '已用现场设备核对数据库备份' : ''], ['逻辑卷', record.name], ['缓存头卷', record.header], ['缓存数据卷', record.cache],
+      ['原始数据卷', record.origin]].filter(([, value]) => value);
+    if (!fields.length) return '';
+    const key = record.id || record.cache || record.header || record.name;
+    return `<details class="rc-details" data-rc-key="${escapeHtml(key)}" ${slot.openDetails.has(key) ? 'open' : ''}>
+      <summary><span class="rc-closed-label">设备详情</span><span class="rc-open-label">收起详情</span></summary><dl>${fields.map(([label,value]) => `<div><dt>${label}</dt><dd><code>${escapeHtml(value)}</code></dd></div>`).join('')}</dl></details>`;
+  }
+
+  const recoveryModes = new Map([['writeback','读写缓存'],['writethrough','只读缓存'],['writearound','写绕过缓存'],['none','无缓存模式']]);
+  function recoveryCard(record, state, content, slot) {
+    const mode = recoveryModes.get(record.mode) || '';
+    return `<section class="rc-card" data-rc-state="${escapeHtml(state)}">
+      ${recoveryHeading((record.private_target ? record.name : record.target) || record.name || '待核对存储空间', state)}${content}
+      <footer class="rc-foot"><span title="${escapeHtml(record.mode)}">${mode}</span>${recoveryDetails(record, slot)}</footer></section>`;
+  }
+
+  function recoveryItemCard(item, slot) {
+    const eligible = item.status === 'eligible' && item.ready === true && item.id && item.revision;
+    let state = item.status, content = '';
+    if (state === 'online') {
+      content = recoveryMetrics('当前脏数据', item.dirty, item.device);
+    } else if (state === 'clean') {
+      content = '<p class="rc-note">当前缓存无脏数据，无需回写</p>';
+    } else if (eligible) {
+      content = `<div class="rc-actions"><button type="button" class="btn btn-sm" data-bc="start" data-key="${escapeHtml(item.id)}" ${slot.busy?'disabled':''}>开始回写</button></div>`;
+    } else {
+      state = 'abnormal';
+      content = `<p role="alert" class="rc-alert">${escapeHtml(item.error || '缓存状态未确认，请重新扫描。')}</p>`;
+    }
+    if (eligible && item.private_target) content += '<p class="rc-note">原挂载点未知，恢复后需手动挂载原卷。</p>';
+    return recoveryCard(item, state, content, slot);
+  }
+
+  const recoveryCatalogQuery = `sqlite3 -readonly -header -column /etc/nas_storage/storage_db.db "SELECT 'cache_volume' AS source, vg_name, lv_name, lv_uuid AS uuid FROM cache_volume UNION ALL SELECT 'cache_pool', vg_name, NULL, vg_uuid FROM cache_pool ORDER BY vg_name, source;"`;
+
+  function recoveryJobCard(job, slot) {
+    const key = escapeHtml(job.id), ready = job.stage === 'unmounted' && job.can_delete === true && !slot.busy && !slot.error && !slot.pollErrors.has(job.id);
+    const parts = [];
+    if (job.stage === 'flushing') {
+      const progress = Number.isFinite(job.progress) ? Math.max(0, Math.min(99, job.progress)) : null;
+      parts.push(recoveryMetrics('剩余脏数据', job.dirty, job.device));
+      parts.push(`<div class="rc-progress"><progress aria-label="回写进度" max="100" ${progress === null ? '' : `value="${progress}"`}></progress>${progress === null ? '' : `<span>${progress}%</span>`}</div>`);
+    }
+    if (job.writeback_verified === true && !job.manual_mount) parts.push('<p class="rc-note">缓存数据已回写完成，无需回写</p>');
+    if (job.stage === 'done') {
+      if (job.manual_mount) {
+        parts.unshift('<div class="rc-readonly rc-manual-mount" role="status"><strong>原卷未自动挂载</strong><span>原挂载点未知，请手动选择挂载点。</span></div>');
+      } else {
+        parts.unshift(`<div class="rc-readonly"><strong>✓ 原卷已只读挂载</strong><code>${escapeHtml(job.mount)}</code></div>`);
+      }
+      if (job.cleanup_note) parts.push(`<p class="rc-note">${escapeHtml(job.cleanup_note)}</p>`);
+      parts.push(`<p class="rc-note">${job.manual_mount ? '回写已完成，请检查数据库中是否有缓存残留。' : '存储已恢复，请检查数据库中是否有缓存残留。'}</p>
+        <div class="rc-actions"><button type="button" class="btn btn-sm" data-rc-copy>复制查询命令</button></div>`);
+    }
+    if (job.stage === 'mounted') {
+      parts.push(`<div class="rc-location"><span>验证数据卷只读挂载位置</span><code>${escapeHtml(job.mount)}</code></div>
+        <div class="rc-actions"><button type="button" class="btn btn-sm" data-bc="unmount" data-key="${key}" ${slot.busy?'disabled':''}>卸载验证数据卷</button></div>`);
+    }
+    if (job.stage === 'unmounted') parts.push('<p class="rc-note">验证数据卷已卸载，请确认数据核对结果。</p>');
+    const error = slot.unmountErrors.get(job.id) || slot.pollErrors.get(job.id) || job.error;
+    if (error || job.stage === 'blocked') parts.push(`<p role="alert" class="rc-alert">${escapeHtml(error || '请核对设备状态。')}</p>`);
+    if (['flushing','mounted','unmounted'].includes(job.stage)) {
+      const reason = job.stage === 'mounted' ? '请先卸载验证数据卷，再勾选。'
+        : job.stage === 'flushing' ? '请等待回写完成，核对数据并卸载验证数据卷。' : '等待确认验证数据卷可安全移除。';
+      parts.push(`<div class="rc-actions rc-delete"><label><input type="checkbox" data-bc-check="${key}" ${ready && slot.checked?.[job.id]?'checked':''} ${ready?'':`disabled aria-describedby="rc-lock-${key}"`}>已核对数据无误</label>
+        <button type="button" class="btn btn-sm" data-bc="delete" data-key="${key}" ${ready && slot.checked?.[job.id]?'':'disabled'}>删除 bcache</button>
+        ${ready ? '' : `<span class="rc-locked" id="rc-lock-${key}"><b>已锁定</b>${reason}</span>`}</div>`);
+    }
+    const state = job.stage === 'done' && job.manual_mount ? 'manual_mount' : job.stage;
+    return recoveryCard(job, state || 'abnormal', parts.join(''), slot);
+  }
+
+  function paintRecovery(slot) {
+    const groups = new Map();
+    function add(record, card) {
+      const pool = record.pool_name || '';
+      if (!groups.has(pool)) groups.set(pool, {count: 0, cards: []});
+      const group = groups.get(pool);
+      group.count = Math.max(group.count, Number(record.pool_volumes) || 0);
+      group.cards.push([`card:${record.id || record.cache || record.header || record.name}`, card]);
+    }
+    for (const item of slot.items || []) add(item, recoveryItemCard(item, slot));
+    for (const job of slot.jobs || []) add(job, recoveryJobCard(job, slot));
+    const rows = [];
+    if (slot.error || !slot.loaded || !groups.size) {
+      const state = slot.error ? 'failed' : slot.loaded ? 'empty' : 'scanning';
+      const message = slot.error || (slot.loaded ? '未找到可恢复的 bcache 缓存卷。' : '正在读取缓存卷。');
+      rows.push(['notice', `<section class="rc-card">${recoveryHeading(slot.error && groups.size ? '请求结果' : '缓存扫描', state)}<p class="${slot.error?'rc-alert':'rc-note'}" ${slot.error?'role="alert"':''}>${escapeHtml(message)}</p></section>`]);
+    }
+    for (const [pool, group] of groups) {
+      if (pool) {
+        const short = /(?:^|_)(pool\d+)(?:_bcache)?$/i.exec(pool)?.[1] || pool;
+        rows.push([`pool:${pool}`, `<div class="rc-pool" title="${escapeHtml(pool)}"><strong>缓存池 ${escapeHtml(short)}</strong>${group.count ? `<span>${group.count} 个存储空间</span>` : ''}</div>`]);
+      }
+      rows.push(...group.cards);
+    }
+    let stack = body.firstElementChild;
+    if (!stack?.classList.contains('rc-stack') || stack !== slot.stack) {
+      stack = document.createElement('div');
+      stack.className = 'rc-stack';
+      body.replaceChildren(stack);
+      slot.stack = stack;
+      slot.views = new Map();
+    }
+    const next = new Map();
+    let cursor = stack.firstElementChild;
+    for (const [key, html] of rows) {
+      // Opening details is a local DOM change, not a remote state update.
+      const signature = html.replace(/(data-rc-key="[^"]*" )open>/, '$1>');
+      let view = slot.views.get(key);
+      if (view?.signature !== signature) {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        const node = template.content.firstElementChild;
+        if (view?.node === cursor && cursor) cursor = cursor.nextElementSibling;
+        view?.node.remove();
+        view = {node, signature};
+      }
+      if (view.node !== cursor) stack.insertBefore(view.node, cursor);
+      cursor = view.node.nextElementSibling;
+      next.set(key, view);
+    }
+    for (const [key, view] of slot.views) if (!next.has(key)) view.node.remove();
+    slot.views = next;
+  }
+
+  body.addEventListener('click', event => {
+    const summary = event.target.closest('details[data-rc-key] > summary');
+    if (!summary || !body.contains(summary) || renderedModule !== 'recovery') return;
+    event.preventDefault();
+    const details = summary.parentElement;
+    const open = stateBySid.get(renderedSid)?.recovery.openDetails;
+    details.open = !details.open;
+    if (details.open) open?.add(details.dataset.rcKey); else open?.delete(details.dataset.rcKey);
+  });
+
+  async function recoveryRequest(s, action='scan', id='') {
+    if (!s) return;
+    const st=ensureState(s), slot=st.recovery;
+    if (slot.busy) return;
+    const background = action === 'status';
+    if (background && slot.poll) return;
+    const visible=()=>stateBySid.get(s)===st && sid()===s && st.module==='recovery';
+    const verified=slot.checked?.[id]===true;
+    if (action==='delete' && !verified) return;
+    if (action==='start' && !slot.items?.some(i=>i.id===id && i.ready===true && i.status==='eligible' && i.revision)) return;
+    slot.poll?.abort();
+    const poll = background ? new AbortController() : null;
+    slot.poll = poll;
+    if (action==='scan') { slot.items=[]; slot.loaded=false; slot.error=''; }
+    slot.busy = !background;
+    clearTimeout(slot.timer);
+    if (!background && visible()) paintRecovery(slot);
+    try {
+      const r=await fetch('/api/bcache/recovery?sid='+encodeURIComponent(s),{method:'POST',signal:poll?.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({action,id,verified,revision:slot.items?.find(i=>i.id===id)?.revision})});
+      const j=await r.json();
+      if (poll?.signal.aborted) return;
+      if(!j.ok) throw Error(j.message||'操作未获确认');
+      if (!background) slot.error='';
+      slot.pollErrors.delete(id);
+      if (action === 'unmount' || (background && j.data.stage !== 'mounted')) slot.unmountErrors.delete(id);
+      if (action === 'scan') {slot.pollErrors.clear(); slot.unmountErrors.clear();}
+      if (j.data.stage && (j.data.stage !== 'unmounted' || j.data.can_delete !== true)) delete slot.checked[id];
+      if(action==='scan') { slot.items=j.data.items; slot.jobs=j.data.jobs; slot.loaded=true; }
+      else {
+        slot.items = (slot.items || []).filter(item => item.id !== id);
+        const jobs = slot.jobs || [];
+        slot.jobs = jobs.some(job => job.id === id) ? jobs.map(job => job.id === id ? j.data : job) : [...jobs, j.data];
+      }
+      if(action==='delete') delete slot.checked[id];
+    } catch(e) {
+      if (poll?.signal.aborted) return;
+      const message = e.message || String(e);
+      if (background) {slot.pollErrors.set(id, message); delete slot.checked[id];}
+      else if (action === 'unmount') slot.unmountErrors.set(id, message);
+      else slot.error = message;
+      if(action==='scan') slot.loaded=true;
+      if(action==='start') {
+        const item=slot.items?.find(i=>i.id===id);
+        if(item) {item.ready=false; item.status='abnormal'; item.error=slot.error; slot.error='';}
+      }
+    }
+    finally {
+      if (!poll?.signal.aborted) {
+        slot.busy=false;
+        slot.poll=null;
+      }
+      if(!poll?.signal.aborted && visible()) {
+        paintRecovery(slot);
+        const active=(slot.jobs||[]).filter(j=>['starting','flushing','mounted','unmounted','removing'].includes(j.stage));
+        if(active.length) {slot.index=(slot.index||0)%active.length; const target=active[slot.index++].id; slot.timer=setTimeout(()=>{if(visible()) recoveryRequest(s,'status',target);},3000);}
+      }
+    }
+  }
+  body.addEventListener('change', e=>{
+    const key=e.target.dataset.bcCheck;
+    if (e.target.disabled) return;
+    if(!key || !sid()) return;
+    const slot=ensureState(sid()).recovery;
+    slot.checked[key]=e.target.checked; paintRecovery(slot);
+  });
+  body.addEventListener('click', async e=>{
+    if (e.target.closest('[data-rc-copy]')) {
+      const copied = await Status.copyText(recoveryCatalogQuery);
+      Status.toast(copied ? '复制成功' : '复制失败，请重试', '', copied ? 'ok' : 'err', 2400, {compact:true});
+      return;
+    }
+    const btn=e.target.closest('[data-bc]');
+    if(!btn || btn.disabled || !sid()) return;
+    recoveryRequest(sid(),btn.dataset.bc,btn.dataset.key);
+  });
   return { detect, renderForm, show, drop, onReconnect, renderModuleList };
 })();

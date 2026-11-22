@@ -1934,6 +1934,33 @@ BCACHE_ENABLED = False
 _BCACHE_DISABLED_MSG = "bcache 模块已暂时停用：请改用 NAS 端独立脚本 ugreen-bcache-remove.sh（支持回写缓存→卸载存储→移除缓存全流程）"
 
 
+async def api_bcache_recovery(request: web.Request) -> web.Response:
+    import base64
+    import shlex
+    import zlib
+    session = get_session(request.query.get('sid', ''))
+    if session.status != 'connected' or not session.tool_token or request.query.get('token') != session.tool_token:
+        return json_err('连接已变化，请重新扫描', 409)
+    try:
+        payload = await request.json()
+        action = payload.get('action')
+        if action not in ('scan', 'status', 'start', 'unmount', 'delete'):
+            return json_err('操作无效')
+        args = {'action': action, 'id': str(payload.get('id', '')), 'verified': payload.get('verified') is True, 'revision': str(payload.get('revision',''))}
+        if action != 'scan' and not re.fullmatch('[a-f0-9]{24}', args['id']):
+            return json_err('目标卷无效')
+        script = (BASE_DIR / 'remote' / 'bcache_recovery.py').read_bytes()
+        encoded = base64.b64encode(zlib.compress(script)).decode('ascii')
+        launch = f"import zlib,base64;exec(compile(zlib.decompress(base64.b64decode('{encoded}')),'bcache_recovery.py','exec'))"
+        result = await session._sudo_run('python3 -I -c ' + shlex.quote(launch) + ' ' + shlex.quote(json.dumps(args)))
+        if result.returncode:
+            return json_err('NAS 运行失败，' + (result.stderr or '')[-260:], 502)
+        response = json.loads(result.stdout)
+        return json_ok(response['data']) if response['ok'] else json_err(response['message'], 409)
+    except Exception as exc:
+        return json_err(str(exc) or '未收到 NAS 确认，请刷新状态', 502)
+
+
 async def api_bcache_info(request: web.Request) -> web.Response:
     """只读探测 bcache 缓存拓扑 + storage_db.db 中 cache_pool/cache_volume 条目。"""
     if not BCACHE_ENABLED:
@@ -2821,6 +2848,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/snapshot/restore/progress", api_snapshot_restore_progress)  # v1.94 合并进度
     app.router.add_get("/api/volume/occupants", api_volume_occupants)  # v1.95 卷占用扫描
     app.router.add_post("/api/volume/service", api_volume_service)  # v1.95 服务停启
+    app.router.add_post("/api/bcache/recovery", api_bcache_recovery)
     app.router.add_get("/api/bcache/info", api_bcache_info)  # v1.54 bcache 卸载模块
     app.router.add_post("/api/bcache/unload", api_bcache_unload)  # v1.54 bcache 卸载模块
     # v1.79 BTRFS 平衡（balance）：扫描 /volume* btrfs 卷、fi us 解析、后台 balance、状态轮询、取消

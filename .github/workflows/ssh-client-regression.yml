@@ -153,6 +153,14 @@ jobs:
           $testExitCode = $LASTEXITCODE
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT
           exit $testExitCode
+      - name: 缓存恢复界面与终端剪贴板回归
+        run: |
+          node tests/bcache_recovery_ui.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/terminal_clipboard_ui.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/terminal_paste_echo_ui.cjs
+          exit $LASTEXITCODE
       - name: 完整浏览器启动回归（延迟 mock 与旧协议兼容）
         id: browser-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
