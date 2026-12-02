@@ -169,6 +169,7 @@ async function fixture(options = {}) {
     if (url.pathname.startsWith('/api/')) {
       switch (method + ' ' + url.pathname) {
         case 'GET /api/health': return fulfill({ status: 'ok' });
+        case 'GET /api/decoder/status': return fulfill({state:'idle', authenticated:false, window_open:false, message:'请先登录内部系统。'});
         case 'GET /api/version': return fulfill({ short: 'v' + appVersion, full: appVersion });
         case 'GET /api/saved': return fulfill(clone(saved));
         case 'GET /api/sessions': return fulfill(clone(sessions));
@@ -546,7 +547,8 @@ async function main() {
       assert.equal(await page.locator('#terminal-font-label').evaluate(element => element.tagName), 'SPAN');
       assert.equal(await page.locator('.topbar #btn-settings svg').count(), 1, 'Settings stays an icon');
       assert.equal(await page.locator('#body-tool #btn-services, #body-tool #btn-smart').count(), 0);
-      assert.equal(await page.locator('.topbar .workspace-monitors button').count(), 2);
+      assert.equal(await page.locator('.topbar .workspace-monitors button').count(), 3);
+      assert.equal(await page.locator('.topbar .workspace-monitors #btn-background-tasks').count(), 1);
       await checkToolbarLayout(page);
       await selectSession(page);
       await page.waitForFunction(() => document.getElementById('workspace-name').textContent.includes('工作 NAS'));

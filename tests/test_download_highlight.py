@@ -28,6 +28,10 @@ RECOVERY_TOKEN_SCOPES = {
     '.rc-good', '.rc-active', '.rc-attention', '.rc-error', '.rc-neutral',
 }
 FEATURE_BUTTON_RULES = {
+    '.bt-actions .btn': {'display': 'inline-flex', 'align-items': 'center',
+        'justify-content': 'center', 'vertical-align': 'middle'},
+    '.bt-actions .btn + .btn': {'margin-left': '5px'},
+    '.bt-confirm .btn': {'margin': '6px 8px 0 0'},
     '.rc-actions .btn:disabled': {'opacity': '.5', 'cursor': 'not-allowed'},
     '#body-tool .tool-actions > .btn:not(.ibtn)': {'flex': '1 1 160px', 'white-space': 'normal'},
     '.snap-headbar .btn': {'white-space': 'nowrap', 'flex-shrink': '0'},

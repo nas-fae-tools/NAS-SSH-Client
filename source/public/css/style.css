@@ -22,6 +22,7 @@
   color-scheme: light;
 }
 
+
 /* 拖拽缩放进行中：隔离布局回流范围，避免 WebView2 容器在窗口高度变化时
    对内部固定元素（标题栏/工具栏）造成反复重排→垂直方向抖动 + 内容区横向回流抖动。
    contain: layout style paint 让 .layout 子树回流不向外传播、内部重绘不污染祖先
@@ -804,6 +805,55 @@ button, input, select, textarea { font-family: inherit; }
 .parse-result { font-size: 12px; color: var(--ok); }
 .parse-result.err { color: var(--danger); }
 .parse-result.hint { color: var(--muted); }
+.connection-choice {
+  display: block; width: 100%; max-width: 100%; margin-top: 6px;
+  padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--input-bg); color: var(--text); font: inherit;
+}
+.parse-result:has(.connection-choice) { flex: 1 1 280px; min-width: 0; }
+.bt-modal { display: flex; flex-direction: column; width: min(820px, calc(100vw - 32px)); max-width: none; max-height: min(640px, calc(100vh - 58px)); }
+.bt-modal .modal-head, .bt-modal .modal-foot { flex-shrink: 0; }
+.bt-modal .modal-body { min-height: 0; max-height: none; overflow: auto; padding: 12px 18px; }
+.bt-modal .fld { margin-bottom: 10px; }
+.bt-modal .fld > span { font-size: 12px; margin-bottom: 4px; }
+.bt-modal .fld input { min-height: 32px; padding: 7px 9px; }
+.bt-modal textarea { min-height: 48px; max-height: 120px; }
+.bt-modal .row2 { margin: 8px 0; }
+.bt-modal .row2 .fld { margin-bottom: 0; min-width: 0; }
+.bt-modal .row2 .bt-path-field { flex: 2; }
+.bt-root-badge { color: var(--primary); font-size: 11px; border: 1px solid var(--border); border-radius: 4px; padding: 1px 6px; margin-left: 6px; }
+.bt-device { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.bt-help { font-size: 12px; line-height: 1.5; margin: 5px 0 10px; }
+.bt-toolbar, .bt-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bt-spacer { flex: 1; }
+.bt-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.bt-status { min-height: 20px; font-size: 12px; line-height: 1.5; padding: 5px 0; overflow-wrap: anywhere; }
+.bt-status.bad { color: var(--danger); }
+.bt-tabs { margin: 6px 0 8px; }
+.bt-tabs .on { border-color: var(--primary); color: var(--primary); }
+.bt-table-wrap { max-height: clamp(95px, calc(100vh - 500px), 180px); min-height: 85px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.bt-table { border-collapse: collapse; font-size: 12px; width: 100%; table-layout: auto; }
+.bt-table td, .bt-table th { text-align: left; padding: 7px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.bt-table th { position: sticky; top: 0; background: var(--panel-solid); white-space: nowrap; z-index: 1; }
+.bt-table td:not(.bt-command-cell) { white-space: nowrap; }
+.bt-command-cell { min-width: 160px; max-width: 340px; overflow-wrap: anywhere; }
+.bt-command-cell strong, .bt-command-cell code { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bt-command-cell code { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.bt-actions .btn { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
+.bt-actions .btn + .btn { margin-left: 5px; }
+.bt-clear-icon { padding: 5px; color: var(--muted); }
+.bt-clear-icon:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
+.bt-state.running, .bt-state.completed { color: var(--ok); }
+.bt-state.failed, .bt-state.unknown { color: var(--danger); }
+.bt-log-path { user-select: text; }
+.bt-footnote { margin-right: auto; font-size: 11px; }
+.bt-modal .modal-foot { padding: 10px 18px; }
+.bt-confirm { padding: 10px; margin: 8px 0; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.bt-confirm .btn { margin: 6px 8px 0 0; }
+.bt-danger-confirm { border-color: var(--danger); }
+.bt-danger-confirm strong { color: var(--danger); }
+.bt-confirm pre { max-height: 100px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; margin: 6px 0; background: var(--input-bg); }
+.bt-confirm-details { overflow-wrap: anywhere; color: var(--muted); font-size: 11px; }
 .fld-check { display: flex; align-items: flex-start; gap: 8px; }
 .pwd-wrap { position: relative; display: flex; align-items: center; }
 .pwd-wrap input { padding-right: 34px; }

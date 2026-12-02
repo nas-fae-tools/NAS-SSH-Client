@@ -990,6 +990,31 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(u.UpdateError):
             u._wait_health(child, self.job)
 
+    def test_marker_created_between_missing_check_and_exception_handling_is_retried(self):
+        path = Path(self.job['health'])
+        read_json = u._read_json
+
+        def appearing_marker(value, limit):
+            try:
+                return read_json(value, limit)
+            except u.UpdateError:
+                u._write_json(path, {'token': self.job['token'], 'version': '2.10'})
+                raise
+
+        with mock.patch.object(u, '_read_json', side_effect=appearing_marker):
+            self.assertFalse(u._marker(path, self.job['token'], '2.10'))
+        self.assertTrue(u._marker(path, self.job['token'], '2.10'))
+
+    def test_marker_still_rejects_directory_and_invalid_token(self):
+        path = Path(self.job['health'])
+        path.mkdir()
+        with self.assertRaises(u.UpdateError):
+            u._marker(path, self.job['token'], '2.10')
+        path.rmdir()
+        u._write_json(path, {'token': 'wrong', 'version': '2.10'})
+        with self.assertRaises(u.UpdateError):
+            u._marker(path, self.job['token'], '2.10')
+
     def test_cross_helper_mutex_does_not_delete_existing_lock(self):
         lock = self.target.with_name(self.target.name + '.update.lock')
         lock.write_bytes(b'another operation')

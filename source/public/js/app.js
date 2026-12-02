@@ -132,34 +132,6 @@
   });
 
   // ---------- 工具 ----------
-  function parseConn(text) {
-    text = (text || "").trim();
-    if (!text) throw new Error("连接串为空");
-    let start = text.indexOf("{");
-    let end = text.lastIndexOf("}");
-    if (start !== -1 && end > start) {
-      const obj = JSON.parse(text.slice(start, end + 1));
-      const host = obj.ip || obj.host || obj.hostname;
-      const port = obj.port || obj.ports;
-      if (!host) throw new Error("JSON 缺少 ip / host");
-      if (port == null) throw new Error("JSON 缺少 port");
-      return withCreds({ host: String(host).trim(), port: parseInt(port, 10) }, text);
-    }
-    const m = text.match(/^\s*([^:\s]+)\s*:?\s*(\d{1,5})\s*$/);
-    if (m) return withCreds({ host: m[1].trim(), port: parseInt(m[2], 10) }, text);
-    throw new Error("无法识别，请用 {\"ip\":\"...\",\"port\":...} 或 host:port");
-  }
-
-  // v1.93：联动「复制 SSH 信息」——识别尾随的 用户名：/密码： 两行（全角/半角冒号
-  // 均可），一并返回；没有这两行时行为与旧版完全一致（仅 host/port）
-  function withCreds(res, text) {
-    const um = text.match(/^\s*用户名[:：]\s*(.+)$/m);
-    const pm = text.match(/^\s*密码[:：]\s*(.+)$/m);
-    if (um) res.username = um[1].trim();
-    if (pm) res.password = pm[1].trim();
-    return res;
-  }
-
   function dotClass(status) {
     return status === "connected" ? "dot-green"
       : status === "error" ? "dot-red"
@@ -176,6 +148,7 @@
     // 当前正在查看的会话断开时，通知设备信息面板停止刷新并保留最后内容
     if (sid === current) {
       try { DeviceInfo.setSessionStatus(status); } catch (e) {}
+      window.BackgroundTasks?.onSessionChange();
     }
     render();
   });
@@ -187,6 +160,7 @@
     Object.assign(session, data);
     if (oldToken !== session.toolToken) {
       try { Tool.onReconnect(sid); } catch (e) {}
+      if (sid === current) window.BackgroundTasks?.onSessionChange();
     }
     if (sid === current) {
       try { DeviceInfo.setSessionStatus(session.status); } catch (e) {}
@@ -212,6 +186,7 @@
   let editingSavedKey = null; // 非空表示正在编辑某条已保存连接
   const saveWrap = document.getElementById("f-save-wrap");
   function clearConnForm() {
+    newConnectionInput.reset();
     const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
     set("f-name", "");
     set("f-conn", "");
@@ -372,28 +347,12 @@
     window.addEventListener("resize", () => { try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {} });
   })();
 
-  // 连接串实时自动识别（v1.53：不完整时给出中性灰字提示，不再完全静默）
-  // 粘贴 / 输入 / 剪切均实时触发（input 事件覆盖粘贴与拖放输入）
-  function applyConnText() {
-    const r = document.getElementById("f-parse-result");
-    const raw = document.getElementById("f-conn").value;
-    if (!raw.trim()) { r.className = "parse-result"; r.textContent = ""; return; }
-    try {
-      const { host, port, username, password } = parseConn(raw);
-      document.getElementById("f-host").value = host;
-      document.getElementById("f-port").value = port;
-      // v1.93：连接串带「用户名：/密码：」两行（同事复制的 SSH 信息）时自动填账号密码
-      if (username) document.getElementById("f-user").value = username;
-      if (password) document.getElementById("f-pass").value = password;
-      r.className = "parse-result";
-      r.textContent = `✓ 已自动识别：${host}:${port}` + (username ? `（${username}@，账号密码已填入）` : "");
-    } catch (e) {
-      // 格式未成型（如 JSON 只粘了一半）：中性提示等待补全，不打红字
-      r.className = "parse-result hint";
-      r.textContent = "⏳ 连接串不完整，输入完成后自动填充 IP / 端口";
-    }
-  }
-  document.getElementById("f-conn").addEventListener("input", applyConnText);
+  const newConnectionInput = ConnectionInput.attach({
+    modal, input: document.getElementById("f-conn"),
+    host: document.getElementById("f-host"), port: document.getElementById("f-port"),
+    username: document.getElementById("f-user"), password: document.getElementById("f-pass"),
+    result: document.getElementById("f-parse-result"),
+  });
 
   document.getElementById("f-probe").addEventListener("click", async () => {
     const r = document.getElementById("f-parse-result");
@@ -420,12 +379,12 @@
   });
 
   document.getElementById("conn-submit").addEventListener("click", async () => {
+    if (!newConnectionInput.canSubmit()) return;
     const previousSaved = editingSavedKey && savedConns.find((x) => `${x.host}:${x.port}:${x.username}` === editingSavedKey);
     const payload = {
       // 保留旧连接的私钥认证，新的连接表单仅提供账号密码。
       ...(previousSaved ? { privateKey: previousSaved.privateKey, passphrase: previousSaved.passphrase } : {}),
       name: document.getElementById("f-name").value.trim(),
-      connStr: document.getElementById("f-conn").value.trim(),
       host: document.getElementById("f-host").value.trim(),
       port: document.getElementById("f-port").value.trim(),
       username: document.getElementById("f-user").value.trim(),
@@ -895,7 +854,7 @@
   }
   // v1.85：统一拼装复制格式（第一行机器可读 JSON，后面人读的账号密码明文）
   function buildSshInfoText(o) {
-    return `{"port":${Number(o.port) || 22},"ip":"${o.host || ""}"}`
+    return ConnectionInput.connectionString(o.host, Number(o.port) || 22)
       + `\n用户名：${o.username || ""}`
       + `\n密码：${o.password || ""}`;
   }
@@ -1000,7 +959,7 @@
   function showEditConnModal(sid, cur) {
     hideSessionCtxMenu();
     let ov = document.getElementById("edit-conn-mask");
-    if (ov) ov.remove();
+    if (ov) { ov.connectionInput?.destroy(); ov.remove(); }
     ov = document.createElement("div");
     ov.className = "modal-mask show";
     ov.id = "edit-conn-mask";
@@ -1012,12 +971,12 @@
         </div>
         <div class="modal-body">
           <label class="fld">
-            <span>连接串（自动提取 IP / 端口）</span>
-            <textarea id="ec-conn" rows="3" placeholder='{"port":42607,"ip":"43.248.128.15"}'></textarea>
+            <span>连接串 / 远程识别码</span>
+            <textarea id="ec-conn" rows="3" placeholder="粘贴连接串、远程识别码或整段微信聊天记录，自动识别账号密码并填入"></textarea>
           </label>
           <div class="row2">
             <button class="btn btn-sm" id="ec-probe" type="button">连通性测试</button>
-            <span id="ec-parse" class="parse-result"></span>
+            <span id="ec-parse" class="parse-result" role="status" aria-live="polite"></span>
           </div>
           <div class="row2">
             <label class="fld">
@@ -1045,7 +1004,14 @@
         </div>
       </div>`;
     document.body.appendChild(ov);
-    const close = () => ov.remove();
+    const connectionInput = ConnectionInput.attach({
+      modal: ov, input: ov.querySelector("#ec-conn"),
+      host: ov.querySelector("#ec-host"), port: ov.querySelector("#ec-port"),
+      username: ov.querySelector("#ec-user"), password: ov.querySelector("#ec-pass"),
+      result: ov.querySelector("#ec-parse"),
+    });
+    ov.connectionInput = connectionInput;
+    const close = () => { connectionInput.destroy(); ov.remove(); };
     ov.querySelector("#ec-close").addEventListener("click", close);
     ov.querySelector("#ec-cancel").addEventListener("click", close);
     ov.addEventListener("keydown", (e) => {
@@ -1053,24 +1019,6 @@
       if (e.key === "Enter" && !e.shiftKey) ov.querySelector("#ec-submit").click();
     });
     ov.querySelector("#ec-host").focus();
-    // v1.92：连接串实时解析（复用新建连接的 parseConn，同一套格式/提示话术）
-    const applyEcConn = () => {
-      const r = ov.querySelector("#ec-parse");
-      const raw = ov.querySelector("#ec-conn").value;
-      if (!raw.trim()) { r.className = "parse-result"; r.textContent = ""; return; }
-      try {
-        // v1.93 定稿：编辑弹窗的连接串只识别 IP/端口（用户定：账号密码联动仅做在新建连接）
-        const { host, port } = parseConn(raw);
-        ov.querySelector("#ec-host").value = host;
-        ov.querySelector("#ec-port").value = port;
-        r.className = "parse-result";
-        r.textContent = `✓ 已自动识别：${host}:${port}`;
-      } catch (e) {
-        r.className = "parse-result hint";
-        r.textContent = "⏳ 连接串不完整，输入完成后自动填充 IP / 端口";
-      }
-    };
-    ov.querySelector("#ec-conn").addEventListener("input", applyEcConn);
     // 连通性测试（与新建连接一致，走 /api/probe）
     ov.querySelector("#ec-probe").addEventListener("click", async () => {
       const r = ov.querySelector("#ec-parse");
@@ -1096,6 +1044,7 @@
       }
     });
     ov.querySelector("#ec-submit").addEventListener("click", async () => {
+      if (!connectionInput.canSubmit()) return;
       const host = ov.querySelector("#ec-host").value.trim();
       const port = parseInt(ov.querySelector("#ec-port").value, 10);
       const username = ov.querySelector("#ec-user").value.trim();
@@ -1145,6 +1094,7 @@
   function selectSession(sid) {
     current = sid;
     window.__currentSid = sid;
+    window.BackgroundTasks?.onSessionChange();
     // v2.22：从快照回放切回真实会话时解除快照态（遮罩/只读标签）
     if (window.SnapMgr) SnapMgr.onSessionSelected(sid);
     render();
@@ -1665,6 +1615,7 @@
     }
   }
   function editSaved(c, hint) {
+    newConnectionInput.reset();
     editingSavedKey = `${c.host}:${c.port}:${c.username}`;
     document.getElementById("f-name").value = c.name || "";
     document.getElementById("f-conn").value = "";
