@@ -295,6 +295,12 @@ class TreeTracker(Tracker):
                         self.records[key] = record
                         handle = None
                         changed = True
+                    except Exception:
+                        # Rollback may stop a child during identity capture. Ignore
+                        # only handles confirmed exited; a live-process error fails.
+                        if handle is not None and self.w.exited(handle):
+                            continue
+                        raise
                     finally:
                         self.w.close(handle)
 

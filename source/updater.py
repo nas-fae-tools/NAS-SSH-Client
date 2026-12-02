@@ -55,6 +55,10 @@ class UpdateError(ValueError):
     """更新输入、协议或验证失败。"""
 
 
+class _MissingPath(UpdateError):
+    """本次路径检查时尚未出现，不依赖后续 exists() 推断该次结果。"""
+
+
 class UpdateCancelled(UpdateError):
     """用户取消更新。"""
 
@@ -165,7 +169,7 @@ def _safe_path(value, *, exists=False, directory=False) -> Path:
         if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise UpdateError('拒绝符号链接、junction 或 reparse 路径')
     if exists and not path.exists():
-        raise UpdateError('路径不存在')
+        raise _MissingPath('路径不存在')
     if path.exists() and (path.is_dir() if not directory else not path.is_dir()):
         raise UpdateError('路径类型错误')
     return path
@@ -972,12 +976,8 @@ def _validate_job(job_path, *, runtime=True):
 def _marker(path, token, version=None):
     try:
         value = _read_json(path, 1024)
-    except FileNotFoundError:
+    except (FileNotFoundError, _MissingPath):
         return False
-    except UpdateError:
-        if not Path(path).exists():
-            return False
-        raise
     expected = {'token': token}
     if version is not None:
         expected['version'] = version
