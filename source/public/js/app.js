@@ -1816,9 +1816,31 @@
     const min = document.getElementById("tb-min");
     const max = document.getElementById("tb-max");
     const close = document.getElementById("tb-close");
-    const bind = (el, fn) => { if (el) el.addEventListener("click", fn); };
+    const bind = (el, fn) => {
+      if (!el) return;
+      // Pointer use of window chrome must leave the terminal/form caret in place.
+      // Keep normal Tab + Enter/Space access for deliberate keyboard navigation.
+      el.addEventListener("pointerdown", event => {
+        if (event.button === 0) event.preventDefault();
+      });
+      el.addEventListener("keydown", event => {
+        if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+      });
+      el.addEventListener("click", fn);
+    };
+    let togglingMax = false;
+    const toggleMax = async () => {
+      if (togglingMax) return;
+      togglingMax = true;
+      try {
+        const maximized = await window.pywebview.api.window_toggle_maximize();
+        if (typeof maximized === "boolean") setMaxIcon(maximized);
+      } catch (e) {
+        // A failed bridge call must release the guard so the user can retry.
+      } finally { togglingMax = false; }
+    };
     bind(min, () => { try { window.pywebview.api.window_minimize(); } catch (e) {} });
-    bind(max, () => { try { window.pywebview.api.window_toggle_maximize(); } catch (e) {} });
+    bind(max, event => { if (event.detail <= 1) toggleMax(); });
     bind(close, () => { try { window.pywebview.api.window_close(); } catch (e) {} });
 
     // 双击标题栏（拖拽区或整个标题栏）= 普通工作区最大化 / 还原切换，与系统标题栏行为一致
@@ -1827,7 +1849,7 @@
       // 点在按钮上不触发（按钮自身有 click）
       if (e && e.target && e.target.closest && e.target.closest(".titlebar-actions")) return;
       e && e.preventDefault();
-      try { window.pywebview.api.window_toggle_maximize(); } catch (err) {}
+      toggleMax();
     };
     if (titlebarEl) titlebarEl.addEventListener("dblclick", doToggleMax);
 

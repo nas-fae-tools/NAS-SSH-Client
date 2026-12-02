@@ -58,6 +58,7 @@ def load_hook(user32, kernel32):
         'WINDOW_TITLE': TITLE,
         '_get_main_hwnd': Mock(return_value=101),
         '_get_window_style': lambda hwnd: user32.GetWindowLongW(hwnd, -16),
+        '_cancel_geometry_guard': Mock(),
         '_is_workarea_maximized': lambda: False,
         '_maximize_to_workarea': Mock(),
         '_restore_normal_geometry': Mock(),
@@ -150,6 +151,13 @@ class TaskbarHookTests(unittest.TestCase):
         self.assertEqual(wndproc(101, 0x112, 0xF020, 0), 0)
         self.assertEqual(wndproc(101, 0x112, 0xF120, 0), 0)
         self.assertEqual(order, [(101, 6), (101, 9), 'workarea'])
+        self.env['_cancel_geometry_guard'].assert_called_once_with()
+
+    def test_native_move_cancels_previous_geometry_correction(self):
+        self.install()
+        wndproc = self.state()[0]
+        self.assertEqual(wndproc(101, 0x0231, 0, 0), 73)
+        self.env['_cancel_geometry_guard'].assert_called_once_with()
 
     def test_restore_works_after_titlebar_minimize_and_from_normal(self):
         self.install()

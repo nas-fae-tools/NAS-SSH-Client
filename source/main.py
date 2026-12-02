@@ -383,7 +383,7 @@ def _log_renderer_diagnostics(*_):
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.32" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.33" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -522,6 +522,8 @@ def _dpi_scale() -> float:
 # 因此用这个风格位来判定我们自己的最大化态，避免与系统真正最大化混淆。
 _SW_MAXIMIZE = 0x10000  # WS_MAXIMIZE
 _NORMAL_GEOMETRY = None  # 进入最大化前保存的普通窗口几何 {"x","y","w","h"}
+_GEOMETRY_GUARD_LOCK = threading.Lock()
+_GEOMETRY_GUARD_STOP = None
 # 我们用 Win32 SetWindowPos 实现的「工作区最大化」态的**真相源**。
 # 不能用 WS_MAXIMIZE 风格位判定：WinForms 的 on_resize 会因该风格位反推
 # WindowState=Maximized 并触发 events.maximized，污染 _NORMAL_GEOMETRY 与 settings。
@@ -559,22 +561,42 @@ def _apply_geometry(hwnd_i, x, y, w, h, frame_changed: bool = False) -> None:
     ctypes.windll.user32.SetWindowPos(hwnd_i, 0, x, y, w, h, flags)
 
 
+def _cancel_geometry_guard() -> None:
+    """A new window action supersedes every pending position correction."""
+    global _GEOMETRY_GUARD_STOP
+    with _GEOMETRY_GUARD_LOCK:
+        if _GEOMETRY_GUARD_STOP is not None:
+            _GEOMETRY_GUARD_STOP.set()
+            _GEOMETRY_GUARD_STOP = None
+
+
 def _spawn_geometry_guard(hwnd_i, x, y, w, h, target_mon) -> None:
     """后台复核守卫：多屏下最大化/还原时，样式位变化会触发 WinForms/系统异步
     把无边框窗口按默认落点（主屏）重新摆放，与我们的 SetWindowPos 形成时序竞争，
     表现为「在扩展屏点全屏，窗口随机先跳到主屏」。此守卫在随后 ~0.7s 内若发现
     窗口漂出目标显示器（或几何明显不符），自动钉回目标几何。
-    只按显示器级判定 + 几何容差，不会干扰用户随后的手动拖动；后台线程执行，
-    不阻塞 UI / JS API 线程；窗口处于最小化时跳过，避免把最小化窗口拉起来。"""
+    新的最大化、还原、拖动、缩放或最小化会取消旧守卫，避免旧目标与新操作打架。
+    后台线程执行，不阻塞 UI / JS API；窗口处于最小化时跳过。"""
+    global _GEOMETRY_GUARD_STOP
+    stopped = threading.Event()
+    with _GEOMETRY_GUARD_LOCK:
+        if _GEOMETRY_GUARD_STOP is not None:
+            _GEOMETRY_GUARD_STOP.set()
+        _GEOMETRY_GUARD_STOP = stopped
+
     def _run():
+        global _GEOMETRY_GUARD_STOP
         try:
             user32 = ctypes.windll.user32
             for delay in (0.12, 0.18, 0.35):
-                time.sleep(delay)
+                if stopped.wait(delay):
+                    return
                 if user32.IsIconic(hwnd_i):
                     return
                 mon_now = user32.MonitorFromWindow(hwnd_i, 0x2)  # MONITOR_DEFAULTTONEAREST
                 if target_mon and mon_now != target_mon:
+                    if stopped.is_set():
+                        return
                     _apply_geometry(hwnd_i, x, y, w, h, frame_changed=True)
                     continue
                 r = ctypes.wintypes.RECT()
@@ -582,9 +604,15 @@ def _spawn_geometry_guard(hwnd_i, x, y, w, h, target_mon) -> None:
                 if (abs(r.left - x) > 6 or abs(r.top - y) > 6
                         or abs((r.right - r.left) - w) > 6
                         or abs((r.bottom - r.top) - h) > 6):
+                    if stopped.is_set():
+                        return
                     _apply_geometry(hwnd_i, x, y, w, h)
         except Exception:  # noqa: BLE001
             pass
+        finally:
+            with _GEOMETRY_GUARD_LOCK:
+                if _GEOMETRY_GUARD_STOP is stopped:
+                    _GEOMETRY_GUARD_STOP = None
     threading.Thread(target=_run, daemon=True).start()
 
 
@@ -592,6 +620,7 @@ def _maximize_to_workarea() -> None:
     """把 frameless 窗口设为「当前显示器工作区」(排除任务栏)，实现普通最大化效果。"""
     global _NORMAL_GEOMETRY
     try:
+        _cancel_geometry_guard()
         hwnd = _get_main_hwnd()
         if not hwnd:
             return
@@ -660,6 +689,7 @@ def _restore_normal_geometry() -> None:
     """从「工作区最大化」还原到之前的普通几何（没有则回到默认居中）。"""
     global _NORMAL_GEOMETRY
     try:
+        _cancel_geometry_guard()
         hwnd = _get_main_hwnd()
         if not hwnd:
             return
@@ -710,6 +740,7 @@ def _restore_for_drag() -> dict | None:
     """
     global _NORMAL_GEOMETRY
     try:
+        _cancel_geometry_guard()
         if not _is_workarea_maximized():
             return None
         hwnd = _get_main_hwnd()
@@ -872,6 +903,7 @@ class WindowApi:
 
     def window_minimize(self) -> None:
         try:
+            _cancel_geometry_guard()
             webview.windows[0].minimize()
         except Exception:  # noqa: BLE001
             pass
@@ -994,6 +1026,7 @@ class WindowApi:
         现改用后端 API 走 Win32 原生路径——与标题栏拖动效果完全一致，不依赖 pywebview JS 注入机制。
         """
         try:
+            _cancel_geometry_guard()
             hwnd = _get_main_hwnd()
             if not hwnd:
                 return
@@ -1044,6 +1077,7 @@ class WindowApi:
           - 几何值做偶数对齐：避免亚像素取整导致的内容区高度 1px 来回跳。
         """
         try:
+            _cancel_geometry_guard()
             hwnd = _get_main_hwnd()
             if not hwnd:
                 return
@@ -2787,7 +2821,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.32",
+                "auto_check_enabled": False, "current_version": "2.33",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -3473,10 +3507,13 @@ def main() -> None:
                     )
 
                     def _taskbar_wndproc(hwnd, msg, wParam, lParam):
+                        if msg == 0x0231:  # WM_ENTERSIZEMOVE: manual native move/resize wins.
+                            _cancel_geometry_guard()
                         if msg == WM_SYSCOMMAND:
                             cmd = wParam & 0xFFF0
                             if cmd == SC_MINIMIZE:
                                 try:
+                                    _cancel_geometry_guard()
                                     ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
                                 except Exception:
                                     pass
