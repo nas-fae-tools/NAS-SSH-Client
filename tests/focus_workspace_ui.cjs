@@ -547,7 +547,8 @@ async function main() {
       assert.equal(await page.locator('#terminal-font-label').evaluate(element => element.tagName), 'SPAN');
       assert.equal(await page.locator('.topbar #btn-settings svg').count(), 1, 'Settings stays an icon');
       assert.equal(await page.locator('#body-tool #btn-services, #body-tool #btn-smart').count(), 0);
-      assert.equal(await page.locator('.topbar .workspace-monitors button').count(), 2);
+      assert.equal(await page.locator('.topbar .workspace-monitors button').count(), 3);
+      assert.equal(await page.locator('.topbar .workspace-monitors #btn-background-tasks').count(), 1);
       await checkToolbarLayout(page);
       await selectSession(page);
       await page.waitForFunction(() => document.getElementById('workspace-name').textContent.includes('工作 NAS'));
