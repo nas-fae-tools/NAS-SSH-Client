@@ -32,6 +32,7 @@ import term_snapshot  # v2.22 终端快照：持续记录终端输出供回看
 
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
 from aiohttp import web, WSMsgType
+from remote_decoder import RemoteDecoder, EncryptedTokenStore
 
 # 体验构建仅将此常量设为 True；正式运行的配置、端口与更新行为不变。
 UI_PREVIEW = False
@@ -307,8 +308,11 @@ PROBE_PORTS = PORTS[:1]
 UPLOAD_CANCEL: dict[str, asyncio.Event] = {}
 
 from utils import boot_log, BOOT_LOG, read_clipboard, write_clipboard, encrypt_secret, decrypt_secret  # noqa: E402
+remote_decoder = RemoteDecoder(webview.create_window, EncryptedTokenStore(
+    _app_data_dir() / "remote_decoder_auth.json", encrypt_secret, decrypt_secret))
 import record_archive  # After preview data-directory redirection and utils initialization.
 import shutdown_archive
+import background_tasks
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +383,7 @@ def _log_renderer_diagnostics(*_):
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.15" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.32" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2783,7 +2787,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.15",
+                "auto_check_enabled": False, "current_version": "2.32",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -2793,6 +2797,8 @@ async def _preview_update_guard(request, handler):
 def build_app() -> web.Application:
     global _update_runtime, _shutdown_controller
     app = web.Application(middlewares=[_no_store_page, _preview_update_guard] if UI_PREVIEW else [_no_store_page])
+    remote_decoder.install(app)
+    background_tasks.install(app, get_session)
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)
@@ -3554,6 +3560,7 @@ def main() -> None:
                     window.events.loaded += _apply_window_icon
                     window.events.loaded += _log_renderer_diagnostics
                     window.events.closed += _release_window_icons
+                    window.events.closed += lambda *_: remote_decoder.shutdown()
                     window.events.loaded += _install_taskbar_minimize_hook
                     window.events.loaded += lambda *_: _clamp_window_into_workarea()
                     window.events.loaded += _after_update_loaded

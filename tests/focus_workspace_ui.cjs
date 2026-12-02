@@ -169,6 +169,7 @@ async function fixture(options = {}) {
     if (url.pathname.startsWith('/api/')) {
       switch (method + ' ' + url.pathname) {
         case 'GET /api/health': return fulfill({ status: 'ok' });
+        case 'GET /api/decoder/status': return fulfill({state:'idle', authenticated:false, window_open:false, message:'请先登录内部系统。'});
         case 'GET /api/version': return fulfill({ short: 'v' + appVersion, full: appVersion });
         case 'GET /api/saved': return fulfill(clone(saved));
         case 'GET /api/sessions': return fulfill(clone(sessions));
