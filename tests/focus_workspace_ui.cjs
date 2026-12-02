@@ -1204,6 +1204,7 @@ async function main() {
       const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(option => option.value));
       for (const theme of themes) {
         await page.selectOption('#theme-select', theme);
+        await page.locator('#term-host .xterm:visible').click();
         await page.click('#tb-close'); await visible(page, '#exit-modal');
         assert.match(await page.locator('#exit-count').innerText(), /2/);
         const colors = await page.locator('#exit-modal .modal').evaluate(element => {
@@ -1234,8 +1235,8 @@ async function main() {
             `${key} remains inside the close dialog throughout forward and backward focus cycles`);
         }
         await page.click('#exit-cancel'); await hidden(page, '#exit-modal');
-        assert.equal(await page.locator('#tb-close').evaluate(element => element === document.activeElement), true,
-          'Cancel restores focus to the original close action');
+        assert.equal(await page.evaluate(() => document.activeElement.classList.contains('xterm-helper-textarea')), true,
+          'Cancel restores the terminal focus preserved by pointer use of window controls');
       }
       assert.equal((await confirmations()).length, 0, 'Theme previews and cancellation must never close the app');
       await page.click('#tb-close'); await visible(page, '#exit-modal');
