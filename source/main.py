@@ -31,6 +31,7 @@ from updater import UpdateError, pe_version, write_health
 import term_snapshot  # v2.22 终端快照：持续记录终端输出供回看
 
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
+from window_chrome import NativeChrome
 from aiohttp import web, WSMsgType
 from remote_decoder import RemoteDecoder, EncryptedTokenStore
 
@@ -383,7 +384,7 @@ def _log_renderer_diagnostics(*_):
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.33" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.34" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -517,13 +518,14 @@ def _dpi_scale() -> float:
         return 1.0
 
 
-# ---- 无边框窗口「工作区最大化」辅助（绕开 WinForms FormWindowState.Maximized 盖任务栏的 bug） ----
-# IsZoomed 在无边框+SetWindowPos 设的「工作区最大」窗口上会返回 True（WS_MAXIMIZE 风格被置位），
-# 因此用这个风格位来判定我们自己的最大化态，避免与系统真正最大化混淆。
-_SW_MAXIMIZE = 0x10000  # WS_MAXIMIZE
+# ---- 自绘标题栏的原生窗口控制；初始化失败时保留工作区几何兼容路径 ----
+# 原生模式由 NativeChrome 管理系统窗口状态与还原位置。
+# 以下旧几何路径保留自己的最大化标记，不用它推断原生状态。
+_SW_MAXIMIZE = 0x10000  # 旧变量名；实际为 WS_MAXIMIZEBOX，仅供兼容路径使用。
 _NORMAL_GEOMETRY = None  # 进入最大化前保存的普通窗口几何 {"x","y","w","h"}
 _GEOMETRY_GUARD_LOCK = threading.Lock()
 _GEOMETRY_GUARD_STOP = None
+_NATIVE_CHROME = None
 # 我们用 Win32 SetWindowPos 实现的「工作区最大化」态的**真相源**。
 # 不能用 WS_MAXIMIZE 风格位判定：WinForms 的 on_resize 会因该风格位反推
 # WindowState=Maximized 并触发 events.maximized，污染 _NORMAL_GEOMETRY 与 settings。
@@ -538,12 +540,14 @@ def _get_window_style(hwnd) -> int:
 
 
 def _is_workarea_maximized() -> bool:
-    """判定窗口当前是否处于我们用 SetWindowPos 实现的「工作区最大化」态。
+    """查询原生窗口的最大化状态，包括尚在 UI 队列中的切换请求。
 
-    直接用 SETTINGS["window"]["maximized"] 作真相源，不再依赖 WS_MAXIMIZE 风格位
-    （后者会被 WinForms on_resize 因风格位反推而污染）。
+    原生控制器未启用时，继续使用兼容路径维护的 SETTINGS 最大化标记，
+    避免 WinForms 的异步 resize 事件污染几何模拟状态。
     """
     try:
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled:
+            return _NATIVE_CHROME.maximized
         return bool(SETTINGS.get("window", {}).get("maximized", False))
     except Exception:  # noqa: BLE001
         return False
@@ -621,6 +625,8 @@ def _maximize_to_workarea() -> None:
     global _NORMAL_GEOMETRY
     try:
         _cancel_geometry_guard()
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.show(3):
+            return
         hwnd = _get_main_hwnd()
         if not hwnd:
             return
@@ -690,6 +696,8 @@ def _restore_normal_geometry() -> None:
     global _NORMAL_GEOMETRY
     try:
         _cancel_geometry_guard()
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.show(9):
+            return
         hwnd = _get_main_hwnd()
         if not hwnd:
             return
@@ -757,14 +765,17 @@ def _restore_for_drag() -> dict | None:
         max_w = max(1, int(rect.right - rect.left))
         fx = min(1.0, max(0.0, (cx - rect.left) / float(max_w)))
         rel_top = max(0, cy - int(rect.top))
-        geom = _NORMAL_GEOMETRY or {"x": 100, "y": 100, "w": 1180, "h": 760}
+        geom = (_NATIVE_CHROME.normal if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled else None) or _NORMAL_GEOMETRY or {"x": 100, "y": 100, "w": 1180, "h": 760}
         w = max(2, int(round(geom["w"] / 2.0)) * 2)
         h = max(2, int(round(geom["h"] / 2.0)) * 2)
         x = int(round((cx - fx * w) / 2.0)) * 2
         y = int(round((cy - rel_top) / 2.0)) * 2
         GWL_STYLE = -16
         # 清掉 WS_MAXIMIZE 风格位 + 摆到锚定几何（与 _restore_normal_geometry 同序）
-        ctypes.windll.user32.SetWindowLongW(hwnd_i, GWL_STYLE, _get_window_style(hwnd) & ~_SW_MAXIMIZE)
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled:
+            ctypes.windll.user32.ShowWindow(hwnd_i, SW_RESTORE)
+        else:
+            ctypes.windll.user32.SetWindowLongW(hwnd_i, GWL_STYLE, _get_window_style(hwnd) & ~_SW_MAXIMIZE)
         _apply_geometry(hwnd_i, x, y, w, h)
         _persist_ui_state({"window": {"maximized": False}})
         # 此处也运行于 WinForms UI 回调；同步 evaluate_js 会等待同一线程。
@@ -904,6 +915,8 @@ class WindowApi:
     def window_minimize(self) -> None:
         try:
             _cancel_geometry_guard()
+            if _NATIVE_CHROME is not None and _NATIVE_CHROME.show(6):
+                return
             webview.windows[0].minimize()
         except Exception:  # noqa: BLE001
             pass
@@ -911,7 +924,7 @@ class WindowApi:
     def window_maximize(self) -> None:
         """普通最大化（保留任务栏，不覆盖全屏），与系统最大化一致。"""
         try:
-            webview.windows[0].maximize()
+            _maximize_to_workarea()
         except Exception:  # noqa: BLE001
             pass
 
@@ -1000,7 +1013,10 @@ class WindowApi:
                                 and bool(user32.GetAsyncKeyState(button) & 0x8000))
                     if not still_pressed():
                         return
-                    _restore_for_drag()
+                    if _NATIVE_CHROME is None or not _NATIVE_CHROME.enabled:
+                        _restore_for_drag()
+                    else:
+                        _cancel_geometry_guard()
                     pt = ctypes.wintypes.POINT()
                     if not user32.GetCursorPos(ctypes.byref(pt)) or not still_pressed():
                         return
@@ -2821,7 +2837,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.33",
+                "auto_check_enabled": False, "current_version": "2.34",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -3028,7 +3044,13 @@ def _on_window_resized() -> None:
     处于「工作区最大化」态时不保存（避免把最大化尺寸记成普通尺寸，导致还原错乱）。
     """
     try:
-        if _is_workarea_maximized():
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled:
+            # Persist the actual resized window, not a queued restore request
+            # that may still be waiting behind its maximize animation.
+            if (_NATIVE_CHROME.user.IsIconic(_NATIVE_CHROME.hwnd) or
+                    _NATIVE_CHROME.user.IsZoomed(_NATIVE_CHROME.hwnd)):
+                return
+        elif _is_workarea_maximized():
             return
         w = webview.windows[0].width
         h = webview.windows[0].height
@@ -3045,6 +3067,8 @@ def _on_window_maximized() -> None:
     # settings，会污染"是否真正最大化"的真相，导致首次点击最大化只移位不大。
     # 这里只负责同步前端按钮图标。
     try:
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled:
+            return
         _notify_max_state(True)
     except Exception:  # noqa: BLE001
         pass
@@ -3053,6 +3077,8 @@ def _on_window_maximized() -> None:
 def _on_window_restored() -> None:
     # 同上：只同步前端图标，不改写 settings.maximized。
     try:
+        if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled:
+            return
         _notify_max_state(False)
     except Exception:  # noqa: BLE001
         pass
@@ -3084,6 +3110,54 @@ def _notify_max_state(maximized: bool) -> None:
     except Exception:
         pass  # An icon update is optional during startup and shutdown.
 
+
+
+def _install_native_window(fallback, clamp, maximized=False) -> None:
+    """Install once on the window thread; keep the legacy path as a fallback."""
+    try:
+        from System import Action
+        form = webview.windows[0].native
+
+        def post(callback):
+            if form.IsDisposed or not form.IsHandleCreated:
+                raise RuntimeError('窗口已关闭')
+            form.BeginInvoke(Action(callback))
+
+        def install():
+            global _NATIVE_CHROME
+            try:
+                hwnd = _get_main_hwnd()
+                if not hwnd or form.IsDisposed or not form.IsHandleCreated or form.Handle.ToInt64() != hwnd:
+                    return
+                if _NATIVE_CHROME is not None and _NATIVE_CHROME.enabled and _NATIVE_CHROME.hwnd == hwnd:
+                    return
+                _cancel_geometry_guard()
+                clamp()
+
+                def state_changed(value):
+                    _persist_ui_state({'window': {'maximized': value}})
+                    _notify_max_state(value)
+
+                chrome = NativeChrome(hwnd, post, state_changed, _cancel_geometry_guard, boot_log)
+                _NATIVE_CHROME = chrome
+                chrome.install()
+                if maximized:
+                    chrome.show(3)
+                boot_log('已启用 Windows 原生窗口过渡与工作区最大化')
+            except Exception as exc:
+                boot_log(f'原生窗口过渡不可用，使用兼容模式：{exc!r}')
+                _NATIVE_CHROME = None
+                fallback()
+                if maximized:
+                    _maximize_to_workarea()
+
+        post(install)
+    except Exception as exc:
+        boot_log(f'窗口初始化失败：{exc!r}')
+        fallback()
+        clamp()
+        if maximized:
+            _maximize_to_workarea()
 
 
 _close_lock = threading.Lock()
@@ -3598,18 +3672,13 @@ def main() -> None:
                     window.events.loaded += _log_renderer_diagnostics
                     window.events.closed += _release_window_icons
                     window.events.closed += lambda *_: remote_decoder.shutdown()
-                    window.events.loaded += _install_taskbar_minimize_hook
-                    window.events.loaded += lambda *_: _clamp_window_into_workarea()
+                    window.events.loaded += lambda *_: _install_native_window(
+                        _install_taskbar_minimize_hook, _clamp_window_into_workarea,
+                        bool(win_cfg.get('maximized')))
                     window.events.loaded += _after_update_loaded
                 except Exception:  # noqa: BLE001
                     pass
-                # 若上次是「工作区最大化」退出，窗口显示后(句柄就绪)用我们的工作区最大化重新应用，
-                # 而不是 WinForms 的 window.maximize()（无边框下会全屏盖任务栏）。
-                if win_cfg.get("maximized"):
-                    try:
-                        window.events.loaded += lambda *a: _maximize_to_workarea()
-                    except Exception:  # noqa: BLE001
-                        pass
+                # Restore saved maximization only after the workarea handler is installed.
             # v2.02：启动前清除系统残留的光标圈定。其他程序（远程工具/叠加层）
             # 设置的 ClipCursor 若在其被强杀后残留，会使 frameless 窗口的
             # 模态移动循环（拖动/边缘缩放）失效——每次启动自愈，无需注销/重启。

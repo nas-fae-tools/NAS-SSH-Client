@@ -34,6 +34,29 @@ async function check(name, callback, options = {empty: true}) {
   browser = await chromium.launch({headless: true, executablePath: process.env.EDGE_PATH});
   setBrowser(browser);
   try {
+    await check('caption-icons-themes-and-reduced-motion', async ({page:p}) => {
+      for(const theme of ['light','dark','carbonfox','kanagawa','rosepine','edge','obsidian','porcelain','linen','mist','sage']) {
+        await p.selectOption('#theme-select',theme);
+        await p.setViewportSize({width:900,height:600});
+        const buttons=await p.locator('.titlebar-actions').boundingBox();
+        assert(buttons.x>=0&&buttons.x+buttons.width<=900);
+        for(const [state,title] of [[false,'最大化'],[true,'还原']]){
+          await p.evaluate(state=>window.__setMaxIcon(state),state);
+          assert.equal(await p.locator('#tb-max').getAttribute('aria-label'),title);
+          assert.equal(await p.locator('#tb-max').getAttribute('aria-pressed'),String(state));
+          await p.waitForTimeout(170);
+          assert.equal(await p.locator(state?'.tb-icon-restore':'.tb-icon-max').evaluate(el=>getComputedStyle(el).opacity),'1');
+        }
+        await p.locator('#tb-close').hover();await p.waitForTimeout(150);
+        assert.equal(await p.locator('#tb-close').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(196, 43, 28)');
+        if(['light','dark'].includes(theme))await p.locator('.titlebar').screenshot({path:path.join(output,'caption-'+theme+'.png')});
+      }
+      await p.emulateMedia({reducedMotion:'reduce'});
+      assert.equal(await p.locator('#tb-max svg').first().evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
+      await p.setViewportSize({width:1400,height:900});await p.selectOption('#theme-select','light');
+      await p.mouse.move(600,200);await p.evaluate(()=>window.__setMaxIcon(false));
+      await p.screenshot({path:path.join(output,'window-controls-overview.png')});
+    });
     await check('mouse-click-does-not-arm-enter', async ({page: p}) => {
       await p.locator('#tb-max').click();
       assert.equal(await calls(p), 1);

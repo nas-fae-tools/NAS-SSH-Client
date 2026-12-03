@@ -432,12 +432,21 @@ button, input, select, textarea { font-family: inherit; }
 }
 .titlebar-actions { display: flex; align-items: center; height: 100%; -webkit-app-region: no-drag; }
 .tb-btn {
-  width: 44px; height: 100%; border: none; background: transparent;
-  color: var(--muted); font-size: 14px; cursor: pointer; line-height: 1;
-  display: flex; align-items: center; justify-content: center;
+  width: 46px; height: 100%; border: none; border-radius: 0; padding: 0; background: transparent;
+  color: var(--text); font-size: 14px; cursor: default; line-height: 1;
+  display: flex; align-items: center; justify-content: center; position: relative;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .tb-btn:hover { background: rgba(128,128,128,.18); color: var(--text); }
-.tb-btn.tb-close:hover { background: var(--danger); color: #fff; }
+.tb-btn:active { background: rgba(128,128,128,.26); }
+.tb-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -4px; }
+.tb-btn.tb-close:hover { background: #c42b1c; color: #fff; }
+.tb-btn.tb-close:active { background: #a92318; color: #fff; }
+.tb-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1; pointer-events: none; transition: opacity 140ms ease, transform 140ms ease; }
+.tb-btn .tb-icon-restore { position: absolute; opacity: 0; transform: scale(.8); }
+.tb-btn.is-maximized .tb-icon-max { opacity: 0; transform: scale(.8); }
+.tb-btn.is-maximized .tb-icon-restore { opacity: 1; transform: scale(1); }
+@media (prefers-reduced-motion: reduce) { .tb-btn, .tb-btn svg { transition: none; } }
 
 /* 顶部栏 */
 .topbar {
@@ -1278,6 +1287,27 @@ body.focus-workspace {
 .focus-workspace .btn:not(:where(#update-download)) { border-radius: 6px; font-weight: 400; font-size: 12px; padding: 7px 10px; }
 .focus-workspace .btn-primary:not(:where(#update-download)) { background: #15803d; border-color: #15803d; color: #ffffff; }
 .focus-workspace .btn-primary:not(:where(#update-download)):hover { background: #166534; border-color: #166534; }
+/* 清理按钮的选中态直接跟随确认框，取消或切换会话时不会残留。 */
+.focus-workspace #background-tasks-modal #bt-clear-finished:is(:hover, :focus):not(:disabled),
+.focus-workspace #background-tasks-modal:has(#bt-stop-confirm:not([hidden]) #bt-confirm-clear) #bt-clear-finished:not(:disabled) {
+  background: var(--focus-soft); border-color: var(--focus-accent); color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--focus-accent);
+}
+.focus-workspace #background-tasks-modal #bt-confirm-clear:hover:not(:disabled) {
+  background: #166534; border-color: var(--focus-accent);
+  box-shadow: 0 0 0 1px var(--focus-accent);
+}
+/* 鼠标打开确认框后的程序焦点也要清晰可见。 */
+.focus-workspace #background-tasks-modal :is(#bt-clear-finished, #bt-confirm-clear):focus:not(:disabled) {
+  outline: 2px solid var(--focus-accent); outline-offset: 2px;
+}
+.focus-workspace #background-tasks-modal #bt-clear-finished:active:not(:disabled) {
+  background: var(--hover); box-shadow: inset 0 0 0 2px var(--focus-accent);
+}
+.focus-workspace #background-tasks-modal #bt-confirm-clear:active:not(:disabled) {
+  background: #14532d; border-color: var(--focus-accent);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, .35);
+}
 .focus-workspace .btn-quiet { border-color: transparent; background: transparent; color: var(--muted); }
 .focus-workspace .btn-icon { border-color: transparent; background: transparent; width: 30px; min-width: 30px; height: 30px; padding: 6px; display: inline-flex; align-items: center; justify-content: center; }
 .focus-workspace .btn-icon:hover { background: var(--hover); }

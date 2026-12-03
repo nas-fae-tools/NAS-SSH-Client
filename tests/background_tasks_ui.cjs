@@ -95,8 +95,32 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    const last=starts().at(-1);assert.equal(last.body.log_path,log);
    await p.locator('[data-copy-log="'+last.body.id+'"]').click();
    assert.equal(await p.evaluate(()=>window.taskCopied.at(-1)),log);
-   await p.fill('#bt-log-path','relative.log');const before=starts().length;await p.click('#bt-start');assert.equal(starts().length,before);
+   await p.fill('#bt-command','echo invalid log fixture');await p.fill('#bt-log-path','relative.log');const before=starts().length;await p.click('#bt-start');assert.equal(starts().length,before);
    await p.fill('#bt-log-path','');
+  });
+  await check('confirmed submission clears all editor fields and reopening cannot rerun it',async()=>{
+   await p.fill('#bt-name','只执行一次');await p.fill('#bt-command','echo consumed fixture');await p.fill('#bt-log-path','/tmp/consumed-fixture.log');
+   await p.click('#bt-start');await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);
+   const sent=starts().at(-1),before=starts().length;
+   for(const field of ['name','command','log-path'])assert.equal(await p.locator('#bt-'+field).inputValue(),'');
+   await close();await open();await p.locator('[data-job="'+sent.body.id+'"]').waitFor();
+   for(const field of ['name','command','log-path'])assert.equal(await p.locator('#bt-'+field).inputValue(),'');
+   await p.click('#bt-start');assert.equal(starts().length,before);
+  });
+  await check('success arriving while the panel is closed consumes the submitted draft',async()=>{
+   await p.fill('#bt-command','echo delayed closed fixture');holdStart=true;await p.click('#bt-start');
+   await p.waitForFunction(()=>document.querySelector('#bt-start').disabled);const sent=starts().at(-1);
+   await close();const reply=p.waitForResponse(r=>r.url().endsWith('/api/background-tasks')&&r.request().method()==='POST');release();await reply;
+   await p.waitForFunction(()=>document.querySelector('#bt-command').value==='');
+   await open();assert.equal(await p.locator('#bt-command').inputValue(),'');await p.locator('[data-job="'+sent.body.id+'"]').waitFor();
+  });
+  await check('a late submission reply preserves a newer draft on the same device',async()=>{
+   await p.fill('#bt-command','echo old delayed fixture');holdStart=true;await p.click('#bt-start');
+   await p.waitForFunction(()=>document.querySelector('#bt-start').disabled);await close();await open();
+   await p.fill('#bt-command','echo new draft fixture');
+   const reply=p.waitForResponse(r=>r.url().endsWith('/api/background-tasks')&&r.request().method()==='POST');release();await reply;
+   await p.waitForTimeout(100);assert.equal(await p.locator('#bt-command').inputValue(),'echo new draft fixture');
+   await close();await open();assert.equal(await p.locator('#bt-command').inputValue(),'echo new draft fixture');
   });
   await check('empty command is rejected locally and Enter in the command box does not start work',async()=>{
    const before=starts().length;await p.fill('#bt-command','');await p.click('#bt-start');
@@ -150,6 +174,24 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    await p.locator('.toast[data-title="后台任务提交失败"]').waitFor();await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);
    const identifier=starts().at(-1).body.id;startError=false;await p.click('#bt-start');await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);
    assert.equal(starts().at(-1).body.id,identifier);
+  });
+  await check('readback consumes a timed-out submission only when the remote job is confirmed',async()=>{
+   startError=true;await p.fill('#bt-command','echo uncertain fixture');await p.click('#bt-start');
+   await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);const sent=starts().at(-1),before=starts().length;
+   assert.equal(await p.locator('#bt-command').inputValue(),sent.body.command);
+   await close();await open();assert.equal(await p.locator('#bt-command').inputValue(),sent.body.command);
+   jobs.get(key('fixture-a',true)).unshift({...job(sent.body.id),command:sent.body.command});startError=false;
+   await p.click('#bt-refresh');await p.waitForFunction(()=>document.querySelector('#bt-command').value==='');
+   await close();await open();assert.equal(await p.locator('#bt-command').inputValue(),'');assert.equal(starts().length,before);
+  });
+  await check('reconnection readback clears the unchanged submitted draft even after its retry ID resets',async()=>{
+   startError=true;await p.fill('#bt-command','echo reconnect uncertain fixture');await p.click('#bt-start');
+   await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);const sent=starts().at(-1),before=starts().length;
+   await close();jobs.get(key('fixture-a',true)).unshift({...job(sent.body.id),command:sent.body.command});startError=false;
+   tokens['fixture-a']='fixture-draft-reconnected';
+   await p.evaluate(()=>window.__toolSessionInfo('fixture-a').toolToken='fixture-draft-reconnected');
+   await open();await p.waitForFunction(()=>document.querySelector('#bt-command').value==='');
+   await close();await open();assert.equal(await p.locator('#bt-command').inputValue(),'');assert.equal(starts().length,before);
   });
   await check('switching sessions discards old replies and keeps command drafts separate',async()=>{
    await p.fill('#bt-command','device a draft');holdList=true;await p.click('#bt-refresh');await close();
@@ -207,6 +249,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    assert.equal(sent.body.sid,'fixture-a');assert.equal(await p.locator('[data-job="'+sent.body.id+'"]').count(),0);
    assert((await p.locator('#bt-device').textContent()).includes('备份 NAS'));
    await p.locator('.session-item[data-sid="fixture-a"]').evaluate(el=>el.click());await waitList();
+   assert.equal(await p.locator('#bt-command').inputValue(),'');
   });
   await check('normalized literal path fills the editor and confirmation submits the exact preview',async()=>{
    const raw='rm -rf /volume1/Online Document/李钊&苏格子',final="rm -rf '/volume1/Online Document/李钊&苏格子'",before=created.length;
@@ -240,16 +283,47 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    assert.match(await p.locator('#bt-stop-confirm').textContent(),/自定义路径日志保留/);
    await p.evaluate(()=>new Set([...document.querySelectorAll('#toasts .toast')].map(el=>el.dataset.title)).forEach(title=>window.Status.dismiss(title)));
    await p.waitForFunction(()=>!document.querySelector('#toasts .toast'));
-   for(const theme of ['light','dark']){
+   await p.locator('#bt-stop-confirm button').filter({hasText:'取消',exact:true}).click();
+   const style=selector=>p.locator(selector).evaluate(el=>{
+    const s=getComputedStyle(el);
+    return {background:s.backgroundColor,border:s.borderTopColor,shadow:s.boxShadow,outline:s.outlineStyle,width:s.outlineWidth};
+   });
+   const themes=await p.locator('#theme-select option').evaluateAll(options=>options.map(option=>option.value));
+   for(const theme of themes){
     await p.selectOption('#theme-select',theme);
+    await p.click('#bt-device');await p.waitForTimeout(180);
+    const idle=await style('#bt-clear-finished');
+    await p.hover('#bt-clear-finished');await p.waitForTimeout(180);
+    const hover=await style('#bt-clear-finished');
+    assert.notEqual(hover.border,idle.border,theme+' cleanup hover border');
+    assert.notEqual(hover.background,idle.background,theme+' cleanup hover fill');
+    await p.mouse.down();await p.waitForTimeout(180);
+    assert.notEqual((await style('#bt-clear-finished')).shadow,hover.shadow,theme+' cleanup pressed feedback');
+    await p.mouse.up();await p.mouse.move(0,0);await p.waitForTimeout(180);
+    assert.equal(await p.locator('#bt-confirm-clear').evaluate(el=>el===document.activeElement),true);
+    const selected=await style('#bt-clear-finished'),focused=await style('#bt-confirm-clear');
+    assert.notEqual(selected.background,idle.background,theme+' selection stays after pointer leaves');
+    assert.equal(focused.outline,'solid');assert.equal(focused.width,'2px',theme+' mouse-opened confirmation focus');
     const colors=await p.locator('#bt-stop-confirm').evaluate(el=>{
      const yes=el.querySelector('#bt-confirm-clear'),no=[...el.querySelectorAll('button')].find(button=>button.textContent==='取消');
      return {highlighted:yes.classList.contains('btn-primary'),yes:getComputedStyle(yes).backgroundColor,no:getComputedStyle(no).backgroundColor};
     });
     assert(colors.highlighted);assert.notEqual(colors.yes,colors.no);
-    await p.locator('.bt-modal').screenshot({path:path.join(output,'background-tasks-cleanup-confirm-'+theme+'.png')});
+    if(['light','dark','carbonfox'].includes(theme))await p.locator('.bt-modal').screenshot({path:path.join(output,'background-tasks-cleanup-confirm-'+theme+'.png')});
+    await p.keyboard.press('Tab');await p.keyboard.press('Shift+Tab');
+    assert.equal(await p.locator('#bt-confirm-clear').evaluate(el=>el===document.activeElement),true);
+    assert.equal((await style('#bt-confirm-clear')).width,'2px');
+    await p.hover('#bt-confirm-clear');await p.waitForTimeout(180);
+    const confirmHover=await style('#bt-confirm-clear');assert.notEqual(confirmHover.shadow,focused.shadow,theme+' confirm hover');
+    await p.mouse.down();await p.waitForTimeout(180);
+    assert.notEqual((await style('#bt-confirm-clear')).background,confirmHover.background,theme+' confirm pressed feedback');
+    // Release away from the button: checking its pressed style must not clear jobs.
+    await p.mouse.move(0,0);await p.mouse.up();assert.equal(clears().length,before);
+    await p.locator('#bt-stop-confirm button').filter({hasText:'取消',exact:true}).click();
+    await p.click('#bt-device');await p.waitForTimeout(180);
+    assert.deepEqual(await style('#bt-clear-finished'),idle,theme+' cancel resets selection');
    }
-   await p.locator('#bt-stop-confirm button').filter({hasText:'取消',exact:true}).click();assert.equal(clears().length,before);
+   assert.equal(clears().length,before);
    await p.click('#bt-clear-finished');await p.click('#bt-confirm-clear');
    await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);
    assert.equal(clears().at(-1).body.completed,true);assert.equal(clears().at(-1).body.id,undefined);
@@ -263,6 +337,8 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    const before=clears().length;await p.click('#bt-clear-finished');const stale=await p.locator('#bt-confirm-clear').elementHandle();
    await p.locator('.session-item[data-sid="fixture-b"]').evaluate(el=>el.click());await waitList();
    await stale.evaluate(el=>el.click());await staleRow.evaluate(el=>el.click());assert.equal(clears().length,before);assert.equal(await p.locator('#bt-stop-confirm').isVisible(),false);
+   await p.click('#bt-device');await p.waitForTimeout(180);
+   assert.equal(await p.locator('#bt-clear-finished').evaluate(el=>getComputedStyle(el).boxShadow),'none');
    await p.locator('.session-item[data-sid="fixture-a"]').evaluate(el=>el.click());await waitList();
   });
   await check('closing the panel stops polling without issuing remote stop requests',async()=>{

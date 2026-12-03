@@ -44,7 +44,7 @@ class GeometryGuardTests(unittest.TestCase):
         fake_ctypes.windll = SimpleNamespace(user32=self.user)
         self.env = {'threading': fake_threading, 'ctypes': fake_ctypes,
                     '_GEOMETRY_GUARD_LOCK': threading.Lock(), '_GEOMETRY_GUARD_STOP': None,
-                    '_NORMAL_GEOMETRY': None, '_get_main_hwnd': Mock(return_value=None),
+                    '_NATIVE_CHROME': None, '_NORMAL_GEOMETRY': None, '_get_main_hwnd': Mock(return_value=None),
                     '_is_workarea_maximized': Mock(return_value=False), '_apply_geometry': Mock()}
         exec(compile(ast.Module(body=functions, type_ignores=[]), str(MAIN), 'exec'), self.env)
         api = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'WindowApi')
