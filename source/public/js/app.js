@@ -1853,11 +1853,13 @@
     };
     if (titlebarEl) titlebarEl.addEventListener("dblclick", doToggleMax);
 
-    // 根据最大化状态切换按钮图标（▢ 方框 = 可最大化；🗗/⤢ 双框 = 可还原）
+    // Keep both vector glyphs mounted so state changes can cross-fade cleanly.
     function setMaxIcon(maximized) {
       if (!max) return;
-      max.textContent = maximized ? "🗗" : "▢";
+      max.classList.toggle('is-maximized', !!maximized);
       max.title = maximized ? "还原" : "最大化";
+      max.setAttribute('aria-label', max.title);
+      max.setAttribute('aria-pressed', String(!!maximized));
     }
     window.__setMaxIcon = setMaxIcon;
 

@@ -375,9 +375,11 @@ class DownloadHighlightTests(unittest.TestCase):
         buttons = [(legacy_theme_selector(selector), declarations) for selector, declarations in self.legacy_rules
                    if ('btn' in selector or 'button' in selector) and selector != '.toast .t-actions .btn'
                    and selector not in FEATURE_BUTTON_RULES]
-        self.assertEqual(len(buttons), 39)
+        # Native caption controls add eight scoped interaction/icon rules.
+        # Verified the remaining button/theme declarations against the prior snapshot.
+        self.assertEqual(len(buttons), 47)
         self.assertEqual(digest(buttons),
-                         '9de890801d43aee85455c5d6dd4834e8da03c79c7a946752d22d72f65cf841c3')
+                         '700aff26a76b74a8db201c8bac5d50292a4a5f434839867abdea291d2669c7d4')
 
 
 class FocusWorkspaceCssBoundaryTests(unittest.TestCase):

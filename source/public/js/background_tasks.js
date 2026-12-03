@@ -38,6 +38,21 @@
     fields.forEach((field,index)=>$('#bt-'+field).value=draft.values?.[index] || '');
     draftId = draft.token===binding?.token ? draft.id || '' : '';
   }
+  function consumeDraft(owner, task) {
+    const draft = drafts.get(owner.key);
+    // Only consume the exact submitted draft. A late reply must not erase a new
+    // command typed after closing the panel or switching SSH sessions.
+    if (!draft || draft.id !== task.id || draft.values[1] !== task.command) return;
+    drafts.delete(owner.key);
+    // Reconnecting clears the retry ID but can still be displaying this exact
+    // saved draft. Edited fields save a new draft with no submitted ID above.
+    if (binding?.key === owner.key && (draftId === task.id || !draftId) &&
+        fields.every((field,index) => $('#bt-' + field).value === draft.values[index])) {
+      fields.forEach(field => $('#bt-' + field).value = '');
+      draftId = '';
+      clearConfirmation();
+    }
+  }
   function setBusy(value) {
     busy = value;
     $('#bt-start').disabled = value || !currentBinding();
@@ -47,7 +62,7 @@
     for (const button of modal.querySelectorAll('[data-task-stop], [data-task-clear], #bt-start-confirm button'))
       button.disabled = value || button.dataset.taskClear!==undefined && button.dataset.clearable!=='true';
   }
-  async function request(path = '', data, signal) {
+  async function request(path = '', data, signal, accepted) {
     const owner=binding;
     if(!ensureCurrent(owner))throw new Error('连接已变更，请刷新任务列表');
     const headers = {'X-SSH-Tasks':'1', 'X-Tool-Token':owner.token || ''};
@@ -58,6 +73,7 @@
     else { options.method = 'POST'; headers['Content-Type'] = 'application/json'; options.body = JSON.stringify(args); }
     const response = await fetch(url, options);
     const result = await response.json();
+    if (response.ok && result.ok) accepted?.(result.data, owner);
     if(owner!==binding||!ensureCurrent(owner))throw new Error('连接已变更，已忽略旧操作结果');
     if(result.code==='connection_changed')invalidateView();
     if (!response.ok || !result.ok) {
@@ -129,6 +145,9 @@
     try{
       const data=await request('',undefined,controller.signal);
       if(!open()||version!==generation)return;
+      // A timed-out submission can still have created a remote job. Its ID is
+      // retained for safe retries until this read-only query confirms it exists.
+      for (const task of data.jobs || []) consumeDraft(binding, task);
       snapshot=data;render();
       message(`root · 任务 ${data.jobs.length} 个 · 后台进程 ${data.processes.length} 个`+
         (data.jobs_truncated||data.processes_truncated?'（已显示最近记录）':''));
@@ -174,9 +193,10 @@
     message('正在核对命令并以 root 启动任务…');
     let needsConfirmation=false;
     try{
-      await request('',{...payload,...(confirmation?{confirmation}:{})});
+      await request('',{...payload,...(confirmation?{confirmation}:{})},undefined,
+        (task, owner) => consumeDraft(owner, task));
       if(!open()||version!==generation)return;
-      draftId='';saveDraft();tab='jobs';
+      tab='jobs';
       Status.toast('后台任务已提交','任务以 root 独立运行，可在列表复制日志路径','ok',4000);
     }catch(error){
       if(open()&&version===generation){
