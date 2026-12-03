@@ -312,6 +312,9 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
     if(['light','dark','carbonfox'].includes(theme))await p.locator('.bt-modal').screenshot({path:path.join(output,'background-tasks-cleanup-confirm-'+theme+'.png')});
     await p.keyboard.press('Tab');await p.keyboard.press('Shift+Tab');
     assert.equal(await p.locator('#bt-confirm-clear').evaluate(el=>el===document.activeElement),true);
+    // Focus moves immediately; the shared button transition can still be
+    // interpolating its outline width on a slower browser/CI runner.
+    await p.waitForFunction(()=>getComputedStyle(document.querySelector('#bt-confirm-clear')).outlineWidth==='2px');
     assert.equal((await style('#bt-confirm-clear')).width,'2px');
     await p.hover('#bt-confirm-clear');await p.waitForTimeout(180);
     const confirmHover=await style('#bt-confirm-clear');assert.notEqual(confirmHover.shadow,focused.shadow,theme+' confirm hover');
