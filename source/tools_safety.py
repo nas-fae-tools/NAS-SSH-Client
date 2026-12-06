@@ -558,7 +558,10 @@ class StorageTools:
             nfs["known"] = False; issues.append(str(exc))
         res = await self._sudo_run("cd / && LC_ALL=C fuser -m " + q(mount))
         # fuser puts PID list on stdout and the mount label/access flags on stderr.
-        stderr = re.sub(re.escape(mount) + r":?", "", res.stderr or "").strip()
+        # sshd can warn before the shell starts when this account has no home.
+        # Only this exact startup warning is harmless; retain rc and all real errors.
+        stderr = re.sub(r"(?m)^Could not chdir to home directory [^\r\n]+: No such file or directory\r?$", "", res.stderr or "")
+        stderr = re.sub(re.escape(mount) + r":?", "", stderr).strip()
         if res.returncode not in (0, 1) or (res.returncode == 1 and (res.stdout or "").strip()) or re.search(r"error|denied|not found|cannot|failed", stderr, re.I):
             raise RuntimeError("fuser 扫描失败：" + (res.stderr or res.stdout or "未知错误")[-1000:])
         pids = sorted(set(re.findall(r"\b\d+\b", res.stdout or "")), key=int)

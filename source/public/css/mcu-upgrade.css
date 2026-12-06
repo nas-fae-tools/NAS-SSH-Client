@@ -1,0 +1,22 @@
+.dev-row.mcu-upgradable { align-items: center; }
+.dev-row.mcu-upgradable .v[data-key="mcu"] { flex: 0 0 auto; min-width: 0; }
+.mcu-upgrade-actions { display: inline-flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.mcu-upgrade-label { color: var(--warn); font-size: 11.5px; white-space: nowrap; }
+.mcu-upgrade-copy {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px;
+  color: var(--text); background: var(--panel-2); font: inherit; line-height: 18px;
+  cursor: pointer; white-space: nowrap;
+}
+[data-theme="carbonfox"] .mcu-upgrade-label { color: #eec379; }
+[data-theme="carbonfox"] .mcu-upgrade-copy { border-color: #50565e; background: #25292e; color: #e6ebf2; }
+.mcu-upgrade-actions .mcu-upgrade-copy:hover { border-color: var(--primary); background: var(--hover); }
+.mcu-upgrade-copy:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.mcu-upgrade-copy i {
+  position: relative; display: inline-block; width: 9px; height: 10px; margin-left: 3px;
+  border: 1px solid currentColor; border-radius: 2px;
+}
+.mcu-upgrade-copy i::before {
+  content: ""; position: absolute; left: -4px; top: -4px; width: 6px; height: 8px;
+  border-top: 1px solid currentColor; border-left: 1px solid currentColor; border-radius: 2px;
+}

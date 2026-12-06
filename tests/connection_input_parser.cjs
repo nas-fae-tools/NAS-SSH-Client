@@ -53,6 +53,20 @@ equal('space-separated code label','远程识别码 '+code,remote);
 equal('joined code label','识别码'+code,remote);
 equal('WeChat separate messages without colons',chat([{body:code},{body:'账号 fixture-user'},{body:'密码Fixture1234!'}]),{...remote,username:'fixture-user',password:'Fixture1234!'});
 equal('WeChat credentials before target',chat([{body:'密码Fixture1234!'},{body:'账号 fixture-user'},{body:json}]),{...direct,username:'fixture-user',password:'Fixture1234!'});
+const splitChat = (parts, sender='T.@微信@微信联系人') => chat(parts.map(body=>({sender,body})));
+const splitUser = 'qa314159', splitPass = 'Te7XbufG', splitResult = {...remote,username:splitUser,password:splitPass};
+const splitRaw = splitChat([splitUser,splitPass,code]);
+equal('WeChat three separate unlabeled messages',splitRaw,splitResult);
+equal('WeChat three marked CRLF messages',splitRaw.split('\n').map((line,i,lines)=>i===lines.length-1?line:line+'\\').join('\r\n'),splitResult);
+equal('WeChat split credentials then code with a separate Chinese note',splitChat([splitUser,splitPass,code+'  这种还没识别']),splitResult);
+equal('WeChat split credentials after a code',splitChat([code,splitUser,splitPass]),splitResult);
+equal('WeChat split password retains literal syntax',splitChat([splitUser,'x{7}\\!:#',code]),{...splitResult,password:'x{7}\\!:#'});
+equal('WeChat split credentials with another sender interjecting',chat([{sender:'甲',body:splitUser},{sender:'乙',body:'收到，我看一下'},{sender:'甲',body:splitPass},{sender:'甲',body:code}]),splitResult);
+equal('WeChat split across senders does not infer credentials',chat([{sender:'甲',body:splitUser},{sender:'乙',body:splitPass},{sender:'甲',body:code}]),remote);
+equal('WeChat additional unlabeled token makes the pairing uncertain',splitChat(['earlier',splitUser,splitPass,code]),remote);
+equal('WeChat conversation is not a split credential pair',splitChat(['hello','thanks',code]),remote);
+equal('two code-shaped strings including annotated target must not auto-decrypt either',splitChat([splitUser,code2,code+'  这种还没识别']),{kind:'choice',choices:[{kind:'remote',code:code2,sender:'T.@微信@微信联系人'},{...remote,sender:'T.@微信@微信联系人'}],message:'检测到多组连接信息，请选择要填入的一组'});
+equal('WeChat multiple split triples offer separate choices',splitRaw+'\n\n'+splitChat(['other123','Other45!',code2],'其他联系人'),{kind:'choice',choices:[{...splitResult,sender:'T.@微信@微信联系人'},{kind:'remote',code:code2,username:'other123',password:'Other45!',sender:'其他联系人'}],message:'检测到多组连接信息，请选择要填入的一组'});
 equal('WeChat single message with three labeled lines',chat([{body:json+'\n账号 fixture-user\n密码Fixture1234!'}]),{...direct,username:'fixture-user',password:'Fixture1234!'});
 equal('WeChat explanatory messages are not credentials',chat([{body:'这台设备请帮忙看一下'},{body:code},{body:'谢谢'}]),remote);
 equal('WeChat other speakers ordinary replies are ignored',chat([{sender:'甲',body:code},{sender:'乙',body:'收到，我看一下'},{sender:'甲',body:'账号 fixture-user\n密码 FixturePass!'}]),{...remote,username:'fixture-user',password:'FixturePass!'});
@@ -73,6 +87,39 @@ const choices = [
 equal('WeChat multiple senders offer paired groups',chat([{sender:'甲',body:code},{sender:'乙',body:code2},{sender:'甲',body:'账号 first-user\n密码FirstPass!'},{sender:'乙',body:'账号 second-user\n密码SecondPass!'}]),{kind:'choice',choices,message:'检测到多组连接信息，请选择要填入的一组'});
 equal('WeChat same sender multiple target-first groups',chat([{sender:'甲',body:code},{sender:'甲',body:'账号 first-user\n密码FirstPass!'},{sender:'甲',body:code2},{sender:'甲',body:'账号 second-user\n密码SecondPass!'}]),{kind:'choice',choices:[choices[0],{...choices[1],sender:'甲'}],message:'检测到多组连接信息，请选择要填入的一组'});
 equal('WeChat repeated target shares one set of credentials',chat([{body:code},{body:'账号 fixture-user\n密码Fixture1234!'},{body:code}]),{...remote,username:'fixture-user',password:'Fixture1234!'});
+equal('inline space labels with SSH code label','用户名 remote 密码 FixturePass! ssh识别码：'+code,{...remote,username:'remote',password:'FixturePass!'});
+equal('inline joined labels with Chinese comma','帐号Fixture007，密码Fixture12345\n'+code,{...remote,username:'Fixture007',password:'Fixture12345'});
+equal('code then a two-token credential line',code+'\ntest  FixturePass!',{...remote,username:'test',password:'FixturePass!'});
+equal('bare credential message after code',chat([{body:code},{body:'ugreen 123456'}]),{...remote,username:'ugreen',password:'123456'});
+for (const [name, gap] of [['NBSP','\u00a0'],['narrow NBSP','\u202f'],['full-width space','\u3000']]) {
+ const copied = `CAISQ@微信@微信联系人${gap}12/5${gap}13:34:24\n${code}\n\nA流川枫(A流川枫)${gap}12/5${gap}13:34:43\n还需要一个管理员账号\n\nCAISQ@微信@微信联系人${gap}12/5${gap}13:36:50\nugreen${gap}123456`;
+ equal('copied WeChat account/password with '+name,copied,{...remote,username:'ugreen',password:'123456'});
+ equal('copied WeChat Markdown with '+name,copied.split('\n').map((line,i,lines)=>i===lines.length-1?line:line+'\\').join('\n'),{...remote,username:'ugreen',password:'123456'});
+ equal('compact copied WeChat with '+name,copied.replace(/\n/g,''),{...remote,username:'ugreen',password:'123456'});
+ equal('plain account/password separator with '+name,code+'\nugreen'+gap+'123456',{...remote,username:'ugreen',password:'123456'});
+ equal('legacy host/port separator with '+name,'nas.example.test'+gap+'2222',direct);
+}
+equal('labeled password preserves nonbreaking spaces',chat([{body:code},{body:'账号 fixture-user\n密码 a\u00a0b\u202fc\u3000d'}]),{...remote,username:'fixture-user',password:'a\u00a0b\u202fc\u3000d'});
+const customerReply = body => chat([{sender:'客户',body:code},{sender:'工程师',body:'还需要一个管理员账号'},{sender:'客户',body}]);
+const customerAccess = {...remote,username:'fixture-user',password:'004200'};
+for (const [name,body] of [
+ ['note and exported HTML padding','fixture-user\u00a0004200   试试 &#x20;'],
+ ['instruction before credentials','你用这个：fixture-user\u3000004200'],
+ ['notes on both sides','管理员账号密码是：fixture-user 004200，您试一下。'],
+ ['separate phrase before pair','麻烦用这个 fixture-user 004200 登录看看'],
+ ['annotation in the same multi-line message','给您发一下\nfixture-user 004200 试试\n有问题联系我'],
+ ['labeled conversational reply','账号是 fixture-user，密码是 004200，试试'],
+]) equal('WeChat '+name,customerReply(body),customerAccess);
+equal('explicit password with spaces and prose-like text stays literal',customerReply('账号：fixture-user\n密码：abc  试试 &amp;'),{...remote,username:'fixture-user',password:'abc  试试 &amp;'});
+equal('bare password preserves symbols and literal entity inside it',customerReply('用这个：fixture-user abc&#x20;! 试试'),{...remote,username:'fixture-user',password:'abc&#x20;!'});
+equal('separate spoken account and password replies',chat([{body:code},{body:'账号是 fixture-user'},{body:'密码是 004200 试试'}]),customerAccess);
+equal('commentary on unheaded credentials beside a code',code+'\n用这个：fixture-user 004200，有问题再联系我',customerAccess);
+equal('single-token password ends in literal note-like characters',customerReply('用这个：fixture-user 004200试试'),{...remote,username:'fixture-user',password:'004200试试'});
+equal('instruction without a credential pair stays prose',customerReply('请用这个账号登录试试'),remote);
+equal('two candidate pairs do not silently pick one',customerReply('fixture-user 004200 或者 other-user 778899 试试'),remote);
+equal('compact copied chat transcript',chat([{body:code},{sender:'Engineer(Engineer)',body:'还需要一个管理员账号'},{body:'ugreen 123456'}]).replace(/\n/g,''),{...remote,username:'ugreen',password:'123456'});
+equal('chat inline joined credentials before code',chat([{body:'帐号Fixture007，密码Fixture12345'},{sender:'Engineer(Engineer)',body:'请复制识别码'},{body:code}]),{...remote,username:'Fixture007',password:'Fixture12345'});
+equal('plain Markdown continuation export',json+'\\\n用户名：fixture-user\\\n密码：FixturePass!',{...direct,username:'fixture-user',password:'FixturePass!'});
 for(const [name,text] of [
  ['partial JSON','{"ip":"nas.test","port":'],
  ['out-of-range port','{"ip":"nas.test","port":65536}'],
@@ -87,7 +134,9 @@ for(const [name,text] of [
  ['WeChat duplicate JSON targets with conflicting credentials',chat([{body:JSON.stringify({ip:'nas.example.test',port:2222,password:'FirstPass!'})},{body:JSON.stringify({ip:'nas.example.test',port:2222,password:'SecondPass!'})}])],
  ['WeChat credentials-only code-like password',chat([{body:'账号 fixture-user'},{body:'密码'+code}])],
  ['WeChat conflicting credentials',chat([{body:code},{body:'账号 first-user'},{body:'账号 second-user'}])],
+ ['annotated credentials must not cross senders',chat([{sender:'甲',body:code},{sender:'乙',body:'用这个：fixture-user 004200，试试'}])],
  ['WeChat cross-sender credentials are ambiguous',chat([{sender:'甲',body:code},{sender:'乙',body:'账号 fixture-user\n密码FixturePass!'}])],
+ ['WeChat nonbreaking credentials from another sender are ambiguous',chat([{sender:'甲',body:code},{sender:'乙',body:'ugreen\u00a0123456'}])],
  ['WeChat credentials before second target do not silently replace the first',chat([{body:code},{body:'账号 first-user\n密码FirstPass!'},{body:'账号 second-user\n密码SecondPass!'},{body:code2}])],
  ['WeChat multiple targets in one message cannot be paired',chat([{body:code+'\n'+code2},{body:'账号 fixture-user\n密码FixturePass!'}])],
 ]) {

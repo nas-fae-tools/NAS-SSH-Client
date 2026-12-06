@@ -309,7 +309,42 @@ PROBE_PORTS = PORTS[:1]
 UPLOAD_CANCEL: dict[str, asyncio.Event] = {}
 
 from utils import boot_log, BOOT_LOG, read_clipboard, write_clipboard, encrypt_secret, decrypt_secret  # noqa: E402
-remote_decoder = RemoteDecoder(webview.create_window, EncryptedTokenStore(
+
+
+def _disable_input_history(window):
+    """Turn off WebView2 form history for every client window, keeping login cookies."""
+    if sys.platform != 'win32':
+        return
+    try:
+        from System import Action
+        form = window.native
+
+        def configure():
+            if form is None or form.IsDisposed:
+                return
+            settings = form.browser.webview.CoreWebView2.Settings
+            settings.IsGeneralAutofillEnabled = False
+            settings.IsPasswordAutosaveEnabled = False
+            boot_log('输入历史建议已关闭：' + json.dumps({
+                'general_autofill': bool(settings.IsGeneralAutofillEnabled),
+                'password_autosave': bool(settings.IsPasswordAutosaveEnabled)}))
+
+        if form.InvokeRequired:
+            form.Invoke(Action(configure))
+        else:
+            configure()
+    except Exception as exc:
+        boot_log(f'原生输入历史设置不可用，沿用页面禁用设置：{exc}')
+
+
+def _create_client_window(*args, **kwargs):
+    window = webview.create_window(*args, **kwargs)
+    if window is not None:
+        window.events.before_load += _disable_input_history
+    return window
+
+
+remote_decoder = RemoteDecoder(_create_client_window, EncryptedTokenStore(
     _app_data_dir() / "remote_decoder_auth.json", encrypt_secret, decrypt_secret))
 import record_archive  # After preview data-directory redirection and utils initialization.
 import shutdown_archive
@@ -384,7 +419,7 @@ def _log_renderer_diagnostics(*_):
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.34" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.35" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2837,7 +2872,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.34",
+                "auto_check_enabled": False, "current_version": "2.35",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -3650,7 +3685,7 @@ def main() -> None:
                     boot_log(f"安装任务栏最小化钩子失败：{e}")
 
             _set_app_identity()
-            window = webview.create_window(
+            window = _create_client_window(
                 WINDOW_TITLE,
                 SERVER_URL,
                 width=win_w,

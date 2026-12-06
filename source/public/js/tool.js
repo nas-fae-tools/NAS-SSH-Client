@@ -455,11 +455,11 @@ const Tool = (() => {
         <div class="tool-hint warn" id="snap-vg-hint" style="display:none">请先选择VG卷组。</div>
         <div class="tool-row">
           <label>快照大小</label>
-          <input type="text" id="snap-size" value="9G" placeholder="如 9G（镜像文件系统需有足够可预留空间）" />
+          <input autocomplete="off" type="text" id="snap-size" value="9G" placeholder="如 9G（镜像文件系统需有足够可预留空间）" />
         </div>
         <div class="tool-row">
           <label>镜像路径</label>
-          <input type="text" id="snap-img" value="/overlay/snap.img" />
+          <input autocomplete="off" type="text" id="snap-img" value="/overlay/snap.img" />
         </div>
         <div class="tool-info">
           可用 loop：${freeLoops.length ? freeLoops.map(escapeHtml).join("、") : "无（将自动探测）"}<br/>
@@ -1044,7 +1044,7 @@ const Tool = (() => {
       <div class="bf-ops-vol">${nameHtml}</div>${usedHtml}
       <div class="bf-ops-row">
         <label>dusage</label>
-        <input type="number" id="btrfs-dusage" value="${st.btrfs.dusageVal || 10}" min="1" max="100" />
+        <input autocomplete="off" type="number" id="btrfs-dusage" value="${st.btrfs.dusageVal || 10}" min="1" max="100" />
         <label class="bf-ck"><input type="checkbox" id="btrfs-musage" />Metadata</label>
       </div>
       <div class="tool-actions bf-actions">
@@ -1239,15 +1239,15 @@ const Tool = (() => {
           <div class="bf-prog-field">
             <div class="bf-prog-label">① 平衡区间（dusage）</div>
             <div class="bf-prog-ctl">
-              <input type="number" id="btrfs-prog-start" value="${p && typeof p.start === "number" ? p.start : 0}" min="0" max="100" />
+              <input autocomplete="off" type="number" id="btrfs-prog-start" value="${p && typeof p.start === "number" ? p.start : 0}" min="0" max="100" />
               <span>–</span>
-              <input type="number" id="btrfs-prog-end" value="${p && typeof p.end === "number" ? p.end : (st.btrfs.dusageVal || 50)}" min="0" max="100" />
+              <input autocomplete="off" type="number" id="btrfs-prog-end" value="${p && typeof p.end === "number" ? p.end : (st.btrfs.dusageVal || 50)}" min="0" max="100" />
             </div>
           </div>
           <div class="bf-prog-field">
             <div class="bf-prog-label">② 步长（每轮完成后递增）</div>
             <div class="bf-prog-ctl">
-              <input type="number" id="btrfs-prog-step" value="${p && typeof p.step === "number" ? p.step : 5}" min="1" max="100" />
+              <input autocomplete="off" type="number" id="btrfs-prog-step" value="${p && typeof p.step === "number" ? p.step : 5}" min="1" max="100" />
               <label class="bf-ck"><input type="checkbox" id="btrfs-prog-musage" ${p && p.musage ? "checked" : ""} />Metadata</label>
             </div>
           </div>

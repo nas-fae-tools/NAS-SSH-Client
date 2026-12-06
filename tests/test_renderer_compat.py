@@ -62,7 +62,11 @@ class RendererCompatibilityTests(unittest.TestCase):
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'main')
         calls = [node for node in ast.walk(main) if isinstance(node, ast.Call)]
         prepare = next(node for node in calls if isinstance(node.func, ast.Name) and node.func.id == '_prepare_window_renderer')
-        create = next(node for node in calls if isinstance(node.func, ast.Attribute) and node.func.attr == 'create_window')
+        create = next(node for node in calls if isinstance(node.func, ast.Name) and node.func.id == '_create_client_window')
+        factory = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_create_client_window')
+        self.assertTrue(any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and node.func.attr == 'create_window' and isinstance(node.func.value, ast.Name)
+                            and node.func.value.id == 'webview' for node in ast.walk(factory)))
         start = next(node for node in calls if isinstance(node.func, ast.Attribute) and node.func.attr == 'start'
                      and isinstance(node.func.value, ast.Name) and node.func.value.id == 'webview')
         self.assertLess(prepare.lineno, create.lineno)

@@ -370,7 +370,7 @@ const SnapMgr = (() => {
     headbar.className = "snap-headbar";
     headbar.hidden = true;
     headbar.innerHTML = '<div class="snap-search-row">'
-      + '<input type="search" id="snap-q" aria-label="在整段记录中查找" placeholder="查找文本…  Enter 下一处" maxlength="4096">'
+      + '<input autocomplete="off" type="search" id="snap-q" aria-label="在整段记录中查找" placeholder="查找文本…  Enter 下一处" maxlength="4096">'
       + '<button type="button" class="btn btn-sm" id="snap-case" aria-pressed="false" title="区分大小写">Aa</button>'
       + '<button type="button" class="btn btn-sm" id="snap-regex" aria-pressed="false" title="正则表达式">.*</button>'
       + '<button type="button" class="btn btn-sm" id="snap-prev" title="Shift+Enter / Shift+F3">上一处</button>'

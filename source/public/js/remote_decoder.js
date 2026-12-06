@@ -2,18 +2,23 @@
 ((root) => {
   'use strict';
   const UNAVAILABLE = '当前网络无法连接后台管理系统，请手动解密填入连接串';
-  const LABELS = /(^|[\s,，;；]+)((?:NAS[ \t]*)?(?:用户名|账号|帐号|账户|帐户|用户|密码|口令|username|password|passwd|account|login|user|pwd)|远程访问识别码|远程识别码|识别码|(?:SSH[ \t]*)?连接串)[ \t]*[:：=][ \t]*/gim;
+  const LABELS = /(^|[\s,，;；]+)((?:NAS[ \t]*)?(?:用户名|账号|帐号|账户|帐户|用户|密码|口令|username|password|passwd|account|login|user|pwd)|(?:SSH[ \t]*)?(?:远程访问识别码|远程识别码|识别码|连接串))[ \t]*[:：=][ \t]*/gim;
   // Missing separators are accepted at the start of a line only. A label-like
   // word inside a password must not turn the rest of that password into a field.
   const SPACED_LABEL = /^([ \t]*((?:NAS[ \t]*)?(?:用户名|账号|帐号|账户|帐户|用户|密码|口令|username|password|passwd|account|login|user|pwd)|远程访问识别码|远程识别码|识别码|(?:SSH[ \t]*)?连接串))[ \t]+/i;
   const JOINED_LABEL = /^([ \t]*((?:NAS[ \t]*)?(?:用户名|账号|帐号|账户|帐户|用户|密码|口令)|远程访问识别码|远程识别码|识别码|(?:SSH[ \t]*)?连接串))(?=[\x21-\x7e])/i;
   const CHAT_DATE = '(?:(?:20\\d{2})[-/.年])?\\d{1,2}[-/.月]\\d{1,2}日?';
   const CHAT_TIME = '(?:[01]?\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d)?';
-  const CHAT_HEADER = new RegExp('^(.{1,200}?)[ \\t]+(' + CHAT_DATE + ')[ \\t]+(' + CHAT_TIME + ')$');
-  const CHAT_TIMESTAMP = new RegExp('^(?:' + CHAT_DATE + '[ \\t]+)?' + CHAT_TIME + '$');
+  const HORIZONTAL_SPACE = '[ \\t\\u00a0\\u202f\\u3000]';
+  const CHAT_HEADER = new RegExp('^(.{1,200}?)' + HORIZONTAL_SPACE + '+(' + CHAT_DATE + ')' + HORIZONTAL_SPACE + '+(' + CHAT_TIME + ')$');
+  const CHAT_TIMESTAMP = new RegExp('^(?:' + CHAT_DATE + HORIZONTAL_SPACE + '+)?' + CHAT_TIME + '$');
 
   function normalizeLabels(text) {
     return text.split('\n').map(line => {
+      // A username is one token. This boundary also accepts “帐号alice，密码Secret”.
+      // Only normalize the following password label; label-like words inside an
+      // already identified password remain literal.
+      line = line.replace(/^([ \t]*(?:NAS[ \t]*)?(?:用户名|账号|帐号|账户|帐户|用户|username|account|login|user)(?:[ \t]*[:：=][ \t]*|[ \t]+|(?=[\x21-\x7e]))[^\s,，;；]+)[\s,，;；]+((?:NAS[ \t]*)?(?:密码|口令|password|passwd|pwd))[ \t]*[:：=]?[ \t]*/i, '$1 $2:');
       // Preserve existing punctuation and values, including a password starting
       // with a colon or equals sign after an explicit separator.
       if (new RegExp('^' + LABELS.source, 'i').test(line)) return line;
@@ -23,6 +28,17 @@
   }
 
   function chatMessages(text) {
+    // Some clipboard exports concatenate the message bodies and next headers.
+    // Expand only recognizable sender/timestamp pairs, never arbitrary dates in passwords.
+    const senderNames = new Set();
+    const prefixHeader = new RegExp('^(.{1,200}?)' + HORIZONTAL_SPACE + '+(' + CHAT_DATE + ')' + HORIZONTAL_SPACE + '+(' + CHAT_TIME + ')', 'gm');
+    for (const match of text.matchAll(prefixHeader)) senderNames.add(match[1].trim());
+    for (const match of text.matchAll(/([^\s()（）]{1,80})\(\1\)(?=[ \t\u00a0\u202f\u3000]+\d)/g)) senderNames.add(match[0]);
+    for (const sender of senderNames) {
+      const escaped = sender.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = new RegExp(escaped + HORIZONTAL_SPACE + '+(' + CHAT_DATE + ')' + HORIZONTAL_SPACE + '+(' + CHAT_TIME + ')', 'g');
+      text = text.replace(pattern, (_, date, time) => '\n' + sender + ' ' + date + ' ' + time + '\n');
+    }
     let lines = text.split(/\r?\n/);
     const header = line => line.trim().replace(/\\$/, '').match(CHAT_HEADER);
     const headers = lines.filter(line => header(line));
@@ -71,7 +87,7 @@
     return value.length >= 32 && value.length <= 8192 && value.length % 4 !== 1 && /^[a-z\d+/_-]+={0,2}$/i.test(value);
   }
   function atom(value) {
-    const match = value.match(/^(?:\[([\da-f:]+)\]|([^:\s]+))(?:[ \t]*:[ \t]*|[ \t]+)(\d{1,5})$/i);
+    const match = value.match(/^(?:\[([\da-f:]+)\]|([^:\s]+))(?:[ \t\u00a0\u202f\u3000]*:[ \t\u00a0\u202f\u3000]*|[ \t\u00a0\u202f\u3000]+)(\d{1,5})$/i);
     if (match) return target(match[1] || match[2], match[3]);
     return isCode(value) ? {kind: 'remote', code: value} : null;
   }
@@ -147,7 +163,7 @@
       if (candidates.length === 1 && lines.length === 2) {
         return {...candidates[0], username: lines[0], password: lines[1]};
       }
-      const positional = lines.length === 3 ? lines : lines.length === 1 ? lines[0].split(/[ \t]+/) : [];
+      const positional = lines.length === 3 ? lines : lines.length === 1 ? lines[0].split(/[ \t\u00a0\u202f\u3000]+/) : [];
       if (!candidates.length && positional.length === 3) {
         let first, last;
         try { first = atom(positional[0]); last = atom(positional[2]); } catch (_) {}
@@ -164,7 +180,7 @@
         let found;
         try { found = atom(line); } catch (error) { return incomplete(error.message); }
         if (found) { candidates.push(found); continue; }
-        const words = line.split(/[ \t]+/);
+        const words = line.split(/[ \t\u00a0\u202f\u3000]+/);
         if (allowPositional && words.length === 3) {
           const matches = words.map((word, index) => {
             try { return {value: atom(word), index}; } catch (_) { return {value: null, index}; }
@@ -182,24 +198,100 @@
     if (unique.length > 1) return incomplete('检测到多个连接地址或识别码，请每次粘贴一组连接信息');
     if (!unique.length) return incomplete('粘贴连接串或完整远程识别码后，自动识别填入');
     // Also accept the common three-line form: account, password, target (or target first).
-    if (allowPositional && !Object.keys(credentials).length && leftovers.length === 2) {
-      credentials.username = leftovers[0];
-      credentials.password = leftovers[1];
+    if (allowPositional && !Object.keys(credentials).length) {
+      const pair = leftovers.length === 1 ? leftovers[0].split(/[ \t\u00a0\u202f\u3000]+/) : leftovers;
+      if (pair.length === 2) {
+        credentials.username = pair[0];
+        credentials.password = pair[1];
+      }
     }
     return {...unique[0], ...credentials};
   }
 
+  // Recognize commentary only at the edges of a credential line. Never decode
+  // entities throughout the pasted text: they can be literal password characters.
+  const REPLY_PREFIX = /^(?:(?:这个是|这是|下面是)?(?:我的|这组)?(?:管理员|登录)?(?:账号密码|帐号密码|用户名和密码)(?:分别)?(?:是|为)?|(?:请|麻烦)?(?:你|您)?(?:先)?(?:用(?:这个|这组)?|试试(?:这个)?|试一下(?:这个)?))(?=[\s:：,，])[\s:：,，]+/u;
+  const REPLY_SUFFIX = /(?:[ \t\u00a0\u202f\u3000]|[,，][ \t\u00a0\u202f\u3000]*)(?:麻烦|请)?(?:你|您)?(?:再|先)?(?:试试(?:看)?|试一下|试一试|登录(?:看看|试试|一下)|登一下|连一下|连接试试|帮忙看(?:看|一下)|看一下|看看|有问题(?:再)?联系我)(?:吧|哈|哦|呢)?[。！!～~]?(?:\s*(?:&#x0*20;|&#0*32;|&nbsp;))*$/iu;
+  const USER_PASS_PAIR = /^([a-z_][a-z\d_.@-]{0,63})[ \t\u00a0\u202f\u3000]+(\S{1,1024})$/i;
+  const LABELED_PAIR = /^(?:用户名|账号|帐号|账户|帐户)\s*(?:是|为|[:：=])?\s*([a-z_][a-z\d_.@-]{0,63})(?:\s+|\s*[,，;；]\s*)(?:密码|口令)\s*(?:是|为|[:：=])\s*(\S{1,1024})$/i;
+
+  const SPOKEN_FIELD = /^(用户名|账号|帐号|账户|帐户|密码|口令)(?:是|为)\s*[:：]?\s*(\S.*)$/u;
+
+  function normalizeReplyLines(body, allowBare) {
+    const lines = body.trim().split(/\r?\n/);
+    return lines.map(line => {
+      const raw = line.trim();
+      const core = raw.replace(REPLY_PREFIX, '').replace(REPLY_SUFFIX, '').trim();
+      const annotated = core !== raw;
+      const labeled = core.match(LABELED_PAIR);
+      if (labeled) return 'username:' + labeled[1] + '\npassword:' + labeled[2];
+      // “密码是 …” may be a separate reply. For an explicitly delimited
+      // password, keep even note-like words and spaces as originally pasted.
+      const field = core.match(SPOKEN_FIELD);
+      if (field) return field[1] + ':' + field[2];
+      if (!annotated && !(allowBare && lines.length === 1)) return line;
+      const pair = core.match(USER_PASS_PAIR);
+      // The original short numeric host/port syntax wins for unlabeled pairs.
+      if (!pair || /^\d{1,5}$/.test(pair[2]) || /^(?:password|passwd|pwd|username|account|login)$/i.test(pair[1])) return line;
+      return 'username:' + pair[1] + '\npassword:' + pair[2];
+    }).join('\n');
+  }
+
+  function standaloneReplyCode(body) {
+    const match = body.match(/^(\S+)(?:[ \t\u00a0\u202f\u3000]+[\p{Script=Han}，。！？、]{1,80})?$/u);
+    return match && isCode(match[1]) ? match[1] : null;
+  }
+
+  // Only infer positions when a sender supplied a complete, bounded triple.
+  // Keep the password out of parsePlain: punctuation in it is literal data.
+  function connectionFromThreeReplies(replies) {
+    if (replies.length !== 3) return null;
+    const bodies = replies.map(reply => reply.lines.join('\n').trim());
+    const codes = bodies.map(standaloneReplyCode);
+    if (codes.filter(Boolean).length !== 1 || codes[1]) return null;
+    const [username, password] = codes[0] ? bodies.slice(1) : bodies.slice(0, 2);
+    if (!/^[a-z\d_][a-z\d_.@-]{0,63}$/i.test(username) || !/^\S{1,1024}$/u.test(password)) return null;
+    const shortReply = /^(?:hello|hi|ok(?:ay)?|thanks?|yes|no|bye)$/i;
+    if (shortReply.test(username) && shortReply.test(password)) return null;
+    // Explicitly labeled values and extra connection targets keep their existing parsing rules.
+    const parsed = parsePlain(normalizeReplyLines(password, true), false);
+    if (parsed.username !== undefined || parsed.password !== undefined || parsed.kind !== 'incomplete') return null;
+    return {kind: 'remote', code: codes[0] || codes[2], username, password};
+  }
+
   function parse(raw) {
-    const text = String(raw || '').trim();
+    let text = String(raw || '').trim();
     if (text.length > 20000) return {kind: 'incomplete', message: '粘贴内容过长，请只保留一组连接信息'};
+    // Outside chat exports, strip Markdown continuation markers only when every
+    // preceding nonblank line uses them. Do not strip a final password backslash.
+    const rawLines = text.split(/\r?\n/), last = rawLines.findLastIndex(line => line.trim());
+    if (last > 0 && rawLines.slice(0, last).filter(line => line.trim()).every(line => line.trimEnd().endsWith('\\'))) {
+      text = rawLines.map((line, i) => i < last ? line.replace(/\\[ \t]*$/, '') : line).join('\n');
+    }
     const messages = chatMessages(text);
-    if (!messages) return parsePlain(text);
+    if (!messages) return parsePlain(normalizeReplyLines(text, false));
     const ambiguous = () => ({kind: 'incomplete', message: '聊天记录中的连接信息无法明确配对，请只保留同一组识别码、账号和密码'});
     const groups = [], bySender = new Map();
     const isTarget = value => value.kind === 'direct' || value.kind === 'remote';
     const identity = value => value.kind === 'remote' ? value.code : value.host + ':' + value.port;
+    const repliesBySender = new Map();
     for (const message of messages) {
-      const body = message.lines.join('\n');
+      if (!repliesBySender.has(message.sender)) repliesBySender.set(message.sender, []);
+      repliesBySender.get(message.sender).push(message);
+    }
+    const triples = new Map();
+    for (const [sender, replies] of repliesBySender) {
+      const value = connectionFromThreeReplies(replies);
+      if (value) triples.set(sender, {first: replies[0], value});
+    }
+    for (const message of messages) {
+      const triple = triples.get(message.sender);
+      if (triple) {
+        if (message === triple.first) groups.push({sender: message.sender, value: triple.value});
+        continue;
+      }
+      const raw = message.lines.join('\n').trim();
+      const body = standaloneReplyCode(raw) || normalizeReplyLines(raw, true);
       const value = parsePlain(body, false);
       // A message with multiple targets or conflicting fields cannot be split
       // reliably. Never carry its partial credentials into another group.
