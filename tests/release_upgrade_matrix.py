@@ -56,7 +56,10 @@ def exercise(updater, api, tree, process, data, target, old, manifest, source, r
 
     def loaded():
         log = (data / 'nas-ssh-client.log').read_text(encoding='utf-8')
-        return '已安装任务栏最小化/还原钩子' in log or '安装任务栏最小化钩子失败' in log
+        return any(marker in log for marker in (
+            '已启用 Windows 原生窗口过渡与工作区最大化',
+            '已安装任务栏最小化/还原钩子', '安装任务栏最小化钩子失败',
+        ))
 
     wait_for('旧版启动', lambda: version_is(old), tree, 60)
     wait_for('旧版窗口加载', loaded, tree, 60)
