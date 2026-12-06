@@ -11,6 +11,8 @@ const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PA
 const CODE=Buffer.alloc(80,251).toString('base64'), CODE2=Buffer.alloc(80,252).toString('base64');
 const chat=entries=>entries.map((entry,i)=>`${entry.sender||'测试联系人@微信@微信联系人'} 11/29 20:08:${String(i).padStart(2,'0')}\n${entry.body}`).join('\n\n');
 const CHAT=chat([{body:CODE},{body:'账号 fixture-chat-user'},{body:'密码FixtureChat1234!'}]);
+const copiedChat=(code=CODE,user='ugreen',password='123456')=>
+ `测试联系人@微信@微信联系人\u00a012/5\u00a013:34:24\n${code}\n\n工程师(工程师)\u00a012/5\u00a013:34:43\n还需要一个管理员账号\n\n测试联系人@微信@微信联系人\u00a012/5\u00a013:36:50\n${user}\u00a0${password}`;
 const MULTI=chat([{sender:'甲',body:CODE+'\n账号 first-user\n密码FirstPass!'},{sender:'乙',body:CODE2+'\n账号 second-user\n密码SecondPass!'}]);
 const UNAVAILABLE='当前网络无法连接后台管理系统，请手动解密填入连接串';
 (async()=>{
@@ -94,6 +96,46 @@ const UNAVAILABLE='当前网络无法连接后台管理系统，请手动解密�
    await p.fill('#f-conn',chat([{body:'{"ip":"chat-direct.example.test","port":2022}'},{body:'账号 fixture-local'},{body:'密码Local  Pass!\\'}]));
    assert.equal(await field('#f-host'),'chat-direct.example.test');assert.equal(await field('#f-user'),'fixture-local');
    assert.equal(await field('#f-pass'),'Local  Pass!\\');assert.equal(calls.length,before);
+  });
+  await check('actual WeChat clipboard nonbreaking account/password fills after another sender replies',async()=>{
+   const raw=copiedChat();
+   const marked=raw.split('\n').map((line,i,lines)=>i===lines.length-1?line:line+'\\').join('\n');
+   for(const text of [raw,marked.replace(/\n/g,'\r\n')]){
+    await open();const before=actions('login').length,created=creates().length;
+    await p.evaluate(text=>navigator.clipboard.writeText(text),text);
+    await p.locator('#f-conn').focus();await p.keyboard.press('Control+V');await decoded();
+    assert.equal(await field('#f-user'),'ugreen');assert.equal(await field('#f-pass'),'123456');
+    assert.equal(await field('#f-host'),'relay.example.test');assert.equal(await field('#f-port'),'42499');
+    assert.equal(actions('login').length,before);assert.equal(creates().length,created);
+    assert.deepEqual(actions('decrypt').at(-1).body,{encryptData:CODE});
+   }
+   await p.screenshot({path:path.join(output,'wechat-nonbreaking-credentials.png')});
+  });
+  await check('pasting conversational credentials fills only the values and decrypts only the code',async()=>{
+   const raw=copiedChat().replace(/ugreen\u00a0123456$/, 'ugreen\u00a0123456   试试 &#x20;');
+   const marked=raw.split('\n').map((line,i,lines)=>i===lines.length-1?line:line+'\\').join('\r\n');
+   for(const text of [marked,raw.replace('ugreen\u00a0123456   试试 &#x20;', '你用这个：ugreen\u00a0123456，试一下')]){
+    await open();const before=actions('decrypt').length,created=creates().length;
+    await p.evaluate(text=>navigator.clipboard.writeText(text),text);
+    await p.locator('#f-conn').focus();await p.keyboard.press('Control+V');await decoded();
+    assert.equal(await field('#f-user'),'ugreen');assert.equal(await field('#f-pass'),'123456');
+    assert.equal(await field('#f-host'),'relay.example.test');assert.equal(await field('#f-port'),'42499');
+    assert.deepEqual(actions('decrypt').slice(before).map(c=>c.body),[{encryptData:CODE}]);
+    assert.equal(creates().length,created);
+   }
+  });
+  await check('three distinct WeChat replies fill the two local credentials and decrypt only the third reply',async()=>{
+   const raw=chat(['qa314159','Te7XbufG',CODE].map(body=>({sender:'T.@微信@微信联系人',body})));
+   const marked=raw.split('\n').map((line,i,lines)=>i===lines.length-1?line:line+'\\').join('\r\n');
+   for(const text of [raw,marked+'  这种还没识别']){
+    await open();const before=actions('decrypt').length,created=creates().length;
+    await p.evaluate(text=>navigator.clipboard.writeText(text),text);
+    await p.locator('#f-conn').focus();await p.keyboard.press('Control+V');await decoded();
+    assert.equal(await field('#f-user'),'qa314159');assert.equal(await field('#f-pass'),'Te7XbufG');
+    assert.equal(await field('#f-host'),'relay.example.test');assert.equal(await field('#f-port'),'42499');
+    assert.deepEqual(actions('decrypt').slice(before).map(c=>c.body),[{encryptData:CODE}]);
+    assert.equal(creates().length,created);
+   }
   });
   await check('multiple chat groups wait for a choice and send only the selected code',async()=>{
    await open();await p.fill('#f-host','keep.example.test');await p.fill('#f-user','keep-user');await p.fill('#f-pass','keep-pass');
@@ -211,8 +253,9 @@ const UNAVAILABLE='当前网络无法连接后台管理系统，请手动解密�
    await p.locator('.ctx-item[data-act="editinfo"]').click();
    await p.fill('#ec-conn','{"ip":"direct-edit.example.test","port":2022}');
    assert.equal(await field('#ec-host'),'direct-edit.example.test');
-   await p.fill('#ec-conn',chat([{body:CODE2},{body:'账号 edit-user'},{body:'密码edit-password'}]));await decoded('#ec-parse');
+   await p.fill('#ec-conn',copiedChat(CODE2,'edit-user','edit-password'));await decoded('#ec-parse');
    assert.equal(await field('#ec-host'),'second.example.test');assert.equal(await field('#ec-user'),'edit-user');
+   assert.equal(await field('#ec-pass'),'edit-password');
    assert.equal(f.sessions.find(s=>s.sid==='fixture-a').host,'192.0.2.22');
    await p.click('#ec-submit');await p.locator('#edit-conn-mask').waitFor({state:'detached'});
    assert.equal(edits().at(-1).body.host,'second.example.test');assert.equal(JSON.stringify(f.saved),savedBefore);
@@ -231,7 +274,7 @@ const UNAVAILABLE='当前网络无法连接后台管理系统，请手动解密�
   });
   await check('saved-connection editing also accepts whole chat records',async()=>{
    await p.locator('.saved-item').first().hover();await p.locator('.saved-item').first().locator('.edit').click();
-   await p.fill('#f-conn',CHAT);await decoded();assert.equal(await field('#f-user'),'fixture-chat-user');
+   await p.fill('#f-conn',copiedChat(CODE,'fixture-chat-user','FixtureChat1234!'));await decoded();assert.equal(await field('#f-user'),'fixture-chat-user');
    assert.equal(await field('#f-pass'),'FixtureChat1234!');assert.deepEqual(actions('decrypt').at(-1).body,{encryptData:CODE});
    await p.click('#conn-cancel');
   });

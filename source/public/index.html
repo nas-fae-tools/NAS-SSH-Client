@@ -24,6 +24,7 @@
   </style>
   <link rel="stylesheet" href="/static/vendor/xterm/xterm.css" />
   <link rel="stylesheet" href="/static/css/style.css" />
+  <link rel="stylesheet" href="/static/css/mcu-upgrade.css" />
 </head>
 <body class="focus-workspace">
   <div id="runtime-compat" role="alert">
@@ -137,13 +138,13 @@
         <section class="pane sftp-pane" id="sftp-pane">
           <div class="pane-tabs" role="group" aria-label="详情功能">
             <span class="pane-tab-indicator" aria-hidden="true"></span>
-            <button class="pane-tab active" id="tab-sftp" data-tab="sftp">文件</button>
-            <button class="pane-tab" id="tab-device" data-tab="device">设备</button>
+            <button class="pane-tab" id="tab-sftp" data-tab="sftp">文件</button>
+            <button class="pane-tab active" id="tab-device" data-tab="device">设备</button>
             <button class="pane-tab" id="tab-tool" data-tab="tool">工具</button>
           </div>
 
           <!-- 文件传输 -->
-          <div class="pane-tab-body" id="body-sftp">
+          <div class="pane-tab-body" id="body-sftp" hidden>
             <div class="pane-head">
               <span class="panel-section-title">文件传输 <span class="panel-section-note">NAS ⇄ Windows</span></span>
               <div class="sftp-tools">
@@ -161,7 +162,7 @@
             </div>
             <div class="sftp-path">
               <button class="btn btn-sm" id="sftp-updir">↑ 上级</button>
-              <input type="text" id="sftp-path" value="/" />
+              <input autocomplete="off" type="text" id="sftp-path" value="/" />
               <button class="btn btn-sm" id="sftp-goto">前往</button>
             </div>
             <div class="sftp-list" id="sftp-list">
@@ -179,7 +180,7 @@
           </div>
 
           <!-- 设备信息 -->
-          <div class="pane-tab-body" id="body-device" hidden>
+          <div class="pane-tab-body" id="body-device">
             <div class="pane-head">
               <span>设备概览</span>
               <button class="btn btn-sm" id="device-refresh">刷新</button>
@@ -225,7 +226,7 @@
       <div class="modal-body">
         <div class="fld" style="margin-bottom: 14px;">
           <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">排除 IP 列表（每行一条，命中会话不加入记录保留；支持精确 IP 或 CIDR 段，示例：192.168.101.5 或 192.168.101.0/24）</label>
-          <textarea id="snap-exclude"></textarea>
+          <textarea autocomplete="off" id="snap-exclude"></textarea>
         </div>
         <div class="fld" style="margin-bottom: 4px;">
           <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">记录清理：超过保留天数或容量上限的记录段，从最早的开始自动清理（容量上限默认 10GB，超出多少即清多少最早的记录段）</label>
@@ -233,11 +234,11 @@
         <div class="row2" style="margin-bottom: 8px;">
           <div class="fld" style="flex: 1;">
             <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">保留最近（天）</label>
-            <input type="number" id="snap-clean-days" value="30" min="1" max="3650">
+            <input autocomplete="off" type="number" id="snap-clean-days" value="30" min="1" max="3650">
           </div>
           <div class="fld" style="flex: 1;">
             <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:6px;">容量上限（GB）</label>
-            <input type="number" id="snap-cap-gb" value="10" min="1" max="1024">
+            <input autocomplete="off" type="number" id="snap-cap-gb" value="10" min="1" max="1024">
           </div>
         </div>
         <div class="row2" style="margin-bottom: 0;">
@@ -263,7 +264,7 @@
       <div class="modal-head"><span id="archive-title">会话记录 · NAS 备份</span><button type="button" class="modal-close" id="archive-close" aria-label="关闭 NAS 备份">×</button></div>
       <div class="modal-body">
         <p class="muted">断开后保存末尾输出，再上传完整归档。短暂重连会延后备份；关闭会话卡片后标记为已结束。客户端退出时未完成的备份将在下次启动后重试。</p>
-        <div class="row2"><div class="fld"><label for="archive-host">NAS 地址</label><input id="archive-host" autocomplete="off" placeholder="NAS IP 或域名"></div><div class="fld archive-port"><label for="archive-port">SSH 端口</label><input type="number" id="archive-port" min="1" max="65535" value="22"></div></div>
+        <div class="row2"><div class="fld"><label for="archive-host">NAS 地址</label><input id="archive-host" autocomplete="off" placeholder="NAS IP 或域名"></div><div class="fld archive-port"><label for="archive-port">SSH 端口</label><input autocomplete="off" type="number" id="archive-port" min="1" max="65535" value="22"></div></div>
         <div class="row2"><div class="fld"><label for="archive-user">账号</label><input id="archive-user" autocomplete="off"></div><div class="fld"><label for="archive-password">密码</label><input type="password" id="archive-password" autocomplete="new-password" placeholder="已保存时留空不变"></div></div>
         <div class="fld"><label for="archive-path">SFTP 保存目录</label><input id="archive-path" autocomplete="off" placeholder="/会话记录留存"><p class="muted">请使用 SFTP 中显示的目录。绿联共享目录可能显示为 /共享名，对应 NAS 的 /volume1/共享名。</p></div>
         <label class="archive-auto"><input id="archive-enabled" type="checkbox"> 自动上传断开后的记录（含已有历史记录）</label>
@@ -304,11 +305,11 @@
       <div class="modal-body">
         <label class="fld">
           <span>窗口名称（用于区分用户/机器）</span>
-          <input type="text" id="f-name" placeholder="例如：客户A-NAS / 张三的机器" />
+          <input autocomplete="off" type="text" id="f-name" placeholder="例如：客户A-NAS / 张三的机器" />
         </label>
         <label class="fld">
           <span>连接串 / 远程识别码</span>
-          <textarea id="f-conn" rows="3" placeholder='粘贴连接串、远程识别码或整段微信聊天记录，自动识别账号密码并填入'></textarea>
+          <textarea autocomplete="off" id="f-conn" rows="3" placeholder='粘贴连接串、远程识别码或整段微信聊天记录，自动识别账号密码并填入'></textarea>
         </label>
         <div class="row2">
           <button class="btn btn-sm" id="f-probe" type="button">连通性测试</button>
@@ -317,21 +318,21 @@
         <div class="row2">
           <label class="fld">
             <span>主机 / IP / 域名</span>
-            <input type="text" id="f-host" placeholder="43.248.128.15 或 nas.example.com" />
+            <input autocomplete="off" type="text" id="f-host" placeholder="43.248.128.15 或 nas.example.com" />
           </label>
           <label class="fld">
             <span>端口</span>
-            <input type="number" id="f-port" value="22" />
+            <input autocomplete="off" type="number" id="f-port" value="22" />
           </label>
         </div>
         <label class="fld">
           <span>用户名</span>
-          <input type="text" id="f-user" placeholder="root / admin" />
+          <input autocomplete="off" type="text" id="f-user" placeholder="root / admin" />
         </label>
         <label class="fld">
           <span>密码</span>
           <div class="pwd-wrap">
-            <input type="password" id="f-pass" placeholder="请输入密码，自动忽略首尾空白" />
+            <input autocomplete="new-password" type="password" id="f-pass" placeholder="请输入密码，自动忽略首尾空白" />
             <button type="button" class="pwd-toggle" id="f-pass-toggle" title="显示密码">👁</button>
           </div>
         </label>
@@ -366,7 +367,7 @@
       <div class="modal-body">
         <label class="fld">
           <span>连接名称</span>
-          <input type="text" id="rename-input" placeholder="例如：客户A-NAS" />
+          <input autocomplete="off" type="text" id="rename-input" placeholder="例如：客户A-NAS" />
         </label>
       </div>
       <div class="modal-foot">

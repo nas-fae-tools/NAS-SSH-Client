@@ -12,6 +12,15 @@ const DeviceInfo = (() => {
   const box = document.getElementById("device-info");
   const AUTO_REFRESH_INTERVAL = 10000; // 每 10 秒自动刷新
 
+  const MCU_V15_UPGRADE_COMMAND = "cd /root/ && wget -c https\\://gitee.com/wqt-nas/nas-fae-tools/raw/dd329b3cef8f89a0e7e90efb609aeeae30ca0f69/MCU_FW_VERSION_15.zip && unzip MCU_FW_VERSION_15.zip && cd MCU_upgrade_tool/ && sh mcu_upgrade.sh";
+
+  async function copyMcuUpgradeCommand() {
+    const copied = await Status.copyText(MCU_V15_UPGRADE_COMMAND);
+    Status.dismiss('MCU 升级命令');
+    const message = copied ? '已复制，请确认硬盘已拔出后粘贴到终端窗口执行' : '复制失败，请重试';
+    Status.toast('MCU 升级命令', message, copied ? 'ok' : 'err', 8000);
+  }
+
   // ---------- v1.74 断连提示条 ----------
   // 设计原则：数据绝不丢——提示条只置顶追加，最后一次正常内容照常展示在下方；
   // 连续 2 次刷新失败才提示（单次失败可能是 NAS 繁忙导致的采集超时）。
@@ -118,6 +127,8 @@ const DeviceInfo = (() => {
     html += '<div class="dev-row"><span class="k">内核</span><span class="v" data-key="uname"></span></div>';
     // v2.12: 固件版本（/etc/os-release OS_VERSION，如 1.20.0.0142）
     html += '<div class="dev-row"><span class="k">固件版本</span><span class="v" data-key="fwver"></span></div>';
+    const hasMcu = String(d.ugreen_model || d.model || '').replace(/[\s_-]+/g, '').toLowerCase() === 'dh4300plus';
+    if (hasMcu) html += '<div class="dev-row"><span class="k">MCU 版本</span><span class="v" data-key="mcu"></span></div>';
     html += '</div>';
 
     html += '<div class="dev-card dev-resources">';
@@ -184,6 +195,25 @@ const DeviceInfo = (() => {
     set('name', d.name || '-');
     set('uname', d.uname || '-');
     set('fwver', d.fw_version || '-');
+    if (hasMcu) {
+      const el = box.querySelector('[data-key="mcu"]');
+      const version = Number.isInteger(d.mcu_version) ? d.mcu_version : null;
+      el.textContent = version === null ? '未获取到本次启动的版本' : 'v' + version;
+      el.style.color = version === 15 ? 'var(--ok)' : version === 13 ? 'var(--danger)' : 'var(--muted)';
+      el.title = [d.mcu_source, d.mcu_observed_at].filter(Boolean).join(' · ');
+      if (version === 13) {
+        const row = el.parentElement;
+        row.classList.add('mcu-upgradable');
+        el.insertAdjacentHTML('afterend', `
+          <span class="mcu-upgrade-actions">
+            <span class="mcu-upgrade-label">v15 可用</span>
+            <button type="button" class="mcu-upgrade-copy" title="复制 MCU v15 升级命令">
+              <i aria-hidden="true"></i>复制命令
+            </button>
+          </span>`);
+        row.querySelector('.mcu-upgrade-copy').addEventListener('click', copyMcuUpgradeCommand);
+      }
+    }
     set('cpu', cpu);
     // v2.12: CPU 利用率着色（阈值与负载条一致：≥75% 预警、≥90% 危险）
     const cuEl = box.querySelector('[data-key="cpu-usage"]');

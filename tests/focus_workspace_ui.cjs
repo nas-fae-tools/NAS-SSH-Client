@@ -901,9 +901,8 @@ async function main() {
 
     await run('stalled-device-refresh-session-actions', async f => {
       const { page, evidence } = f;
-      await selectSession(page);
       f.holdDevice(true);
-      await page.click('#tab-device');
+      await selectSession(page);
       const requests = () => evidence.requests.filter(r => r.path === '/api/device/info');
       await waitUntil(() => requests().length === 1, 'Device refresh starts');
       await page.evaluate(() => Promise.all(Array.from({ length: 12 }, () => DeviceInfo.refresh())));
@@ -929,9 +928,8 @@ async function main() {
 
     await run('stalled-device-switch-and-light-mode', async f => {
       const { page, evidence } = f;
-      await selectSession(page);
       f.holdDevice(true);
-      await page.click('#tab-device');
+      await selectSession(page);
       await waitUntil(() => evidence.requests.some(r => r.path === '/api/device/info'), 'First session refresh starts');
       f.holdDevice(false);
       await selectSession(page, 'fixture-b');

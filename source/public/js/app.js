@@ -242,6 +242,7 @@
       t.setAttribute("aria-controls", "body-" + t.dataset.tab);
       t.addEventListener("click", () => {
         const target = t.dataset.tab;
+        if (current && sessions[current]) sessions[current].detailTab = target;
         const previousIndex = activeIndex;
         activeIndex = index;
         strip.style.setProperty("--focus-pane-tab-index", index);
@@ -972,7 +973,7 @@
         <div class="modal-body">
           <label class="fld">
             <span>连接串 / 远程识别码</span>
-            <textarea id="ec-conn" rows="3" placeholder="粘贴连接串、远程识别码或整段微信聊天记录，自动识别账号密码并填入"></textarea>
+            <textarea autocomplete="off" id="ec-conn" rows="3" placeholder="粘贴连接串、远程识别码或整段微信聊天记录，自动识别账号密码并填入"></textarea>
           </label>
           <div class="row2">
             <button class="btn btn-sm" id="ec-probe" type="button">连通性测试</button>
@@ -981,20 +982,20 @@
           <div class="row2">
             <label class="fld">
               <span>主机 / IP / 域名</span>
-              <input type="text" id="ec-host" value="${escapeHtml(cur.host || "")}" />
+              <input autocomplete="off" type="text" id="ec-host" value="${escapeHtml(cur.host || "")}" />
             </label>
             <label class="fld">
               <span>端口</span>
-              <input type="number" id="ec-port" value="${Number(cur.port) || 22}" />
+              <input autocomplete="off" type="number" id="ec-port" value="${Number(cur.port) || 22}" />
             </label>
           </div>
           <label class="fld">
             <span>用户名</span>
-            <input type="text" id="ec-user" value="${escapeHtml(cur.username || "")}" />
+            <input autocomplete="off" type="text" id="ec-user" value="${escapeHtml(cur.username || "")}" />
           </label>
           <label class="fld">
             <span>密码</span>
-            <input type="text" id="ec-pass" value="${escapeHtml(cur.password || "")}" placeholder="留空则沿用原密码" />
+            <input autocomplete="off" type="text" id="ec-pass" value="${escapeHtml(cur.password || "")}" placeholder="留空则沿用原密码" />
           </label>
           <div class="parse-result">保存后立即用新信息重连；仅对本次临时会话生效，不影响已保存连接，关闭程序后清除。</div>
           <div class="row2" style="justify-content:flex-end;margin-top:6px">
@@ -1122,6 +1123,9 @@
     }
     try { DeviceInfo.setSid(sid, s.status); } catch (e) {}
     try { Tool.show(sid); } catch (e) {}  // 切换会话时恢复该会话独立的工具面板（保留各自进度）
+    // A connection first opens on Device. An existing session keeps the panel
+    // explicitly chosen for it, independently of the other sessions.
+    document.getElementById('tab-' + (s.detailTab || 'device'))?.click();
     try { smartOnSessionChange(); } catch (e) {}  // v1.43：硬盘健康弹窗跟随切换到当前机器的数据
   }
   // v2.22：供快照标签关闭后恢复真实会话

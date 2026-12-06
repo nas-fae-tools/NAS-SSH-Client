@@ -1144,6 +1144,24 @@ class Session(StorageTools):
                     info["model"] = cand
                     break
 
+        # Only this model uses the MCU driver/version contract. Probe logs once per
+        # refresh; never reuse observations from another connection or boot.
+        if _re.sub(r"[\s_-]+", "", info.get("ugreen_model") or info.get("model", "")).lower() == "dh4300plus":
+            info["mcu_version"] = None
+            try:
+                import base64
+                import zlib
+                script = (Path(__file__).parent / "remote" / "mcu_probe.py").read_bytes()
+                encoded = base64.b64encode(zlib.compress(script)).decode("ascii")
+                launcher = "import base64,zlib;exec(compile(zlib.decompress(base64.b64decode(" + repr(encoded) + ")),'mcu_probe.py','exec'))"
+                value = json.loads(await self._sudo_capture("cd / && python3 -c " + shlex.quote(launcher), timeout=12))
+                version = value.get("version")
+                if type(version) is int and 0 <= version <= 65535:
+                    info.update(mcu_version=version, mcu_source=value.get("source", ""),
+                                mcu_observed_at=value.get("observed_at", ""))
+            except Exception:
+                pass
+
         # --- CPU ---
         try:
             out = (S(14) if not seq_mode else await _run("lscpu 2>/dev/null")).strip()
@@ -1492,7 +1510,7 @@ class Session(StorageTools):
         """通过 sudo -S bash -c 执行命令并捕获 stdout（用于设备信息这类只读采集）。"""
         import shlex
         check_connection(self)
-        shell_cmd = f"sudo -S -p '' bash -c {shlex.quote(cmd)}"
+        shell_cmd = f"cd / && sudo -S -p '' bash -c {shlex.quote(cmd)}"
         res = await self.conn.run(
             shell_cmd,
             input=self.password + "\n",
@@ -1511,7 +1529,7 @@ class Session(StorageTools):
         """
         import shlex
         check_connection(self)
-        shell_cmd = f"sudo -S -p '' bash -c {shlex.quote(cmd)}"
+        shell_cmd = f"cd / && sudo -S -p '' bash -c {shlex.quote(cmd)}"
         res = await self.conn.run(
             shell_cmd,
             input=self.password + "\n",
@@ -3090,7 +3108,7 @@ class Session(StorageTools):
         """通过 sudo -S bash -c 执行命令并返回 CompletedProcess（含 returncode）。"""
         import shlex
         check_connection(self)
-        shell_cmd = f"sudo -S -p '' bash -c {shlex.quote(cmd)}"
+        shell_cmd = f"cd / && sudo -S -p '' bash -c {shlex.quote(cmd)}"
         return await self.conn.run(
             shell_cmd,
             input=self.password + "\n",

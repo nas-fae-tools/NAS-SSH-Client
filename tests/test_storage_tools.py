@@ -284,6 +284,32 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["ok"]);self.assertTrue(result["complete"])
         self.assertEqual(result["total"],100);self.assertEqual(result["services"][0]["count"],100)
 
+    async def test_scan_missing_home_warning_does_not_hide_results(self):
+        for count in (0, 3):
+            s = self.volume_fixture(count)
+            run = s._sudo_run.side_effect
+            async def warned(cmd):
+                result = await run(cmd)
+                result.stderr = 'Could not chdir to home directory /home/test: No such file or directory\n' + result.stderr
+                return result
+            s._sudo_run.side_effect = warned
+            result = await s.volume_occupants('/volume1')
+            self.assertTrue(result['ok'], result)
+            self.assertEqual(result['total'], count)
+            self.assertTrue(result['complete'])
+
+    async def test_missing_home_warning_keeps_real_fuser_errors(self):
+        for rc, error in [(1, 'fuser: Permission denied'), (2, ''), (1, 'fuser: cannot open /proc/1')]:
+            s = self.volume_fixture(0)
+            run = s._sudo_run.side_effect
+            async def failed(cmd):
+                if 'LC_ALL=C fuser -m' in cmd:
+                    return response('', rc, 'Could not chdir to home directory /home/test: No such file or directory\n' + error)
+                return await run(cmd)
+            s._sudo_run.side_effect = failed
+            result = await s.volume_occupants('/volume1')
+            self.assertFalse(result['ok'], result)
+
     async def test_scan_v2_and_docker(self):
         result=await self.volume_fixture(1,"0::/system.slice/docker-"+"a"*64+".scope").volume_occupants("/volume1")
         self.assertEqual(len(result["containers"]),1);self.assertEqual(result["services"],[])
