@@ -1,6 +1,8 @@
-.dev-row.mcu-upgradable { align-items: center; }
+.dev-row.mcu-upgradable { align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .dev-row.mcu-upgradable .v[data-key="mcu"] { flex: 0 0 auto; min-width: 0; }
-.mcu-upgrade-actions { display: inline-flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+/* Keep the upgrade hint and its copy action together. Narrow panes wrap this
+   whole group, rather than stacking the hint above a squeezed copy button. */
+.mcu-upgrade-actions { display: inline-flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 7px; margin-left: auto; }
 .mcu-upgrade-label { color: var(--warn); font-size: 11.5px; white-space: nowrap; }
 .mcu-upgrade-copy {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
