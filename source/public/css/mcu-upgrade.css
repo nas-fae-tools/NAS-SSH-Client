@@ -1,18 +1,45 @@
-.dev-row.mcu-upgradable { align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.dev-row.mcu-upgradable .v[data-key="mcu"] { flex: 0 0 auto; min-width: 0; }
-/* Keep the upgrade hint and its copy action together. Narrow panes wrap this
-   whole group, rather than stacking the hint above a squeezed copy button. */
-.mcu-upgrade-actions { display: inline-flex; flex: 0 0 auto; align-items: center; flex-wrap: nowrap; gap: 7px; margin-left: auto; }
-.mcu-upgrade-label { color: var(--warn); font-size: 11.5px; white-space: nowrap; }
+.mcu-upgrade-card {
+  --mcu-accent: #a66b16;
+  --mcu-soft: #fff8eb;
+  --mcu-stroke: #efdab7;
+  --mcu-action-bg: #fffdf9;
+  display: flex; flex-direction: column; gap: 12px; min-width: 0; flex-shrink: 0;
+  border: 1px solid var(--mcu-stroke); border-radius: 8px;
+  background: var(--mcu-soft); padding: 12px; margin: 0 0 10px;
+}
+.focus-workspace .mcu-upgrade-card { margin: 0; }
+:is([data-theme="dark"], [data-theme="carbonfox"], [data-theme="kanagawa"], [data-theme="rosepine"], [data-theme="obsidian"]) .mcu-upgrade-card {
+  --mcu-accent: #e8bf7c;
+  --mcu-soft: #26221c;
+  --mcu-stroke: #514432;
+  --mcu-action-bg: #30291f;
+}
+.mcu-upgrade-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.mcu-upgrade-icon {
+  display: flex; align-items: center; justify-content: center; flex: 0 0 32px;
+  width: 32px; height: 32px; border: 1px solid var(--mcu-stroke); border-radius: 8px;
+  color: var(--mcu-accent); background: var(--mcu-action-bg); font-size: 20px;
+}
+.mcu-upgrade-details { min-width: 0; }
+.mcu-upgrade-details strong { display: block; color: var(--text); font-size: 12.5px; font-weight: 600; }
+.mcu-upgrade-versions {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 5px;
+  color: var(--muted); font-size: 11.5px;
+}
+.mcu-upgrade-target { color: var(--mcu-accent); font-weight: 600; }
+.mcu-upgrade-label { color: var(--mcu-accent); font-size: 10px; white-space: nowrap; }
+/* Wide cards share a line for the reminder and action. In narrow panes the
+   button wraps to a full-width line without squeezing the reminder text. */
+.mcu-upgrade-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; min-width: 0; }
+.mcu-upgrade-reminder { flex: 1 0 116px; color: var(--mcu-accent); font-size: 11px; white-space: nowrap; }
 .mcu-upgrade-copy {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  padding: 2px 7px; border: 1px solid var(--border); border-radius: 5px;
-  color: var(--text); background: var(--panel-2); font: inherit; line-height: 18px;
-  cursor: pointer; white-space: nowrap;
+  flex: 1 0 92px; min-height: 29px; padding: 3px 8px;
+  border: 1px solid var(--mcu-stroke); border-radius: 5px;
+  color: var(--mcu-accent); background: var(--mcu-action-bg);
+  font: inherit; font-size: 11.5px; line-height: 18px; cursor: pointer; white-space: nowrap;
 }
-[data-theme="carbonfox"] .mcu-upgrade-label { color: #eec379; }
-[data-theme="carbonfox"] .mcu-upgrade-copy { border-color: #50565e; background: #25292e; color: #e6ebf2; }
-.mcu-upgrade-actions .mcu-upgrade-copy:hover { border-color: var(--primary); background: var(--hover); }
+.mcu-upgrade-copy:hover { border-color: var(--mcu-accent); filter: brightness(.97); }
 .mcu-upgrade-copy:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .mcu-upgrade-copy i {
   position: relative; display: inline-block; width: 9px; height: 10px; margin-left: 3px;

@@ -131,6 +131,27 @@ const DeviceInfo = (() => {
     if (hasMcu) html += '<div class="dev-row"><span class="k">MCU 版本</span><span class="v" data-key="mcu"></span></div>';
     html += '</div>';
 
+    if (hasMcu && d.mcu_version === 13) {
+      html += `<section class="mcu-upgrade-card" aria-label="MCU 固件更新">
+        <div class="mcu-upgrade-heading">
+          <span class="mcu-upgrade-icon" aria-hidden="true">↑</span>
+          <div class="mcu-upgrade-details">
+            <strong>MCU 固件更新</strong>
+            <div class="mcu-upgrade-versions">
+              <span>v13</span><span aria-hidden="true">→</span>
+              <span class="mcu-upgrade-target">v15</span><span class="mcu-upgrade-label">可升级</span>
+            </div>
+          </div>
+        </div>
+        <div class="mcu-upgrade-actions">
+          <span class="mcu-upgrade-reminder">执行前请拔出硬盘</span>
+          <button type="button" class="mcu-upgrade-copy" title="复制 MCU v15 升级命令">
+            <i aria-hidden="true"></i>复制命令
+          </button>
+        </div>
+      </section>`;
+    }
+
     html += '<div class="dev-card dev-resources">';
     html += '<div class="dev-sub-title">CPU 与内存</div>';
     html += '<div class="dev-row"><span class="k">CPU</span><span class="v" data-key="cpu"></span></div>';
@@ -202,16 +223,7 @@ const DeviceInfo = (() => {
       el.style.color = version === 15 ? 'var(--ok)' : version === 13 ? 'var(--danger)' : 'var(--muted)';
       el.title = [d.mcu_source, d.mcu_observed_at].filter(Boolean).join(' · ');
       if (version === 13) {
-        const row = el.parentElement;
-        row.classList.add('mcu-upgradable');
-        el.insertAdjacentHTML('afterend', `
-          <span class="mcu-upgrade-actions">
-            <span class="mcu-upgrade-label">v15 可用</span>
-            <button type="button" class="mcu-upgrade-copy" title="复制 MCU v15 升级命令">
-              <i aria-hidden="true"></i>复制命令
-            </button>
-          </span>`);
-        row.querySelector('.mcu-upgrade-copy').addEventListener('click', copyMcuUpgradeCommand);
+        box.querySelector('.mcu-upgrade-copy').addEventListener('click', copyMcuUpgradeCommand);
       }
     }
     set('cpu', cpu);
