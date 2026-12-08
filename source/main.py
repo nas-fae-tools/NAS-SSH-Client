@@ -419,7 +419,7 @@ def _log_renderer_diagnostics(*_):
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.35" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.36" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2872,7 +2872,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.35",
+                "auto_check_enabled": False, "current_version": "2.36",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)

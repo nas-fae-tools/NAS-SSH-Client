@@ -659,6 +659,21 @@ const Tool = (() => {
   // =====================================================================
   // 模块 4：卷占用扫描（v1.95）—— fuser + /proc 归并到服务/容器/会话，可停启
   // =====================================================================
+  const VOLUME_PROTECTED_SERVICES = {
+    "ssh.service": "SSH 连接", "sshd.service": "SSH 连接",
+    "nginx.service": "网页与管理入口", "gateway_serv.service": "网页与管理入口",
+    "entry_serv.service": "网页与管理入口", "nasagent_serv.service": "UGLink 远程连接",
+    "net_serv.service": "网络管理", "ctl_serv.service": "NAS 控制服务",
+    "ugos_serv.service": "系统基础服务", "ugbus.service": "系统共享依赖",
+    "redis-server.service": "网关共享依赖", "redis.service": "网关共享依赖",
+    "storage_serv.service": "存储管理"
+  };
+  function volumeServiceProtection(unit) {
+    if (unit.startsWith("ssh")) return "SSH 连接";
+    if (unit.startsWith("systemd-")) return "系统基础服务";
+    const base = unit.includes("@") && unit.endsWith(".service") ? unit.split("@")[0] + ".service" : unit;
+    return VOLUME_PROTECTED_SERVICES[base] || "";
+  }
   async function volscanDetect() {
     const s = sid();
     if (!s) {
@@ -697,12 +712,16 @@ const Tool = (() => {
     // Docker 容器区整体移除（停 docker_serv 即带下容器，用户定）
     // v2.00：日志式可滑动列表框，一行一个服务
     let rows = "";
-    const svcs = (d.services || []).map((x) => x.unit);
+    const svcs = d.services || [];
     const sess = (d.sessions || []).map((x) => x.unit);
     let listLines = "";
     if (svcs.length) {
       listLines += `<div class="volscan-sec">systemd 服务（${svcs.length}）</div>`;
-      svcs.forEach((u) => { listLines += `<div>• ${escapeHtml(u)}</div>`; });
+      svcs.forEach((x) => {
+        const reason = x.protection_reason || volumeServiceProtection(x.unit);
+        const retained = x.protected || reason;
+        listLines += `<div>• ${escapeHtml(x.unit)}${retained ? ` <span class="muted">（已保护${reason ? " · " + escapeHtml(reason) : ""}）</span>` : ""}</div>`;
+      });
     }
     if (sess.length) {
       listLines += `<div class="volscan-sec">用户会话（${sess.length}）</div>`;
@@ -742,7 +761,7 @@ const Tool = (() => {
           <button class="btn btn-sm" id="volscan-stopall" ${d.complete === false ? "disabled" : ""}>⛔ 一键停用所有应用</button>
           ${startBtn}
         </div>
-        <div class="tool-info">扫描时间：${escapeHtml(d.scanned_at ? new Date(d.scanned_at*1000).toLocaleString() : "当前")} · 目标 ${escapeHtml(mount)}。停用后重新核对，恢复记录保存在原 NAS。storage_serv / ssh* / systemd-* 基础服务已排除；Docker 容器不处理。</div>
+        <div class="tool-info">扫描时间：${escapeHtml(d.scanned_at ? new Date(d.scanned_at*1000).toLocaleString() : "当前")} · 目标 ${escapeHtml(mount)}。停用后重新核对，恢复记录保存在原 NAS。SSH、网页入口、UGLink、网络、控制、存储及共享依赖服务已保护，会保留在占用结果中；Docker 容器不处理。</div>
       </div>
       <div class="tool-result" id="volscan-result">${d.complete === false ? `<div class="result-msg err">扫描不完整：${escapeHtml((d.issues || []).join("；"))}。已禁止批量停用。</div>` : ""}${extraMsgs}${summary}${rows}</div>
       <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
@@ -776,10 +795,8 @@ const Tool = (() => {
     if (el) el.innerHTML = html;
   }
 
-  // v1.98：一键停用所有应用——systemd 服务 + 用户会话 scope（Docker 容器不处理，
-  // storage_serv/ssh*/systemd-* 基础服务排除），先展示确认清单再逐一执行
+  // 关键服务继续显示占用，但从确认清单及最终请求中排除；后台独立校验。
   function buildStopAllList(d) {
-    const PROTECTED = (u) => u === "storage_serv.service" || u.startsWith("ssh") || u.startsWith("systemd-");
     const list = [];
     // v2.09：NFS 导出占用（nfsd 内核持有）排最前，stop = exportfs -ua 撤销导出
     const nfs = d.nfs || { exports: [], active: false };
@@ -787,7 +804,7 @@ const Tool = (() => {
       list.push({ unit: "nfs:exports", kind: "NFS", label: "撤销此卷的 NFS 导出", count: nfs.exports.length });
     }
     (d.services || []).forEach((x) => {
-      if (!PROTECTED(x.unit)) list.push({ unit: x.unit, kind: "服务", label: x.unit, count: x.count });
+      if (!x.protected && !volumeServiceProtection(x.unit)) list.push({ unit: x.unit, kind: "服务", label: x.unit, count: x.count });
     });
     (d.sessions || []).forEach((x) => {
       list.push({ unit: x.unit, kind: "会话", label: x.unit + "（" + ((x.comm || []).join(", ") || "应用进程") + "）", count: x.count });
@@ -816,7 +833,7 @@ const Tool = (() => {
     const banner = document.createElement("div");
     banner.id = "volscan-stopall-banner";
     banner.className = "result-msg warn";
-    banner.innerHTML = `目标 ${escapeHtml(meta(sid()).host || sid())} · ${escapeHtml(scan.mount)}。一键停用将按上方清单顺序停止 ${list.length} 项（Docker 容器不处理；storage_serv / ssh* / systemd-* 基础服务已排除）。` +
+    banner.innerHTML = `目标 ${escapeHtml(meta(sid()).host || sid())} · ${escapeHtml(scan.mount)}。一键停用将停止 ${list.length} 项（已保护的关键服务继续运行，Docker 容器不处理）。` +
       ` <button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
       ` <button class="btn btn-sm" id="volscan-stopall-cancel">取消</button>`;
     el.insertBefore(banner, el.firstChild);
@@ -832,7 +849,8 @@ const Tool = (() => {
   async function startLastStopped() { return volumeBatch("start"); }
   async function volumeBatch(action) {
     const st=ensureState(sid()), scan=st.volscan.cache;
-    const list=action==="stop" ? [...(st.volscan.pending||[])] : [...(st.volscan.stopped||[])].reverse();
+    const allowed=new Set(buildStopAllList(scan||{}).map(x=>x.unit));
+    const list=action==="stop" ? (st.volscan.pending||[]).filter(x=>allowed.has(x.unit)) : [...(st.volscan.stopped||[])].reverse();
     if(!list.length || (action==="stop"&&(!scan||scan.complete===false||scan.mount!==getInputValue("volscan-mount",""))))return;
     const ctx=taskContext("volscan",scan?.mount||"原设备恢复清单",action==="stop"?"批量停用":"批量恢复");if(!ctx)return;
     const errors=[];let count=0;ctx.slot.pending=null;
