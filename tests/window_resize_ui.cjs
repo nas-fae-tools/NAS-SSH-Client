@@ -6,8 +6,8 @@ const harnessPath = path.join(__dirname, 'focus_workspace_ui.cjs');
 const h = new Module(harnessPath, module); h.filename = harnessPath; h.paths = Module._nodeModulePaths(__dirname);
 h._compile(fs.readFileSync(harnessPath, 'utf8').replace(
   'main().catch(error => { console.error(error); process.exitCode = 1; });',
-  'module.exports={fixture,chromium,output,setBrowser:b=>browser=b};'), harnessPath);
-const { fixture, chromium, output, setBrowser } = h.exports;
+  'module.exports={fixture,chromium,output,waitUntil,setBrowser:b=>browser=b};'), harnessPath);
+const { fixture, chromium, output, waitUntil, setBrowser } = h.exports;
 const baseline = process.env.RESIZE_BASELINE === '1';
 const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir,requests:c.requests.length})),layout:r.layout,passed:r.passed});
 (async () => {
@@ -90,9 +90,12 @@ const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir
     await p.waitForTimeout(70); await p.mouse.up(); await p.waitForLoadState('networkidle');
     assert(geometries.slice(gstart).some(g=>Number(g.w)===1320 && Number(g.h)===736),'Fallback uses latest sample');
     const touchStart=seen.length;
+    assert.equal(await p.evaluate(()=>document.body.style.cursor),'');
     await p.evaluate(()=>document.querySelector('.edge-nw').dispatchEvent(new PointerEvent('pointerdown',{
       bubbles:true,pointerId:77,pointerType:'touch',isPrimary:true,button:0,clientX:3,clientY:3,screenX:100,screenY:100})));
-    await p.waitForTimeout(60);
+    // The geometry response must be applied before moving the synthetic touch.
+    // A fixed delay races slow hosted runners and tests an unfinished gesture.
+    await p.waitForFunction(()=>document.body.classList.contains('resizing') && document.body.style.cursor==='nwse-resize');
     await p.evaluate(()=>{
       for (const type of ['pointermove','pointerup']) document.dispatchEvent(new PointerEvent(type,{
         bubbles:true,pointerId:77,pointerType:'touch',screenX:140,screenY:140}));
@@ -107,7 +110,7 @@ const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir
     };}));
     const lateStart=seen.length;
     await p.mouse.move(1397,813); await p.mouse.down();
-    await p.waitForTimeout(40); assert.equal(typeof release,'function');
+    await waitUntil(()=>typeof release==='function','Native handoff request is held before releasing the pointer');
     await p.mouse.up(); await release(); await p.waitForTimeout(80);
     assert(!seen.slice(lateStart).some(r=>r.key==='geometry'||r.key==='resize'));
     assert.equal(await p.locator('body.resizing').count(),0);
