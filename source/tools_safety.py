@@ -21,6 +21,34 @@ _context = contextvars.ContextVar("nas_tool_connection", default=None)
 _busy = {}
 q = shlex.quote
 
+# These units keep remote access, NAS control and storage management available.
+# Keep them visible in scans, but never stop them to release a mounted volume.
+VOLUME_PROTECTED_SERVICES = {
+    "ssh.service": "SSH 连接",
+    "sshd.service": "SSH 连接",
+    "nginx.service": "网页与管理入口",
+    "gateway_serv.service": "网页与管理入口",
+    "entry_serv.service": "网页与管理入口",
+    "nasagent_serv.service": "UGLink 远程连接",
+    "net_serv.service": "网络管理",
+    "ctl_serv.service": "NAS 控制服务",
+    "ugos_serv.service": "系统基础服务",
+    "ugbus.service": "系统共享依赖",
+    "redis-server.service": "网关共享依赖",
+    "redis.service": "网关共享依赖",
+    "storage_serv.service": "存储管理",
+}
+
+
+def volume_service_protection(unit):
+    if unit.startswith("ssh"):
+        return "SSH 连接"
+    if unit.startswith("systemd-"):
+        return "系统基础服务"
+    # Protect instantiated forms too, e.g. redis-server@cache.service.
+    base = unit.split("@", 1)[0] + ".service" if "@" in unit and unit.endswith(".service") else unit
+    return VOLUME_PROTECTED_SERVICES.get(base, "")
+
 
 def check_connection(session):
     ctx = _context.get()
@@ -600,6 +628,9 @@ class StorageTools:
                 "complete": not issues, "issues": issues, "services": pack(services), "sessions": pack(sessions),
                 "containers": pack(containers), "loose": loose, "nfs": nfs,
                 "same_device_mounts": [{"mount": a, "device": target["source"]} for a in aliases if a != mount]}
+        for service in data["services"]:
+            reason = volume_service_protection(service["unit"])
+            service.update(protected=bool(reason), protection_reason=reason)
         self.volume_scans[data["scan_id"]] = data
         self.volume_scans = {k: v for k, v in self.volume_scans.items() if time.time() - v["scanned_at"] < 600}
         data["recovery"] = await self.volume_recovery()
@@ -619,10 +650,11 @@ class StorageTools:
     async def volume_service_ctl(self, unit, action, mount="", scan_id=""):
         if action not in ("stop", "start"):
             raise ValueError("action 仅支持 stop / start")
-        if unit == "storage_serv.service" or unit.startswith(("ssh", "systemd-")):
-            raise ValueError("基础服务禁止远程停启")
         if unit != "nfs:exports" and not re.fullmatch(r"[A-Za-z0-9_@.:-]+\.(service|scope)", unit):
             raise ValueError("服务单元无效")
+        reason = volume_service_protection(unit)
+        if action == "stop" and reason:
+            raise ValueError(f"{unit} 已保护（{reason}），禁止停用")
         if unit.endswith(".scope") and (not unit.startswith("session-") or action == "start"):
             raise ValueError("会话 scope 仅允许停止，无法自动恢复")
         recovery = {r["unit"]: r for r in await self.volume_recovery()}
@@ -652,6 +684,19 @@ class StorageTools:
             raise RuntimeError("该服务不属于此扫描结果")
         if unit in recovery:
             return {"ok": False, "msg": "已有未恢复记录，请先恢复或核对状态"}
+        if unit.endswith(".service"):
+            # An alias can hide a protected unit. Resolve its names before any
+            # recovery record is written or a stop command is sent.
+            identity = await self._tool_run("systemctl show -p Id -p Names -- " + q(unit))
+            properties = dict(line.split("=", 1) for line in identity.splitlines() if "=" in line)
+            canonical = properties.get("Id", "").strip()
+            names = {canonical, *properties.get("Names", "").split()}
+            if not canonical:
+                raise RuntimeError("无法确认服务真实名称，未执行停用")
+            for name in sorted(names):
+                reason = volume_service_protection(name)
+                if reason:
+                    raise ValueError(f"{unit} 指向已保护服务 {name}（{reason}），禁止停用")
         record = {"unit": unit, "kind": "NFS" if unit == "nfs:exports" else "服务", "mount": mount, "device": actual, "stopped_at": time.time(), "status": "pending"}
         if unit == "nfs:exports":
             record["entries"] = scan["nfs"]["entries"]

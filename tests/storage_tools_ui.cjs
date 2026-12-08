@@ -1,5 +1,5 @@
 'use strict';
-// Actual packaged v2.23 frontend. All NAS requests are intercepted offline.
+// Actual source or packaged frontend. All NAS requests are intercepted offline.
 const fs=require('node:fs'),path=require('node:path'),Module=require('node:module'),assert=require('node:assert/strict');
 const repo=path.resolve(__dirname,'..');
 const harnessPath=path.join(repo,'tests/focus_workspace_ui.cjs');
@@ -179,6 +179,41 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    await f.page.selectOption('#snap-vg','vg_new');
    gate.resolve();await f.page.waitForTimeout(150);
    assert.equal(await f.page.inputValue('#snap-vg'),'vg_new');return {freshProbeAccepted:true};
+  });
+  await test('UI-23 critical services remain visible and never enter batch stop requests',async f=>{
+   const protectedUnits=['ssh.service','sshd.service','nginx.service','gateway_serv.service','entry_serv.service','nasagent_serv.service','net_serv.service','ctl_serv.service','ugos_serv.service','ugbus.service','redis-server.service','redis.service','storage_serv.service','systemd-networkd.service','redis-server@cache.service'];
+   f.handlers['/api/volume/occupants']=r=>json(r,vol([...protectedUnits,'alpha.service']));
+   await enter(f,'volscan');
+   const rows=f.page.locator('#volscan-result .volscan-list-box');
+   assert.equal(await rows.locator('.muted').count(),protectedUnits.length);
+   for(const unit of protectedUnits)assert((await rows.innerText()).includes(unit));
+   await f.page.locator('#volscan-stopall').click();
+   assert((await f.page.locator('#volscan-stopall-go').innerText()).includes('1 项'));
+   await f.page.locator('#volscan-stopall-go').click();
+   await f.page.waitForFunction(()=>document.getElementById('tool-log')?.textContent.includes('成功 1/1'));
+   const stops=f.calls.filter(x=>x.path==='/api/volume/service'&&x.query.action==='stop');
+   assert.deepEqual(stops.map(x=>x.query.unit),['alpha.service']);
+   await screenshot(f,'protected-critical-services');
+   return {protectedUnits,stops};
+  });
+  await test('UI-24 backend-marked critical units leave no stop confirmation',async f=>{
+   f.handlers['/api/volume/occupants']=r=>json(r,{...vol([]),services:[{unit:'future-core.service',count:1,protected:true,protection_reason:'管理入口依赖'}]});
+   await enter(f,'volscan');
+   assert((await f.page.locator('#volscan-result').innerText()).includes('已保护 · 管理入口依赖'));
+   await f.page.locator('#volscan-stopall').click();
+   assert.equal(await f.page.locator('#volscan-stopall-go').count(),0);
+   assert((await f.page.locator('#volscan-result').innerText()).includes('当前没有可停用的应用'));
+   assert.equal(f.calls.filter(x=>x.path==='/api/volume/service').length,0);
+   return {stopRequests:0};
+  });
+  await test('UI-25 old ctl service recovery stays available as start only',async f=>{
+   let restored=false;
+   f.handlers['/api/volume/occupants']=r=>json(r,{...vol(['ctl_serv.service']),recovery:restored?[]:[{unit:'ctl_serv.service',kind:'服务',status:'stopped'}]});
+   f.handlers['/api/volume/service']=(r,u)=>{assert.equal(u.searchParams.get('unit'),'ctl_serv.service');assert.equal(u.searchParams.get('action'),'start');restored=true;return json(r,{ok:true,msg:'restored'});};
+   await enter(f,'volscan');await f.page.locator('#volscan-startlast').click();
+   await f.page.locator('#volscan-startlast').waitFor({state:'detached'});
+   const actions=f.calls.filter(x=>x.path==='/api/volume/service');assert.equal(actions.length,1);
+   return {actions};
   });
  }finally{await browser.close();fs.writeFileSync(path.join(output,'browser-results.json'),JSON.stringify(report,null,2));}
  if(report.cases.some(x=>x.status==='TEST_ERROR'))process.exitCode=1;
