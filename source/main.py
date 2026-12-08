@@ -1564,6 +1564,13 @@ async def api_window_resize_http(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "message": str(e)}, status=502)
 
 
+async def api_window_resize_start_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    queued = bool(_NATIVE_CHROME and _NATIVE_CHROME.start_resize(request.query.get("dir", "")))
+    return web.json_response({"ok": True, "data": {"queued": queued}})
+
+
 async def api_window_minimize_http(request: web.Request) -> web.Response:
     if not _local_request(request):
         return web.Response(status=403, text="forbidden")
@@ -2906,6 +2913,7 @@ def build_app() -> web.Application:
     for _wname, _wh in (("geometry", api_window_geometry_http),
                         ("drag_prepare", api_window_drag_prepare_http),
                         ("title_drag", api_window_title_drag_http),
+                        ("resize_start", api_window_resize_start_http),
                         ("resize", api_window_resize_http),
                         ("minimize", api_window_minimize_http),
                         ("maximize_toggle", api_window_maximize_http),
