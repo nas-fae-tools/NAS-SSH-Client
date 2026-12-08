@@ -15,6 +15,8 @@ SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE = 0xF020, 0xF030, 0xF120
 WS_OVERLAPPEDWINDOW = 0x00CF0000
 GWL_STYLE, GWL_WNDPROC = -16, -4
 SW_RESTORE, SW_MAXIMIZE, SW_MINIMIZE = 9, 3, 6
+RESIZE_HIT = {'w': 10, 'e': 11, 'n': 12, 'nw': 13, 'ne': 14,
+              's': 15, 'sw': 16, 'se': 17}
 
 
 class MinMaxInfo(ctypes.Structure):
@@ -38,6 +40,7 @@ class NativeChrome:
         self.enabled = False
         self.requested = None
         self.pending = 0
+        self.resize_pending = False
         self.state = None
         self.normal = None
         self.old_proc = None
@@ -45,6 +48,12 @@ class NativeChrome:
         signatures = {
             'IsWindow': ([w.HWND], w.BOOL), 'IsIconic': ([w.HWND], w.BOOL),
             'IsZoomed': ([w.HWND], w.BOOL),
+            'IsWindowEnabled': ([w.HWND], w.BOOL),
+            'GetForegroundWindow': ([], w.HWND),
+            'GetAsyncKeyState': ([ctypes.c_int], ctypes.c_short),
+            'GetCursorPos': ([ctypes.POINTER(w.POINT)], w.BOOL),
+            'ReleaseCapture': ([], w.BOOL),
+            'SendMessageW': ([w.HWND, w.UINT, w.WPARAM, w.LPARAM], ctypes.c_ssize_t),
             'GetWindowThreadProcessId': ([w.HWND, ctypes.POINTER(w.DWORD)], w.DWORD),
             'GetWindowLongW': ([w.HWND, ctypes.c_int], w.LONG),
             'SetWindowLongW': ([w.HWND, ctypes.c_int, w.LONG], w.LONG),
@@ -190,6 +199,52 @@ class NativeChrome:
             self.user.SetWindowPos(self.hwnd, 0, original.left, original.top,
                                    original.right-original.left, original.bottom-original.top, 0x0034)
             raise
+
+    def start_resize(self, direction):
+        """Hand one mouse gesture to Windows on the owning UI thread.
+
+        SendMessage enters the OS sizing loop until release, so it must never
+        run on the HTTP/SSH event loop. Recheck the physical mouse button after
+        queueing: a slow request must not resize after release or focus loss.
+        """
+        hit = RESIZE_HIT.get(direction)
+        if not hit or not self.enabled or not self.valid() or self.resize_pending:
+            return False
+        self.resize_pending = True
+
+        def begin():
+            try:
+                button = 0x02 if self.user.GetSystemMetrics(23) else 0x01
+                def ready():
+                    return (self.enabled and self.valid() and
+                            self.user.IsWindowEnabled(self.hwnd) and
+                            not self.user.IsIconic(self.hwnd) and
+                            not self.user.IsZoomed(self.hwnd) and
+                            self.user.GetForegroundWindow() == self.hwnd and
+                            bool(self.user.GetAsyncKeyState(button) & 0x8000))
+                if not ready():
+                    self.log(f'系统边缘拉伸已取消（已松手或窗口状态变化）：{direction}')
+                    return
+                point = w.POINT()
+                if not self.user.GetCursorPos(ctypes.byref(point)) or not ready():
+                    return
+                self.on_action()
+                self.log(f'系统边缘拉伸开始：{direction}')
+                position = (point.x & 0xffff) | ((point.y & 0xffff) << 16)
+                self.user.ReleaseCapture()
+                self.user.SendMessageW(self.hwnd, 0x00A1, hit, position)
+                self.log(f'系统边缘拉伸结束：{direction}')
+            except Exception as exc:
+                self.log(f'系统边缘拉伸失败：{exc!r}')
+            finally:
+                self.resize_pending = False
+        try:
+            self.post(begin)
+        except Exception as exc:
+            self.resize_pending = False
+            self.log(f'系统边缘拉伸不可用：{exc!r}')
+            return False
+        return True
 
     def show(self, command):
         """Queue state changes on the UI thread without blocking SSH or HTTP."""

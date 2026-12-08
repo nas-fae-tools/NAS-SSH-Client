@@ -11,6 +11,12 @@ const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PA
  const browser=await chromium.launch({headless:true,executablePath:process.env.EDGE_PATH});setBrowser(browser);let f;
  try{
   f=await fixture();const p=f.page;
+  // Keep HTTP refreshes consistent with pushed fixture data. A pending response
+  // for the previous model must not overwrite a rendering assertion mid-check.
+  const renderDevice=async data=>{
+   f.setDevice(data);
+   await p.evaluate(data=>{DeviceInfo.cancelRefresh();DeviceInfo.renderData('fixture-a',data);},data);
+  };
   await check('first connection defaults to Device and each session remembers explicit selection',async()=>{
    await p.locator('.session-item[data-sid="fixture-a"] .name').click();
    assert.equal(await p.locator('#tab-device').getAttribute('aria-pressed'),'true');
@@ -26,34 +32,37 @@ const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PA
    for(const theme of ['dark','carbonfox','light','linen','sage']){
     await p.selectOption('#theme-select',theme);
     for(const version of [15,13,17,null]){
-     await p.evaluate(version=>DeviceInfo.renderData('fixture-a',{model:'DH4300 Plus',fw_version:'1.22.1.0022',mcu_version:version,mcu_source:'dmesg',mcu_observed_at:'2026-12-06T10:03:11+08:00'}),version);
+     await renderDevice({model:'DH4300 Plus',fw_version:'1.22.1.0022',mcu_version:version,mcu_source:'dmesg',mcu_observed_at:'2026-12-06T10:03:11+08:00'});
      const value=await p.locator('[data-key=mcu]').evaluate(el=>({text:el.textContent,color:el.style.color,previous:el.closest('.dev-row').previousElementSibling.querySelector('.k').textContent}));
-     assert.equal(await p.locator('.mcu-upgrade-actions').count(),version===13?1:0);
+     assert.equal(await p.locator('.mcu-upgrade-card').count(),version===13?1:0);
      assert.equal(value.previous,'固件版本');
      assert.equal(value.text,version===null?'未获取到本次启动的版本':'v'+version);
      assert.equal(value.color,version===15?'var(--ok)':version===13?'var(--danger)':'var(--muted)');
     }
-    await p.evaluate(()=>DeviceInfo.renderData('fixture-a',{model:'DXP8800 Plus',mcu_version:13}));
-    assert.equal(await p.locator('[data-key=mcu], .mcu-upgrade-actions').count(),0);
+    await renderDevice({model:'DXP8800 Plus',mcu_version:13});
+    assert.equal(await p.locator('[data-key=mcu], .mcu-upgrade-card').count(),0);
    }
    await p.selectOption('#theme-select','dark');
    await p.waitForFunction(()=>!document.querySelector('#toasts .toast'));
-   await p.evaluate(()=>DeviceInfo.renderData('fixture-a',{model:'DH4300 Plus',fw_version:'1.22.1.0022',mcu_version:15,mcu_source:'dmesg',mcu_observed_at:'2026-12-06T10:03:11+08:00'}));
+   await renderDevice({model:'DH4300 Plus',fw_version:'1.22.1.0022',mcu_version:15,mcu_source:'dmesg',mcu_observed_at:'2026-12-06T10:03:11+08:00'});
    await p.locator('#sftp-pane').screenshot({path:path.join(output,'mcu-v15.png')});
   });
-  await check('v13 offers layout B, copies the pinned command, reports clipboard failures and clears on v15 refresh',async()=>{
+  await check('v13 offers independent card C, copies the pinned command, reports clipboard failures and clears on v15 refresh',async()=>{
    const expected=String.raw`cd /root/ && wget -c https\://gitee.com/wqt-nas/nas-fae-tools/raw/dd329b3cef8f89a0e7e90efb609aeeae30ca0f69/MCU_FW_VERSION_15.zip && unzip MCU_FW_VERSION_15.zip && cd MCU_upgrade_tool/ && sh mcu_upgrade.sh`;
    const success='已复制，请确认硬盘已拔出后粘贴到终端窗口执行';
    const device={model:'DH4300 Plus',name:'DH4300 Plus',uname:'Linux 6.1.84',fw_version:'1.22.1.0022',mcu_version:13};
    f.setDevice(device);
    await p.selectOption('#theme-select','carbonfox');
    await p.click('#device-refresh');
-   const version=p.locator('[data-key=mcu]'), tag=p.getByText('v15 可用',{exact:true});
+   const version=p.locator('[data-key=mcu]'), card=p.locator('.mcu-upgrade-card');
+   const target=card.locator('.mcu-upgrade-target');
    const button=p.getByRole('button',{name:'复制命令',exact:true});
    await button.waitFor();
-   const [v,t,b]=await Promise.all([version,tag,button].map(el=>el.boundingBox()));
-   assert.ok(t.x>=v.x+v.width && b.x>=t.x+t.width && Math.abs(b.y+b.height/2-v.y-v.height/2)<2);
-   await p.locator('#sftp-pane').screenshot({path:path.join(output,'mcu-v13-b.png')});
+   const [v,c,b]=await Promise.all([version,card,button].map(el=>el.boundingBox()));
+   assert.ok(c.y>=v.y+v.height && b.y>=c.y && b.x>=c.x && b.x+b.width<=c.x+c.width);
+   assert.equal(await target.textContent(),'v15');
+   assert.equal(await card.getByText('执行前请拔出硬盘',{exact:true}).count(),1);
+   await p.locator('#sftp-pane').screenshot({path:path.join(output,'mcu-v13-c.png')});
    const beforeInputs=f.evidence.inputs.length;
    await p.evaluate(()=>{
     window.mcuTestClipboard=[];
@@ -75,7 +84,7 @@ const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PA
    assert.equal(f.evidence.inputs.length,beforeInputs);
    f.setDevice({...device,mcu_version:15});
    await p.click('#device-refresh');await version.filter({hasText:'v15'}).waitFor();
-   assert.equal(await button.count(),0);assert.equal(await tag.count(),0);
+   assert.equal(await button.count(),0);assert.equal(await card.count(),0);
    await p.evaluate(()=>{delete navigator.clipboard.writeText;delete document.execCommand;});
   });
   await check('expired authentication opens a manual popup and resumes only after user authentication',async()=>{

@@ -44,10 +44,12 @@ async function check(name, callback, options = {empty: true}) {
           await p.evaluate(state=>window.__setMaxIcon(state),state);
           assert.equal(await p.locator('#tb-max').getAttribute('aria-label'),title);
           assert.equal(await p.locator('#tb-max').getAttribute('aria-pressed'),String(state));
-          await p.waitForTimeout(170);
-          assert.equal(await p.locator(state?'.tb-icon-restore':'.tb-icon-max').evaluate(el=>getComputedStyle(el).opacity),'1');
+          const iconSelector=state?'.tb-icon-restore':'.tb-icon-max';
+          await p.waitForFunction(selector=>getComputedStyle(document.querySelector(selector)).opacity==='1',iconSelector);
+          assert.equal(await p.locator(iconSelector).evaluate(el=>getComputedStyle(el).opacity),'1');
         }
-        await p.locator('#tb-close').hover();await p.waitForTimeout(150);
+        await p.locator('#tb-close').hover();
+        await p.waitForFunction(()=>getComputedStyle(document.getElementById('tb-close')).backgroundColor==='rgb(196, 43, 28)');
         assert.equal(await p.locator('#tb-close').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(196, 43, 28)');
         if(['light','dark'].includes(theme))await p.locator('.titlebar').screenshot({path:path.join(output,'caption-'+theme+'.png')});
       }

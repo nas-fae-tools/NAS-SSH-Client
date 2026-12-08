@@ -202,6 +202,8 @@ const check = async (name, fn) => { await fn(); report.checks.push(name); consol
       await p.click('#conn-cancel');
     });
     await check('edge resizing does not scroll and inner scrollbar remains usable', async () => {
+      // This scenario specifically verifies the compatibility geometry path.
+      await f.context.route('**/api/window/resize_start?*', r => r.fulfill({json:{ok:true,data:{queued:false}}}));
       await f.context.route('**/api/window/geometry', r => r.fulfill({json:{ok:true,data:{x:100,y:100,w:1400,h:816}}}));
       const resizes = [];
       await f.context.route('**/api/window/resize?*', r => {resizes.push(new URL(r.request().url()).searchParams); return r.fulfill({json:{ok:true}});});

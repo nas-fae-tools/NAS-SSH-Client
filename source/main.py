@@ -419,7 +419,7 @@ def _log_renderer_diagnostics(*_):
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.36" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.37" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -1562,6 +1562,13 @@ async def api_window_resize_http(request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
     except Exception as e:  # noqa: BLE001
         return web.json_response({"ok": False, "message": str(e)}, status=502)
+
+
+async def api_window_resize_start_http(request: web.Request) -> web.Response:
+    if not _local_request(request):
+        return web.Response(status=403, text="forbidden")
+    queued = bool(_NATIVE_CHROME and _NATIVE_CHROME.start_resize(request.query.get("dir", "")))
+    return web.json_response({"ok": True, "data": {"queued": queued}})
 
 
 async def api_window_minimize_http(request: web.Request) -> web.Response:
@@ -2872,7 +2879,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.36",
+                "auto_check_enabled": False, "current_version": "2.37",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -2906,6 +2913,7 @@ def build_app() -> web.Application:
     for _wname, _wh in (("geometry", api_window_geometry_http),
                         ("drag_prepare", api_window_drag_prepare_http),
                         ("title_drag", api_window_title_drag_http),
+                        ("resize_start", api_window_resize_start_http),
                         ("resize", api_window_resize_http),
                         ("minimize", api_window_minimize_http),
                         ("maximize_toggle", api_window_maximize_http),

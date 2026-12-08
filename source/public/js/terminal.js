@@ -122,7 +122,12 @@ const TermMgr = (() => {
 
   function sendResize(s) {
     if (s.ws && s.ws.readyState === WebSocket.OPEN) {
-      s.ws.send(JSON.stringify({ type: "resize", rows: s.term.rows, cols: s.term.cols }));
+      const {rows, cols} = s.term;
+      // fit() also emits onResize. Send changed dimensions once, and always
+      // initialize a replacement WebSocket even if its terminal size is equal.
+      if (s.lastResize?.ws === s.ws && s.lastResize.rows === rows && s.lastResize.cols === cols) return;
+      s.ws.send(JSON.stringify({ type: "resize", rows, cols }));
+      s.lastResize = {ws:s.ws, rows, cols};
     }
   }
 
@@ -234,6 +239,14 @@ const TermMgr = (() => {
       }
     });
     term.onResize((size) => sendResize(s));
+    term.onRender(() => {
+      if (!s.fitOnRender || s.div.style.display === "none") return;
+      s.fitOnRender = false;
+      // Hidden xterm instances measure characters on their first visible render.
+      requestAnimationFrame(() => {
+        if (s.div.isConnected && s.div.style.display !== "none") fitAndResize(s);
+      });
+    });
 
     // Ctrl + 滚轮缩放终端字体（不缩放整个页面）
     const FONT_SIZE_KEY = "ugreen-nas-ssh-term-font-size";
@@ -353,6 +366,7 @@ const TermMgr = (() => {
     });
     const s = sessions[sid];
     if (s) {
+      s.fitOnRender = true;
       fitAndResize(s);
       s.term.focus();
     }
@@ -360,7 +374,8 @@ const TermMgr = (() => {
 
   function refitAll() {
     Object.keys(sessions).forEach((k) => {
-      fitAndResize(sessions[k]);
+      const s = sessions[k];
+      if (s.div.style.display !== "none") fitAndResize(s);
     });
   }
 
@@ -404,9 +419,12 @@ const TermMgr = (() => {
     Object.keys(sessions).forEach((sid) => {
       try {
         const s = sessions[sid];
+        if (s.term.options.fontSize === fs) return;
         s.term.options.fontSize = fs;
         requestAnimationFrame(() => {
-          setTimeout(() => fitAndResize(s), 30);
+          setTimeout(() => {
+            if (s.div.isConnected && s.div.style.display !== "none") fitAndResize(s);
+          }, 30);
         });
       } catch (e) {}
     });
@@ -567,5 +585,4 @@ const TermMgr = (() => {
 // v2.22.11: const 声明不挂 window——snapshot.js hideAllRealTerms 里 window.TermMgr
 // 永远 undefined，实况终端从不被藏起：选中会话看日志后再点开记录回放，两终端叠加显示。
 window.TermMgr = TermMgr;
-
-window.addEventListener("resize", () => TermMgr.refitAll());
+// app.js coordinates window layout and terminal fitting in one animation frame.

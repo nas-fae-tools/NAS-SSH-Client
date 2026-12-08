@@ -345,7 +345,14 @@
         rDragging = lDragging = false;
       }
     });
-    window.addEventListener("resize", () => { try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {} });
+    let layoutFrame = null;
+    window.addEventListener("resize", () => {
+      if (layoutFrame !== null) return;
+      layoutFrame = requestAnimationFrame(() => {
+        layoutFrame = null;
+        try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {}
+      });
+    });
   })();
 
   const newConnectionInput = ConnectionInput.attach({
@@ -1912,7 +1919,7 @@
     let startScreenX = 0, startScreenY = 0;
     // 拖拽开始时的真实外框几何（来自后端 GetWindowRect，物理像素），作为绝对基准
     let startX = 0, startY = 0, startOW = 0, startOH = 0;
-    let rafId = null;
+    let rafId = null, latestDX = 0, latestDY = 0;
 
     // 命中方向：四边 + 四角。cx/cy 为视口内坐标（内容区）。
     function hitDir(cx, cy) {
@@ -1979,9 +1986,9 @@
       });
     }
 
-    function sendResize(dx, dy) {
+    function sendResize() {
       rafId = null;
-      const g = computeGeometry(dx, dy);
+      const g = computeGeometry(latestDX, latestDY);
       winResize(dir, g.x, g.y, g.w, g.h);
     }
 
@@ -1996,7 +2003,7 @@
       }
     });
 
-    // 鼠标标题栏拖动只向 Windows 交接一次。边缘缩放和触控输入保留几何路径。
+    // 鼠标移动/拉伸各向 Windows 交接一次；触控与旧环境保留几何路径。
     let dragging = false;
     let dragStartSX = 0, dragStartSY = 0;
     let dragBaseX = 0, dragBaseY = 0, dragW = 0, dragH = 0;
@@ -2022,12 +2029,26 @@
       activePointer = { target: e.target, id: e.pointerId };
       try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
       if (d) {
-        // ── 边缘缩放（v1.35 逻辑原样恢复：含标题栏顶边/左上/右上热区）──
+        // 四角与四边使用系统 sizing loop，避免高刷新率下逐帧 HTTP/SetWindowPos。
         resizing = true;
         resizeReady = false;
         dir = d;
         startScreenX = e.screenX; startScreenY = e.screenY;
         document.body.classList.add("resizing");
+        if (e.pointerType === "mouse") {
+          activePointer.handoff = true;
+          if (activePointer.target.hasPointerCapture(e.pointerId)) {
+            activePointer.target.releasePointerCapture(e.pointerId);
+          }
+          try {
+            const result = await winHttp("/api/window/resize_start?dir=" + encodeURIComponent(d));
+            if (gesture !== currentGesture) return;
+            if (result.queued) { cancelWindowGesture(); return; }
+          } catch (_) { /* 原生接口不可用时保留几何拉伸。 */ }
+          if (gesture !== currentGesture) return;
+          activePointer.handoff = false;
+          try { activePointer.target.setPointerCapture(e.pointerId); } catch (_) {}
+        }
         try {
           const g = await winGetGeometry();
           if (!resizing || gesture !== currentGesture) return;
@@ -2089,9 +2110,9 @@
         return;
       }
       if (!resizing || !resizeReady) return;
-      const dx = e.screenX - startScreenX;
-      const dy = e.screenY - startScreenY;
-      if (rafId === null) rafId = requestAnimationFrame(() => sendResize(dx, dy));
+      latestDX = e.screenX - startScreenX;
+      latestDY = e.screenY - startScreenY;
+      if (rafId === null) rafId = requestAnimationFrame(sendResize);
     });
 
     function releaseWindowPointer() {

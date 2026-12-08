@@ -31,7 +31,11 @@ class NativeChromeTests(unittest.TestCase):
         self.user.DefWindowProcW.return_value = 29
         self.user.GetDpiForWindow.return_value = 144
         self.user.GetSystemMetricsForDpi.side_effect = lambda i, dpi: {32:6,33:6,92:6}[i]
-        self.user.GetSystemMetrics.side_effect = lambda i: {32:4,33:4,92:4}[i]
+        self.user.GetSystemMetrics.side_effect = lambda i: {23:0,32:4,33:4,92:4}[i]
+        self.user.IsWindowEnabled.return_value = True
+        self.user.GetForegroundWindow.return_value = 101
+        self.user.GetAsyncKeyState.return_value = 0x8000
+        self.user.GetCursorPos.side_effect = self.cursor
         self.work = (-1840, 40, 0, 1080)
         self.area = (-1920, 0, 0, 1080)
         self.posted = []
@@ -57,6 +61,59 @@ class NativeChromeTests(unittest.TestCase):
             r = getattr(m, field)
             r.left, r.top, r.right, r.bottom = coords
         return True
+
+    @staticmethod
+    def cursor(ptr):
+        point = ctypes.cast(ptr, ctypes.POINTER(w.POINT)).contents
+        point.x, point.y = -1240, -80
+        return True
+
+    def test_all_resize_directions_queue_once_without_blocking_request_thread(self):
+        for direction, hit in chrome.RESIZE_HIT.items():
+            with self.subTest(direction=direction):
+                self.user.SendMessageW.reset_mock()
+                self.assertTrue(self.c.start_resize(direction))
+                self.assertFalse(self.c.start_resize(direction))
+                self.user.SendMessageW.assert_not_called()
+                self.posted.pop(0)()
+                self.user.SendMessageW.assert_called_once_with(101, 0x00A1, hit,
+                    (-1240 & 0xffff) | ((-80 & 0xffff) << 16))
+                self.assertFalse(self.c.resize_pending)
+        self.assertEqual(self.c.on_action.call_count, 8)
+
+    def test_resize_rechecks_button_focus_and_window_after_queueing(self):
+        changes = [('GetAsyncKeyState',0), ('GetForegroundWindow',202), ('IsWindow',False),
+                   ('IsWindowEnabled',False), ('IsIconic',True), ('IsZoomed',True)]
+        for name, value in changes:
+            with self.subTest(name=name):
+                self.assertTrue(self.c.start_resize('se'))
+                fn = getattr(self.user,name); previous = fn.return_value; fn.return_value=value
+                self.posted.pop(0)()
+                fn.return_value=previous
+                self.user.SendMessageW.assert_not_called()
+                self.assertFalse(self.c.resize_pending)
+        self.assertTrue(self.c.start_resize('nw'))
+        self.c.enabled=False
+        self.posted.pop(0)()
+        self.user.SendMessageW.assert_not_called()
+
+    def test_resize_honors_swapped_mouse_buttons_and_cancelled_cursor_query(self):
+        self.user.GetSystemMetrics.side_effect = lambda i: 1 if i == 23 else 4
+        self.assertTrue(self.c.start_resize('ne')); self.posted.pop(0)()
+        self.user.GetAsyncKeyState.assert_called_with(0x02)
+        self.user.SendMessageW.reset_mock()
+        self.user.GetCursorPos.side_effect = None
+        self.user.GetCursorPos.return_value = False
+        self.assertTrue(self.c.start_resize('sw')); self.posted.pop(0)()
+        self.user.SendMessageW.assert_not_called()
+
+    def test_resize_invalid_direction_and_failed_queue_allow_fallback(self):
+        self.assertFalse(self.c.start_resize('move'))
+        self.assertFalse(self.c.start_resize(''))
+        self.assertEqual(self.posted,[])
+        self.c.post=Mock(side_effect=RuntimeError('closed'))
+        self.assertFalse(self.c.start_resize('se'))
+        self.assertFalse(self.c.resize_pending)
 
     def test_workarea_on_negative_monitor_with_top_and_left_taskbars(self):
         m = chrome.MinMaxInfo()
