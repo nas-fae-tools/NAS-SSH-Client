@@ -245,7 +245,9 @@ git commit -m "vNNN: 一句话说明"
 
 保留单文件便携版，不新增安装包，不配置、访问或发布 VPS。默认更新源为 `http://192.168.101.41:8788/ssh-client/`；`settings.json` 可用 `lan_update_source` 覆盖为局域网 IPv4 目录，`auto_update_check` 控制启动及每24小时检查。保留其它配置字段。旧 v2.09 没有更新能力，首次必须手动部署 v2.10；此后在「设置」检查、下载、确认「更新并重启」。后台仅提醒，检查失败不影响 SSH。启动后即使未打开设置，也会在发现新版时弹出「发现新版本」，提供「前往更新」和「稍后」；同一程序会话同一版本仅提示一次，关闭自动检查后不自动弹窗。「下载新版」使用与面板明显不同的蓝底白字，悬停、按下、键盘焦点及系统高对比度模式分别适配，不改变其它按钮或主题。
 
-局域网 HTTP 清单必须通过 SSH 客户端独立公钥验签。`source/updater.py` 只含公钥，私钥由发布者在仓库外保管；不得临时换钥、关闭验签或把密码、私钥、NAS 测试凭据入库。清单固定字段 `product/version/package/size/sha256/notes/sig`，签名原文是 UTF-8 无 BOM 紧凑 JSON 数组 `[product,version,package,size,sha256,notes]`，ECDSA P-256/SHA-256，P1363 r‖s 共64字节后 Base64。产品为 `nas-ssh-client`，包路径如 `2.10/NAS-SSH-Client-v2.10.exe`。版本按数字段比较，`2.10` 高于 `2.09`；不做小数或字符串比较。
+局域网 HTTP 清单必须通过 SSH 客户端独立公钥验签。`source/updater.py` 只含公钥，私钥由发布者在仓库外保管；不得临时换钥、关闭验签或把密码、私钥、NAS 测试凭据入库。清单固定字段 `product/version/package/size/sha256/notes/sig`，签名原文是 UTF-8 无 BOM 紧凑 JSON 数组 `[product,version,package,size,sha256,notes]`，ECDSA P-256/SHA-256，P1363 r‖s 共64字节后 Base64。新程序接受 `nas-ssh-client` 与新包名，但在仍支持旧安装的发布阶段，生产 `latest.json` 必须使用旧协议产品 ID 和旧兼容包名；仅保留旧 EXE 附件不足以让旧客户端接受新产品 ID。版本按数字段比较，`2.10` 高于 `2.09`；不做小数或字符串比较。
+
+clean 构建、验证并获得正式发布授权后，使用 `extracted/prepare_named_release.py --exe <NAS-SSH-Client-v版本.exe> --output <尚不存在的暂存目录> --notes <发布说明>`，按既定规则只读定位原签名密钥。它生成同字节的新名称主包与旧名称兼容包，并签署旧协议的 `latest.json`，供新旧客户端共同使用；不上传、不发布、不递增版本。LAN 和匿名分享目录必须同时包含两个文件名，并允许清单中签名的精确包路径；GitHub 也上传两份 EXE 和同一签名清单。历史 rebuild 脚本保留用于回归，不作为更名后的正式发布入口。
 
 下载禁用环境代理及重定向，限制大小与超时，流式写 `.part`，复核长度、SHA-256、PE FileVersion 与产品描述。更新前禁止新增 NAS 请求，等待在途请求完成；快照合并、清理及状态未知、已知 BTRFS 平衡未结束时拒绝交接。手动终端命令无法追踪，用户必须确认已安全完成。更新不会取消或重跑 NAS 命令。
 
