@@ -47,7 +47,7 @@ class PackageTests(unittest.TestCase):
         cls.addClassCleanup(cls.temp.cleanup)
         cls.work = Path(cls.temp.name)
         base_dir = Path(os.environ['V210_OUTPUT_DIR']) if os.environ.get('V210_OUTPUT_DIR') else ROOT.parent / 'outputs/v2.10'
-        cls.base = base_dir / 'ugreen-NAS-SSH-Client-v2.10.exe'
+        cls.base = base_dir / 'NAS-SSH-Client-v2.10.exe'
         cls.base_manifest = base_dir / 'latest.json'
         cls.key = Path(os.environ['V211_SIGNING_KEY'])
         cls.updater = r._load_updater()
@@ -164,7 +164,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(self.signed['size'], len(self.new_bytes))
 
     def test_rejects_signed_base209(self):
-        manifest = dict(self.base_json, version='2.09', package='2.09/ugreen-NAS-SSH-Client-v2.09.exe')
+        manifest = dict(self.base_json, version='2.09', package='2.09/NAS-SSH-Client-v2.09.exe')
         with self.assertRaises(r.RebuildError):
             r.verify_base(self.base, self.signed_file(manifest))
         with self.assertRaises(r.RebuildError):

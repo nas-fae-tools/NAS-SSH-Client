@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'source'))
 MAIN = ROOT / 'source/main.py'
 PUBLIC = ROOT / 'source/public'
 THEMES = {'light', 'dark', 'carbonfox', 'kanagawa', 'rosepine',

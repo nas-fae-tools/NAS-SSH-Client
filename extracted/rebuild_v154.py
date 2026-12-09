@@ -12,8 +12,8 @@ v1.54：工具面板模块化 + 新增「bcache 缓存卸载」模块。
 """
 import os, sys, struct, zlib, re, datetime, types, marshal
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # v1.53 基底
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.54.new.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # v1.53 基底
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.54.new.exe"
 SOURCE_DIR = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-dev-kit\source"
 
 sys.path.insert(0, r"C:\Users\2721\.workbuddy\binaries\python\envs\build611\Lib\site-packages")

@@ -50,7 +50,7 @@ jobs:
           $sxs = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide'
           New-ItemProperty -Path $sxs -Name PreferExternalManifest -PropertyType DWord -Value 1 -Force | Out-Null
           python -B tests/release_upgrade_matrix.py --utf8-locale --manifest "$inputs/latest.json" `
-            --target-exe "$inputs/ugreen-NAS-SSH-Client-v$env:TARGET.exe" --baselines-dir $inputs `
+            --target-exe "$inputs/NAS-SSH-Client-v$env:TARGET.exe" --baselines-dir $inputs `
             --previous-version $env:PREVIOUS --previous-sha256 $env:PREVIOUS_HASH `
             --scratch-dir "$env:RUNNER_TEMP/up" --report "$env:RUNNER_TEMP/upgrade-report.json"
       - name: 保存带包哈希的升级结果
@@ -111,26 +111,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $fixture = "$env:RUNNER_TEMP/ssh-client-fixture"
-          gh release download v2.15 --repo '${{ github.repository }}' --pattern 'ugreen-NAS-SSH-Client-v2.15.exe' --dir $fixture
+          gh release download v2.15 --repo '${{ github.repository }}' --pattern 'NAS-SSH-Client-v2.15.exe' --dir $fixture
           $downloadExitCode = $LASTEXITCODE
           if ($downloadExitCode -ne 0) { exit $downloadExitCode }
-          $base = Join-Path $fixture 'ugreen-NAS-SSH-Client-v2.15.exe'
+          $base = Join-Path $fixture 'NAS-SSH-Client-v2.15.exe'
           $expected = '558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74'
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $base).Hash.ToLowerInvariant() -ne $expected) {
             throw '正式 v2.15 测试基底 SHA256 不匹配，禁止跳过真实基底测试'
           }
           "V215_TEST_BASE=$base" >> $env:GITHUB_ENV
           'SSH_CLIENT_REQUIRE_BASE=1' >> $env:GITHUB_ENV
-          gh release download v2.15.1 --repo '${{ github.repository }}' --pattern 'ugreen-NAS-SSH-Client-v2.15.1.exe' --dir $fixture
+          gh release download v2.15.1 --repo '${{ github.repository }}' --pattern 'NAS-SSH-Client-v2.15.1.exe' --dir $fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $fontBase = Join-Path $fixture 'ugreen-NAS-SSH-Client-v2.15.1.exe'
+          $fontBase = Join-Path $fixture 'NAS-SSH-Client-v2.15.1.exe'
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $fontBase).Hash.ToLowerInvariant() -ne '54f1dfaa934e9c62eea900c67cd27ff2f514785fa120bdacfbd2a6785a5d7fb0') {
             throw '正式 v2.15.1 字体验证基底 SHA256 不匹配'
           }
           "V2151_TEST_BASE=$fontBase" >> $env:GITHUB_ENV
-          gh release download v2.16 --repo '${{ github.repository }}' --pattern 'ugreen-NAS-SSH-Client-v2.16.exe' --dir $fixture
+          gh release download v2.16 --repo '${{ github.repository }}' --pattern 'NAS-SSH-Client-v2.16.exe' --dir $fixture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $workspaceBase = Join-Path $fixture 'ugreen-NAS-SSH-Client-v2.16.exe'
+          $workspaceBase = Join-Path $fixture 'NAS-SSH-Client-v2.16.exe'
           if ((Get-FileHash -Algorithm SHA256 -LiteralPath $workspaceBase).Hash.ToLowerInvariant() -ne '84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773') {
             throw '正式 v2.16 工作台验证基底 SHA256 不匹配'
           }
@@ -148,7 +148,7 @@ jobs:
         id: node-tests
         if: ${{ !cancelled() && steps.python-tests.outcome != 'skipped' }}
         run: |
-          node --test tests/test_startup_update_notice.js tests/test_reconnect_race.js tests/test_stalled_device_browser.js 2>&1 |
+          node --test tests/test_startup_update_notice.js tests/test_reconnect_race.js tests/test_stalled_device_browser.js tests/test_brand_storage.js 2>&1 |
             Tee-Object -FilePath "$env:REGRESSION_OUTPUT_DIR/node-tests.log"
           $testExitCode = $LASTEXITCODE
           "exit_code=$testExitCode" >> $env:GITHUB_OUTPUT

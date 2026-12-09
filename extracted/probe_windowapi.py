@@ -3,7 +3,7 @@ sys.path.insert(0, r"C:/Users/2721/.workbuddy/binaries/python/envs/build611/Lib/
 from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 import tempfile, os, marshal
 
-ar = CArchiveReader(r"C:/Users/2721/Desktop/workbuddy/ugreen-NAS-SSH-Client.exe")
+ar = CArchiveReader(r"C:/Users/2721/Desktop/workbuddy/NAS-SSH-Client.exe")
 pyz_data = ar.extract("PYZ-00.pyz")
 tmp = os.path.join(tempfile.gettempdir(), "probe_main.pyz")
 open(tmp, "wb").write(pyz_data)

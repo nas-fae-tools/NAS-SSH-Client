@@ -24,12 +24,12 @@ BASE_SHA256 = '84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773'
 BASE_FILE_VERSION = '2.16.2026.1029-1651'
 BASE_ENTRIES = 326
 VERSION = '2.18'
-PACKAGE_NAME = f'ugreen-NAS-SSH-Client-v{VERSION}.exe'
+PACKAGE_NAME = f'NAS-SSH-Client-v{VERSION}.exe'
 PUBLIC_FILES = frozenset(('public/index.html', 'public/css/style.css', 'public/js/app.js',
                           'public/js/status.js', 'public/js/device.js'))
 PYZ_SOURCES = frozenset(('share_source', 'ssh_core', 'update_runtime', 'updater', 'utils'))
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
-DEFAULT_NOTES = ('ugreen-NAS-SSH-Client 更新日志 v2.18\n\n'
+DEFAULT_NOTES = ('NAS-SSH-Client 更新日志 v2.18\n\n'
                  '1、SSH 连接中断的排查提示支持复制给客户，也可选中文字复制，提示保留到手动关闭。\n'
                  '2、文件、设备、工具使用紧凑边框按钮，缩小高度与间距，保留整块点击和主题反馈。\n'
                  '3、CPU 与内存合并显示，UPS 紧随其后，移除 UPS 说明段落。\n'

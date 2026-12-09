@@ -187,7 +187,7 @@ def write_report(path, report):
 def preflight(args):
     base = Path(args.base).resolve()
     final = Path(args.expected_package).resolve() if args.expected_package else (
-        base.parent.parent / 'v2.11/ugreen-NAS-SSH-Client-v2.11.exe')
+        base.parent.parent / 'v2.11/NAS-SSH-Client-v2.11.exe')
     report = Path(args.report).absolute()
     if not base.is_file() or not final.is_file():
         raise AssertionError('最终2.10基底或最终2.11包不存在，立即停止，不轮询、不启动GUI')
@@ -226,7 +226,7 @@ def validate(args):
     base_hash, final_hash = frozen.sha(base), frozen.sha(final)
     report.update(base_sha256=base_hash, expected_final_sha256=final_hash)
     process = tracker = api = console = guard = windows = None
-    target = run / 'isolated/ugreen-NAS-SSH-Client.exe'
+    target = run / 'isolated/NAS-SSH-Client.exe'
     data = run / 'appdata/UGREEN/NAS-SSH-Client'
     started = time.monotonic()
     deadline = started + args.deadline

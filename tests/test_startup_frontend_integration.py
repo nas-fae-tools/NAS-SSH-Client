@@ -97,7 +97,7 @@ class StartupFrontendIntegrationTests(unittest.IsolatedAsyncioTestCase):
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
         fields = ['product', 'version', 'package', 'size', 'sha256', 'notes']
         value = dict(product=updater.PRODUCT, version='2.16',
-                     package='2.16/ugreen-NAS-SSH-Client-v2.16.exe', size=123,
+                     package='2.16/NAS-SSH-Client-v2.16.exe', size=123,
                      sha256=hashlib.sha256(b'fixture-not-a-package').hexdigest(),
                      notes='仅用于本地启动更新回归；不提供包，不下载安装。')
         payload = json.dumps([value[k] for k in fields], ensure_ascii=False, separators=(',', ':')).encode()

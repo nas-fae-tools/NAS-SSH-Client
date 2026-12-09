@@ -206,16 +206,16 @@
                     info["sn"] = sn_m.group(1).strip()
                 # slog 的 modelName 是绿联官方型号简称（如 DH2300），最权威，优先作为设备名称
                 if model_m:
-                    info["ugreen_model"] = model_m.group(1).strip()
-                    info["name"] = info["ugreen_model"]
+                    info["vendor_model"] = model_m.group(1).strip()
+                    info["name"] = info["vendor_model"]
                 if name_m and not info["name"]:
                     info["name"] = name_m.group(1).strip()
         except Exception:  # noqa: BLE001
             pass
 
         # 如果仍没有绿联型号简称，从设备型号完整字符串里匹配已知型号列表
-        if not info.get("ugreen_model"):
-            UGREEN_MODELS = (
+        if not info.get("vendor_model"):
+            KNOWN_NAS_MODELS = (
                 "DXP4800", "DXP2800", "DXP480T Plus", "DXP4800 Plus", "DXP6800 Plus",
                 "DXP6800 Pro", "DXP8800", "DXP8800 Plus", "DXP8800 Pro", "DXP6800",
                 "DXP4800S", "DXP4800 Pro", "DXP6800 Ultra", "DXP8800 Ultra", "DXP4800 GT",
@@ -224,9 +224,9 @@
             )
             model_full = info.get("model") or ""
             # 按长度降序，优先匹配最长最具体的型号（如 DX4700+ 先于 DX4700）
-            for cand in sorted(UGREEN_MODELS, key=len, reverse=True):
+            for cand in sorted(KNOWN_NAS_MODELS, key=len, reverse=True):
                 if cand in model_full:
-                    info["ugreen_model"] = cand
+                    info["vendor_model"] = cand
                     # 设备名称也优先用绿联型号简称
                     info["name"] = cand
                     break

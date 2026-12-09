@@ -6,7 +6,7 @@ v1.26 设备信息面板：SSH 断开后不再刷新，保留最后一次正常�
 import os, struct, zlib, re, datetime
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 DST_EXE = SRC_EXE  # 覆盖式更新正式名
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 

@@ -30,7 +30,9 @@ DEFAULT_SOURCE = 'http://192.168.101.41:8788/ssh-client/'
 # SSH 客户端独立产品公钥；私钥仅存发布端，不进入仓库或程序。
 PUBLIC_KEY = ('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBY14t7ZyxHDJ7pedgVlVJuM/'
               '+DlMdHBCQ4MurwWaTOHbg2TOs3dpArSVEOzhX+P2fAJWo7pRAArBig4Nx+GYtg==')
-PRODUCT = 'ugreen-nas-ssh-client'
+PRODUCT = 'nas-ssh-client'
+# 旧签名清单和旧助手交接协议仍须可读；产品公钥与签名原文规则保持一致。
+LEGACY_PRODUCT = 'ugreen-nas-ssh-client'
 PE_PRODUCT = 'NAS SSH Client'
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
@@ -108,11 +110,12 @@ def verify_manifest(manifest: dict, public_key=PUBLIC_KEY) -> dict:
             raise UpdateError('清单过大')
     except (TypeError, UnicodeError) as exc:
         raise UpdateError('清单类型无效') from exc
-    if manifest['product'] != PRODUCT:
+    if manifest['product'] not in (PRODUCT, LEGACY_PRODUCT):
         raise UpdateError('清单产品不匹配')
     version = manifest['version']
     parse_version(version)
-    expected = f'{version}/ugreen-NAS-SSH-Client-v{version}.exe'
+    prefix = 'ugreen-' if manifest['product'] == LEGACY_PRODUCT else ''
+    expected = f'{version}/{prefix}NAS-SSH-Client-v{version}.exe'
     if manifest['package'] != expected:
         raise UpdateError('包路径必须与版本和产品精确匹配')
     if type(manifest['size']) is not int or not 0 < manifest['size'] <= MAX_PACKAGE_BYTES:
@@ -224,7 +227,7 @@ def _cleanup_duplicate_packages(final, manifest) -> None:
     这里只删除「大小 + SHA-256 与当前清单完全一致」的冗余文件，其它内容保守保留。
     """
     try:
-        for cand in final.parent.glob('ugreen-NAS-SSH-Client-*.exe'):
+        for cand in final.parent.glob('NAS-SSH-Client-*.exe'):
             if cand == final or not cand.is_file():
                 continue
             if _matches_manifest(cand, manifest):
@@ -520,7 +523,7 @@ class UpdateClient:
         self.directory.mkdir(parents=True, exist_ok=True)
         # v2.13: 下载包按清单 SHA-256 确定性命名——同一个包永远落在同一文件名上。
         # 重复点击「下载更新」时直接复用已验证的本地包，不再整包重拉、不再堆积随机名副本。
-        name = f'ugreen-NAS-SSH-Client-v{manifest["version"]}-{manifest["sha256"][:32]}.exe'
+        name = f'NAS-SSH-Client-v{manifest["version"]}-{manifest["sha256"][:32]}.exe'
         final = _safe_path(self.directory / name)
         partial = _safe_path(self.directory / (name + '.part'))
         partial.unlink(missing_ok=True)
@@ -899,7 +902,7 @@ def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOUR
     root.mkdir(parents=True, exist_ok=True)
     work = root / ('handoff-' + secrets.token_hex(16))
     work.mkdir()
-    helper = work / 'ugreen-NAS-SSH-Updater.exe'
+    helper = work / 'NAS-SSH-Updater.exe'
     shutil.copyfile(package, helper)
     verify_package(helper, manifest)
     token = secrets.token_hex(32)
@@ -929,7 +932,7 @@ def _validate_job(job_path, *, runtime=True):
     job = _read_json(job_path)
     fields = {'schema', 'product', 'manifest', 'target', 'helper', 'old_hash', 'old_version',
               'processes', 'ready', 'commit', 'health', 'token', 'restart_args', 'source', 'created'}
-    if not isinstance(job, dict) or set(job) != fields or job['schema'] != 1 or job['product'] != PRODUCT:
+    if not isinstance(job, dict) or set(job) != fields or job['schema'] != 1 or job['product'] not in (PRODUCT, LEGACY_PRODUCT):
         raise UpdateError('交接任务格式无效')
     if not isinstance(job['token'], str) or not re.fullmatch('[0-9a-f]{64}', job['token']):
         raise UpdateError('交接 token 无效')
@@ -944,7 +947,8 @@ def _validate_job(job_path, *, runtime=True):
     if (job_path.name != 'job.json' or not re.fullmatch('handoff-[0-9a-f]{32}', work.name)
             or work.parent.name != 'updates' or target.is_relative_to(work)):
         raise UpdateError('交接目录边界无效')
-    for key, name in (('helper', 'ugreen-NAS-SSH-Updater.exe'), ('ready', 'ready.json'),
+    helper_name = 'ugreen-NAS-SSH-Updater.exe' if job['product'] == LEGACY_PRODUCT else 'NAS-SSH-Updater.exe'
+    for key, name in (('helper', helper_name), ('ready', 'ready.json'),
                       ('commit', 'commit.json'), ('health', 'health.json')):
         expected = work / name
         if job[key] != str(expected):
@@ -1197,7 +1201,8 @@ def _helper_log_work(job_path):
         work = path.parent
         if (getattr(sys, 'frozen', False) and path.name == 'job.json'
                 and work.parent.name == 'updates' and re.fullmatch('handoff-[0-9a-f]{32}', work.name)
-                and _safe_path(sys.executable, exists=True) == work / 'ugreen-NAS-SSH-Updater.exe'):
+                and _safe_path(sys.executable, exists=True) in (
+                    work / 'NAS-SSH-Updater.exe', work / 'ugreen-NAS-SSH-Updater.exe')):
             return work
     except (OSError, TypeError, ValueError, UpdateError):
         pass

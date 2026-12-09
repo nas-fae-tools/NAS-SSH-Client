@@ -10,8 +10,8 @@
 import os, sys, struct, zlib
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 SOURCE_DIR = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 
 # 需要替换的 CArchive entry 名 -> 磁盘上的源文件（相对 SOURCE_DIR）

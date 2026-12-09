@@ -24,12 +24,12 @@ BASE_SHA256 = '84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773'
 BASE_FILE_VERSION = '2.16.2026.1029-1651'
 BASE_ENTRIES = 326
 VERSION = '2.19'
-PACKAGE_NAME = f'ugreen-NAS-SSH-Client-v{VERSION}.exe'
+PACKAGE_NAME = f'NAS-SSH-Client-v{VERSION}.exe'
 PUBLIC_FILES = frozenset(('public/index.html', 'public/css/style.css', 'public/js/app.js',
                           'public/js/status.js', 'public/js/device.js'))
 PYZ_SOURCES = frozenset(('share_source', 'ssh_core', 'update_runtime', 'updater', 'utils'))
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
-DEFAULT_NOTES = ('ugreen-NAS-SSH-Client 更新日志 v2.19\n\n'
+DEFAULT_NOTES = ('NAS-SSH-Client 更新日志 v2.19\n\n'
                  '1、文件、设备、工具采用圆角连体页签，滑动选中背景，颜色跟随全部八种皮肤。\n'
                  '2、移除详情区重复的设备名与 IP；切换保留面板状态，并支持减少动态效果设置。\n'
                  '3、停止、重连、删除采用独立按钮：28px 点击区域、15px 图标，保留 13px 分隔区。\n'

@@ -68,7 +68,11 @@ def boot_id():
 
 
 def root_directory(create=False):
-    directory = Path.home() / '.local/state/ugreen-nas-ssh/jobs'
+    directory = Path.home() / '.local/state/nas-ssh-client/jobs'
+    legacy = Path.home() / '.local/state/ugreen-nas-ssh/jobs'
+    # Keep the existing registry in place while old workers are still running.
+    if not directory.exists() and (legacy.exists() or legacy.is_symlink()):
+        directory = legacy
     if directory.is_symlink():
         raise ValueError('任务目录不能是符号链接')
     if create:
@@ -234,7 +238,7 @@ def can_clear(directory, meta):
 
 
 def default_log(meta):
-    return '/tmp/ugreen-ssh-task-' + meta['id'] + '.log'
+    return '/tmp/nas-ssh-task-' + meta['id'] + '.log'
 
 
 def clear_tasks(request):
@@ -251,7 +255,7 @@ def clear_tasks(request):
             continue
         path = Path(meta.get('log_path') or directory / 'output.log')
         removed = False
-        if str(path) == default_log(meta) and not path.is_symlink():
+        if str(path) in (default_log(meta), '/tmp/ugreen-ssh-task-' + meta['id'] + '.log') and not path.is_symlink():
             try:
                 info = path.lstat()
                 identity = meta.get('log_identity')
@@ -336,7 +340,7 @@ def start_task(request):
     if not os.path.isabs(cwd) or not Path(cwd).is_dir():
         raise ValueError('/root 工作目录不存在或无法访问')
     cwd = str(Path(cwd).resolve())
-    log_path = request.get('log_path', '').strip() or '/tmp/ugreen-ssh-task-' + request['id'] + '.log'
+    log_path = request.get('log_path', '').strip() or default_log(request)
     if len(log_path) > 4096 or '\0' in log_path or not os.path.isabs(log_path):
         raise ValueError('日志文件须使用远端绝对路径，默认保存在 /tmp')
     log = Path(log_path)

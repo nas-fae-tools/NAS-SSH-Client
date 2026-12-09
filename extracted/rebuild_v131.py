@@ -14,7 +14,7 @@ import os, struct, zlib, marshal, re, datetime
 from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 from PyInstaller.archive.writers import ZlibArchiveWriter, PYZ_ITEM_MODULE, PYZ_ITEM_PKG, PYZ_ITEM_NSPKG
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 DST_EXE = SRC_EXE
 SOURCE_DIR = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source"
 

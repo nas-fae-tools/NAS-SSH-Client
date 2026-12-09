@@ -40,8 +40,9 @@ const workspaceCode = extract(source,
 const scrollbackCode = extract(source,
   '  // ---------- 终端滚动缓冲（scrollback）滑动条 ----------',
   '  function initSidebarResizer() {');
+const storageCode = extract(source, '  function readStored(storage, key, legacy) {', '  const LS_KEY =');
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const key = (token = 'boot-A', version = '2.10') => `ugreen-update-notice:${token}:${version}`;
+const key = (token = 'boot-A', version = '2.10') => `nas-update-notice:${token}:${version}`;
 const idle = overrides => ({
   token: 'boot-A', current: '2.09', version: '', state: 'idle',
   busy: false, available: false, auto_check_enabled: true,
@@ -221,7 +222,7 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
     initWindowResizer: () => {}, initModalDrag: () => {}, initDelModal: () => {},
     initSidebarResizer: () => {},
   });
-  for (const code of [settingsCode, updateCode, dotCode, statusTextCode, workspaceCode, scrollbackCode, initCode]) {
+  for (const code of [storageCode, settingsCode, updateCode, dotCode, statusTextCode, workspaceCode, scrollbackCode, initCode]) {
     new vm.Script(code, { filename: appPath }).runInContext(context, { timeout: 1000 });
   }
   const run = code => new vm.Script(code).runInContext(context, { timeout: 1000 });

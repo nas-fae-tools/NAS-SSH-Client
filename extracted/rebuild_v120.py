@@ -6,8 +6,8 @@ v1.20 弹窗标题栏支持拖动窗口：以 v1.19 手术版为基底（保留 
 import os, struct, zlib
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\backup\ugreen-NAS-SSH-Client-v1.19-20260825.exe"
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\backup\NAS-SSH-Client-v1.19-20260825.exe"
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 
 COMPRESS_LEVEL = 9

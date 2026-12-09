@@ -249,8 +249,15 @@ const TermMgr = (() => {
     });
 
     // Ctrl + 滚轮缩放终端字体（不缩放整个页面）
-    const FONT_SIZE_KEY = "ugreen-nas-ssh-term-font-size";
-    const savedFont = localStorage.getItem(FONT_SIZE_KEY);
+    const FONT_SIZE_KEY = "nas-ssh-term-font-size";
+    let savedFont = null;
+    try {
+      savedFont = localStorage.getItem(FONT_SIZE_KEY);
+      if (savedFont === null) {
+        savedFont = localStorage.getItem("ugreen-nas-ssh-term-font-size");
+        if (savedFont !== null) localStorage.setItem(FONT_SIZE_KEY, savedFont);
+      }
+    } catch (e) {}
     if (savedFont) {
       const fs = parseInt(savedFont, 10);
       if (fs >= 8 && fs <= 32) term.options.fontSize = fs;

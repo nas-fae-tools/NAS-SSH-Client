@@ -24,12 +24,12 @@ BASE_SHA256 = '84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773'
 BASE_FILE_VERSION = '2.16.2026.1029-1651'
 BASE_ENTRIES = 326
 VERSION = '2.20'
-PACKAGE_NAME = f'ugreen-NAS-SSH-Client-v{VERSION}.exe'
+PACKAGE_NAME = f'NAS-SSH-Client-v{VERSION}.exe'
 PUBLIC_FILES = frozenset(('public/index.html', 'public/css/style.css', 'public/js/app.js',
                           'public/js/status.js', 'public/js/device.js'))
 PYZ_SOURCES = frozenset(('share_source', 'ssh_core', 'update_runtime', 'updater', 'utils'))
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
-DEFAULT_NOTES = 'ugreen-NAS-SSH-Client 更新日志 v2.20\n\n1、SSH 用户名和密码自动忽略首尾空白，保留中间空格；新建、编辑与历史连接统一生效。\n2、移除连接窗口中的私钥和私钥口令输入框，保留已有历史连接的兼容性。\n3、改善 Windows 10 渲染兼容：识别不兼容的旧渲染器，提供 WebView2 修复提示与浏览器回退。\n4、完善八种皮肤的旧版渲染样式回退，修复删除会话后迟到的重连响应导致界面异常。'
+DEFAULT_NOTES = 'NAS-SSH-Client 更新日志 v2.20\n\n1、SSH 用户名和密码自动忽略首尾空白，保留中间空格；新建、编辑与历史连接统一生效。\n2、移除连接窗口中的私钥和私钥口令输入框，保留已有历史连接的兼容性。\n3、改善 Windows 10 渲染兼容：识别不兼容的旧渲染器，提供 WebView2 修复提示与浏览器回退。\n4、完善八种皮肤的旧版渲染样式回退，修复删除会话后迟到的重连响应导致界面异常。'
 
 
 class RebuildError(ValueError):

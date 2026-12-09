@@ -5,23 +5,32 @@ import ctypes
 import os
 import time
 from ctypes import wintypes
+from pathlib import Path
+
+def app_data_dir(environment=None) -> Path:
+    """新安装使用独立产品目录；旧安装继续读取原目录，避免丢失连接和加密配置。"""
+    try:
+        environment = os.environ if environment is None else environment
+        base = environment.get("APPDATA")
+        if base:
+            root = Path(base) / "NAS-SSH-Client"
+            legacy = Path(base) / "UGREEN" / "NAS-SSH-Client"
+        else:
+            root = Path.home() / ".nas-ssh-client"
+            legacy = Path.home() / ".ugreen" / "nas-ssh-client"
+        # 不移动用户数据，也不覆盖两套已经存在的配置；新目录存在时优先使用。
+        directory = legacy if not root.exists() and legacy.is_dir() else root
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+    except Exception:  # noqa: BLE001
+        fallback = Path(environment.get("TEMP", ".")) / "nas-ssh-client"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
 
 def _app_log_dir() -> str:
-    """日志 / 配置文件统一目录：%APPDATA%\\UGREEN\\NAS-SSH-Client（与 settings.json 同目录）。
-
-    这样用户（现场工程师）排障时，日志和配置文件在一起，直接把这一个目录发给研发即可。
-    """
-    try:
-        base = os.environ.get("APPDATA")
-        if base:
-            d = os.path.join(base, "UGREEN", "NAS-SSH-Client")
-        else:
-            # 非 Windows / 未设置时的回退
-            d = os.path.join(os.path.expanduser("~"), ".ugreen", "nas-ssh-client")
-        os.makedirs(d, exist_ok=True)
-        return d
-    except Exception:  # noqa: BLE001
-        return os.environ.get("TEMP", ".")
+    """日志与连接、设置文件共用同一个产品数据目录。"""
+    return str(app_data_dir())
 
 
 # 日志文件与 settings.json / saved_connections.json / theme.json 同目录
@@ -34,7 +43,7 @@ GMEM_MOVEABLE = 0x0002
 def boot_log(msg: str, level: str = "INFO") -> None:
     """把关键阶段写入日志文件（与配置文件同目录），便于排障。
 
-    默认路径：%APPDATA%\\UGREEN\\NAS-SSH-Client\\nas-ssh-client.log
+    默认路径：%APPDATA%\\NAS-SSH-Client\\nas-ssh-client.log；旧安装沿用原数据目录。
     文件超过 2MB 时自动轮转为 .1 备份（仅保留一份历史），避免无限增长。
     """
     try:

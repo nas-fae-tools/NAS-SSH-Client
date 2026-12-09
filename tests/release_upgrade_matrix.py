@@ -248,7 +248,7 @@ def main():
             case = {'from': old, 'mode': mode, 'baseline_sha256': pins[old], 'passed': False}
             report['cases'].append(case)
             print(f'RUN  {old} -> {version} ({mode})', flush=True)
-            path = args.baselines_dir / f'ugreen-NAS-SSH-Client-v{old}.exe'
+            path = args.baselines_dir / f'NAS-SSH-Client-v{old}.exe'
             installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback, args.utf8_locale)
             case.update(passed=True, installed_sha256=installed)
             print(f'PASS {old} -> {version} ({mode})', flush=True)

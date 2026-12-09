@@ -56,7 +56,7 @@ class PublishTests(unittest.TestCase):
     def signed(self, version='2.10', data=None, **changes):
         data = self.data if data is None else data
         value = dict(product=p.u.PRODUCT, version=version,
-                     package=f'{version}/ugreen-NAS-SSH-Client-v{version}.exe',
+                     package=f'{version}/NAS-SSH-Client-v{version}.exe',
                      size=len(data), sha256=hashlib.sha256(data).hexdigest(), notes='局域网测试说明')
         value.update(changes)
         canonical = json.dumps([value[k] for k in rebuild.FIELDS], ensure_ascii=False,
@@ -287,7 +287,7 @@ class PublishTests(unittest.TestCase):
                 self.publish(self.signed(version='2.11'))
         self.assertEqual((self.directory / 'latest.json').read_bytes(), old)
         self.assertFalse(list(self.directory.rglob('*.tmp')))
-        self.assertFalse((self.directory / '2.11/ugreen-NAS-SSH-Client-v2.11.exe').exists())
+        self.assertFalse((self.directory / '2.11/NAS-SSH-Client-v2.11.exe').exists())
 
     def test_readback_failure_does_not_publish(self):
         original = p.u.verify_package
@@ -372,7 +372,7 @@ class RebuildTests(unittest.TestCase):
             path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
                 serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
             manifest = dict(product=p.u.PRODUCT, version='2.10',
-                            package='2.10/ugreen-NAS-SSH-Client-v2.10.exe', size=1,
+                            package='2.10/NAS-SSH-Client-v2.10.exe', size=1,
                             sha256='0' * 64, notes='中文说明')
             with self.assertRaises(rebuild.RebuildError):
                 rebuild._sign(manifest, path, p.u)

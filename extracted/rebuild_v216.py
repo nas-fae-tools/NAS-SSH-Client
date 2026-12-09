@@ -19,9 +19,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 BASE_SHA256 = '54f1dfaa934e9c62eea900c67cd27ff2f514785fa120bdacfbd2a6785a5d7fb0'
 VERSION = '2.16'
-PACKAGE_NAME = f'ugreen-NAS-SSH-Client-v{VERSION}.exe'
+PACKAGE_NAME = f'NAS-SSH-Client-v{VERSION}.exe'
 CSS_ENTRY = r'public\css\style.css'
-DEFAULT_NOTES = ('ugreen-NAS-SSH-Client 更新日志 v2.16\n\n'
+DEFAULT_NOTES = ('NAS-SSH-Client 更新日志 v2.16\n\n'
                  '1、恢复主界面 12–13px 字号层级，缩小连接名称、设备信息和工具栏文字。\n'
                  '2、减轻连接名称与设备数值字重，优化 UPS 说明换行、存储信息和窄窗口布局。\n'
                  '3、保留终端独立字号设置，并包含 v2.15.1 的启动更新提醒修复。')

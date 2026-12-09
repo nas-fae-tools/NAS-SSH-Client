@@ -22,7 +22,7 @@ from rebuild_v210 import (
 # 维护者2026-10-13明确授权测试双版同步启动弹窗；旧基底完整保留在发布备份。
 BASE_SHA256 = '918f95f966d488b78a47b2cb0f47dd195b99544176e57834a0933bef2f004e13'
 VERSION = '2.11'
-PACKAGE_NAME = 'ugreen-NAS-SSH-Client-v2.11.exe'
+PACKAGE_NAME = 'NAS-SSH-Client-v2.11.exe'
 NOTES = '2026-10-14授权双版测试：与同步v2.10功能完全相同，局域网优先，LAN失败回落SSH专用匿名分享并动态发现cn节点。无需NAS登录，保持强签名、同包hash回落和取消保护；包含启动弹窗、下载高亮、成功清bak及失败回滚，仅提升版本标识用于测试在线升级，无VPS。'
 NUMERIC = (2, 11, 2026, 1014)
 

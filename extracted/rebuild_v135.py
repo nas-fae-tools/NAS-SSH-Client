@@ -15,12 +15,12 @@ document.body(bubble) 上监听 mousedown，目标在标题栏内即启动「窗
    .pywebview-drag-region 不一致导致豁免失效，是冲突漏网之鱼）。
 
 以 v1.34 正式 exe 为基底手术替换前端 app.js，等长版本号 patch。
-构建到临时名 ugreen-NAS-SSH-Client.v1.35.new.exe，校验通过后再覆盖正式名。
+构建到临时名 NAS-SSH-Client.v1.35.new.exe，校验通过后再覆盖正式名。
 """
 import os, struct, zlib, re, datetime
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # v1.34 基底（只读）
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.35.new.exe"  # 先构建到临时名
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # v1.34 基底（只读）
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.35.new.exe"  # 先构建到临时名
 SOURCE_DIR = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-dev-kit\source"
 
 import sys

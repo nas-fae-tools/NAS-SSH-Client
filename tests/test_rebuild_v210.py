@@ -26,7 +26,7 @@ class VersionResourceTests(unittest.TestCase):
         from PyInstaller.utils.win32 import versioninfo
         cls.Reader = CArchiveReader
         cls.vi = versioninfo
-        cls.project_base = ROOT / 'base/ugreen-NAS-SSH-Client-v1.34.exe'
+        cls.project_base = ROOT / 'base/NAS-SSH-Client-v1.34.exe'
         cls.original_bytes = cls.project_base.read_bytes()
         cls.original_hash = hashlib.sha256(cls.original_bytes).hexdigest()
 

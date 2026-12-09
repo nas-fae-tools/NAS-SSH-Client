@@ -1,7 +1,7 @@
 import datetime
 from PyInstaller.archive.readers import CArchiveReader
 
-DST = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+DST = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 ar = CArchiveReader(DST)
 app = ar.extract("public\\js\\app.js").decode("utf-8")
 css = ar.extract("public\\css\\style.css").decode("utf-8")

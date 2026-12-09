@@ -81,7 +81,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(op.requests), 2)
 
     def test_verified_manifest_only_head_not_upload(self):
-        manifest = {'version': '2.11', 'package': '2.11/ugreen-NAS-SSH-Client-v2.11.exe'}
+        manifest = {'version': '2.11', 'package': '2.11/NAS-SSH-Client-v2.11.exe'}
         op = Opener([Response(lookup()), Response(b'{}'), Response(code=200)])
         with mock.patch.object(probe.updater, 'verify_manifest', return_value=manifest) as verify:
             result = probe.run_probe(op)

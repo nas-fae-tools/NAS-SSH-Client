@@ -1,6 +1,6 @@
 import sys, struct, zlib
 
-exe = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+exe = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 data = open(exe, "rb").read()
 
 # 找 CArchive magic

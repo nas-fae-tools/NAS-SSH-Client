@@ -24,12 +24,12 @@ BASE_SHA256 = '84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773'
 BASE_FILE_VERSION = '2.16.2026.1029-1651'
 BASE_ENTRIES = 326
 VERSION = '2.17'
-PACKAGE_NAME = f'ugreen-NAS-SSH-Client-v{VERSION}.exe'
+PACKAGE_NAME = f'NAS-SSH-Client-v{VERSION}.exe'
 PUBLIC_FILES = frozenset(('public/index.html', 'public/css/style.css', 'public/js/app.js',
                           'public/js/status.js', 'public/js/device.js'))
 PYZ_SOURCES = frozenset(('share_source', 'ssh_core', 'update_runtime', 'updater', 'utils'))
 ICON_SIZES = (16, 24, 32, 48, 64, 128, 256)
-DEFAULT_NOTES = ('ugreen-NAS-SSH-Client 更新日志 v2.17\n\n'
+DEFAULT_NOTES = ('NAS-SSH-Client 更新日志 v2.17\n\n'
                  '1、优化专注工作台，保留左上角新建连接和右上角设置，服务监控与硬盘健康位于顶部。\n'
                  '2、增强历史连接、终端、文件面板和设备卡片边界，优化窄窗口布局。\n'
                  '3、关闭确认跟随当前主题，保留会话和更新交接保护。\n'

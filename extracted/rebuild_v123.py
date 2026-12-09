@@ -7,8 +7,8 @@ v1.23 设置面板增加「删除连接二次确认」开关：以当前已交�
 import os, struct, zlib, re, datetime
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.23.new.exe"  # 临时新名，避开被占用锁，覆盖阶段再改名回正式名
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.23.new.exe"  # 临时新名，避开被占用锁，覆盖阶段再改名回正式名
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 
 COMPRESS_LEVEL = 9

@@ -58,7 +58,7 @@ class LiteCArchive:
             return raw
 
 if __name__ == "__main__":
-    exe = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+    exe = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
     ar = LiteCArchive(exe)
     print("entries:", len(ar.toc))
     js_entries = [n for n in ar.toc if "app.js" in n or n.endswith(".js")]

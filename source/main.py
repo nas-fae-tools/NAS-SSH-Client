@@ -1,4 +1,4 @@
-"""NAS SSH 客户端 —— 后端服务（aiohttp + asyncssh）+ 原生独立窗口（pywebview）。
+"""NAS-SSH-Client —— 后端服务（aiohttp + asyncssh）+ 原生独立窗口（pywebview）。
 
 启动后在本机监听一个端口运行后端服务，并用 pywebview 把网页 UI 装载进
 一个真正的 Windows 原生独立窗口（非浏览器标签页）；通过 WebSocket 透传
@@ -39,7 +39,7 @@ from remote_decoder import RemoteDecoder, EncryptedTokenStore
 UI_PREVIEW = False
 if UI_PREVIEW:
     # 必须早于 utils/配置模块导入，连日志与 WebView2 数据也与正式版隔离。
-    _preview_base = Path(os.environ.get("APPDATA") or Path.home()) / "UGREEN" / "NAS-SSH-Client-UI-Preview"
+    _preview_base = Path(os.environ.get("APPDATA") or Path.home()) / "NAS-SSH-Client-UI-Preview"
     _preview_base.mkdir(parents=True, exist_ok=True)
     os.environ["APPDATA"] = str(_preview_base / "Roaming")
     os.environ["LOCALAPPDATA"] = str(_preview_base / "Local")
@@ -137,23 +137,10 @@ except Exception:  # noqa: BLE001
 BASE_DIR = Path(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))))
 PUBLIC_DIR = BASE_DIR / "public"
 
-# 保存连接的本地持久化文件：统一放在 %APPDATA%\UGREEN\NAS-SSH-Client\ 下，
-# 避免把配置文件散落到 EXE 所在目录（尤其是桌面）影响整洁。
+# 保存连接和日志共用产品目录；旧安装沿用原目录，不搬动或重加密用户数据。
 def _app_data_dir() -> Path:
-    try:
-        base = os.environ.get("APPDATA")
-        if base:
-            d = Path(base) / "UGREEN" / "NAS-SSH-Client"
-        else:
-            # 非 Windows 或未设置时的回退
-            d = Path.home() / ".ugreen" / "nas-ssh-client"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
-    except Exception:  # noqa: BLE001
-        # 极端情况下退回到临时目录，保证程序可用
-        fallback = Path(os.environ.get("TEMP", ".")) / "ugreen-nas-ssh"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
+    from utils import app_data_dir
+    return app_data_dir(os.environ)
 
 
 SAVED_CONN_FILE = _app_data_dir() / "saved_connections.json"
@@ -418,8 +405,9 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 单实例与窗口激活
 # ---------------------------------------------------------------------------
+# 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS SSH 客户端 · UI 体验版 v2.37" if UI_PREVIEW else "NAS SSH 客户端 · 小王爷开发"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.37" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2281,7 +2269,7 @@ async def api_termsnap_npp_open(request: web.Request) -> web.Response:
     # 导出固定名临时文件
     safe_label = re.sub(r'[\\/:*?"<>|\s]+', "_", label)[:40]
     safe_name = re.sub(r"[^\w.-]", "_", name)[:60]
-    dest = Path(os.environ.get("TEMP", ".")) / f"ugreen-ssh-snapshot-{safe_label}-{safe_name}.txt"
+    dest = Path(os.environ.get("TEMP", ".")) / f"nas-ssh-client-snapshot-{safe_label}-{safe_name}.txt"
     try:
         written = await _snap_read_job(term_snapshot.export_to, SNAP_ROOT, host, name, str(dest))
     except FileNotFoundError:
@@ -3380,7 +3368,7 @@ def _dispatch_close_confirmation(token, count) -> None:
         answer = ctypes.windll.user32.MessageBoxW(
             _get_main_hwnd() or 0,
             f"当前有 {count} 个 SSH 连接仍处于活跃状态，确定要退出吗？",
-            "NAS SSH 客户端",
+            "NAS-SSH-Client",
             0x124,  # MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
         )
     except Exception:  # noqa: BLE001
@@ -3439,7 +3427,7 @@ def _set_app_identity() -> None:
         setter = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
         setter.argtypes = [ctypes.c_wchar_p]
         setter.restype = ctypes.c_long
-        setter("UGREEN.NASSSHClient.Preview" if UI_PREVIEW else "UGREEN.NASSSHClient")
+        setter("NASFAETools.NASSSHClient.Preview" if UI_PREVIEW else "NASFAETools.NASSSHClient")
     except Exception:  # noqa: BLE001
         pass
 
@@ -3537,7 +3525,7 @@ def main() -> None:
         if not ready or not url:
             boot_log(f"服务未能在预期时间内启动（ready={ready}, url={url}, err={err}）")
             detail = err or "可能是安全软件拦截了本地网络监听，或端口 14222-14333 被占用。"
-            alert("NAS SSH 客户端 - 启动失败",
+            alert("NAS-SSH-Client - 启动失败",
                   f"本地服务未能在预期时间内启动。\n{detail}\n请查看日志：{BOOT_LOG}")
             return
         SERVER_URL = url
@@ -3748,7 +3736,7 @@ def main() -> None:
             except Exception:  # noqa: BLE001
                 pass
             boot_log(f"WebView2 不可用，回退浏览器：{e}")
-            alert("NAS SSH 客户端 - 窗口模式不可用",
+            alert("NAS-SSH-Client - 窗口模式不可用",
                   f"无法启用独立窗口（{e}）。\n\n"
                   "将优先使用已安装的 Microsoft Edge / Chrome 临时打开。\n"
                   "请安装或修复 Microsoft Edge WebView2 Runtime，然后重新启动本程序。\n"

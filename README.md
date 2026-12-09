@@ -1,4 +1,8 @@
-# 绿联 NAS SSH 客户端 · 完整开发工程包
+# NAS-SSH-Client · 完整开发工程包
+
+仓库：`nas-fae-tools/NAS-SSH-Client`。程序、构建产物和新发布附件统一使用 `NAS-SSH-Client`；当前正式版本仍为 **2.37**，本次更名不递增版本。
+
+旧客户端兼容：原数据目录、单实例互斥名、签名产品 ID、更新助手名及旧默认日志路径仅在读取旧状态或处理旧更新协议时保留。NAS 自身的 UGOS API、硬件标识和恢复记录路径保持真实值。历史 Release 保留原 EXE 和签名清单，新增的新名称附件为原字节别名；v2.28–v2.30 在此次更名前已有两套不同构建，均按原文件保留。历史二进制内的旧标题不做重签或重建。Windows PE 的 ProductName/FileDescription 沿用 `NAS SSH Client`，确保旧客户端的严格产品验证继续有效。
 
 ## v2.37 窗口拉伸与 MCU 升级提示优化（2026-12-08）
 
@@ -30,7 +34,7 @@
 
 新增远程识别码自动解密，钉钉认证加密保存，支持整段聊天、账号密码及连接串自动识别，新建和编辑连接统一解析，复制 SSH 信息使用解密后的连接串。新增 root 后台任务，固定从 / 切换至 /root 启动，支持自定义日志路径、任务停止和日志路径复制，按设备及会话隔离。修复特殊路径引号，删除命令执行前确认实际命令。单条已结束任务直接清理，批量清理二次确认并高亮按钮；自定义日志保留，NAS 重启后首次访问清理上一轮任务记录。
 
-后台任务记录在 NAS 的 `/root/.local/state/ugreen-nas-ssh/jobs/`，默认日志在 `/tmp/`。重启后的首次访问只清理上一轮记录；手动清理已结束任务会同时清理工具默认日志，自定义日志始终保留。任务启动、停止和清理均绑定当前连接与设备，运行中的任务不能清理。
+新安装的后台任务记录在 NAS 的 `/root/.local/state/nas-ssh-client/jobs/`，旧安装继续使用原注册目录，默认日志在 `/tmp/`。重启后的首次访问只清理上一轮记录；手动清理已结束任务会同时清理工具默认日志，自定义日志始终保留。任务启动、停止和清理均绑定当前连接与设备，运行中的任务不能清理。
 
 本轮经用户实机试用后授权正式发布。沿用原签名密钥与 GitHub、LAN/WAN 更新渠道，使用干净 PyInstaller 全量构建；新增自动解密、聊天识别和后台任务回归纳入 CI。发布验收同时修复健康确认文件出现时的检查竞态，避免成功启动的新版被误回滚。
 
@@ -100,7 +104,7 @@
 - 修复侧栏上下分隔线的鼠标偏移；移除 bcache 卸载入口；三种工具使用统一分层导航，并阻止后台探测覆盖另一模块或会话。
 - 新增暖米白、雾灰、浅青灰，覆盖界面、终端、会话记录及弹窗，共十一款主题。
 
-本版正式版本统一为 2.23，之前本地交付的 2.24–2.26 为未发布测试包。正式构建使用 `source/ugreen-NAS-SSH-Client.spec` 执行 PyInstaller `--clean` 全量构建，逐字节核验包内资源；不使用冻结旧版本的 surgical rebuild 脚本。发布前校验原签名密钥，运行完整源码回归及最终 EXE 资源回归，合并 main 后发布 EXE 与签名 `latest.json`。新增六组前端专项纳入 CI。
+本版正式版本统一为 2.23，之前本地交付的 2.24–2.26 为未发布测试包。正式构建使用 `source/NAS-SSH-Client.spec` 执行 PyInstaller `--clean` 全量构建，逐字节核验包内资源；不使用冻结旧版本的 surgical rebuild 脚本。发布前校验原签名密钥，运行完整源码回归及最终 EXE 资源回归，合并 main 后发布 EXE 与签名 `latest.json`。新增六组前端专项纳入 CI。
 
 ## v2.21 会话卡住修复
 
@@ -141,7 +145,7 @@ SSH 中断时的排查建议支持「复制给客户」，保留到手动关闭�
 
 有活动连接时，退出确认跟随全部八种皮肤，默认聚焦取消，支持 Esc、Tab 与焦点恢复。原生关闭事件异步请求页面确认，一次性凭据防止重复确认；取消不触碰 SSH 会话，已提交的更新仍可正常关窗。页面不可用时保留原生确认回退。
 
-正式构建使用 Python 3.13 + PyInstaller 6.11.1：先运行 `extracted/release_key.py --check`，再执行 `extracted/rebuild_v217.py --base <正式v2.16 EXE> --output <已有目录>/ugreen-NAS-SSH-Client-v2.17.exe --signing-key <检查通过的原私钥路径>`。基底 SHA-256 固定为 `84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773`。仅替换 main、五项前端资产（含设备信息与可复制提示）、图标与版本资源，严格保护其余 320 个归档条目的压缩字节、PYZ、非目标 PE 资源及启动代码。签名构建须来自已提交的干净源码，发布仍走 dev→main PR、GitHub Release 和 NAS/LAN 双源流程。
+正式构建使用 Python 3.13 + PyInstaller 6.11.1：先运行 `extracted/release_key.py --check`，再执行 `extracted/rebuild_v217.py --base <正式v2.16 EXE> --output <已有目录>/NAS-SSH-Client-v2.17.exe --signing-key <检查通过的原私钥路径>`。基底 SHA-256 固定为 `84a454d4521ea35d46367cb7b66fb3807dd77430f1585990decb2482156cc773`。仅替换 main、五项前端资产（含设备信息与可复制提示）、图标与版本资源，严格保护其余 320 个归档条目的压缩字节、PYZ、非目标 PE 资源及启动代码。签名构建须来自已提交的干净源码，发布仍走 dev→main PR、GitHub Release 和 NAS/LAN 双源流程。
 
 `tests/focus_workspace_ui.cjs --app-version 2.17 --update-version 2.18 --output-dir <新证据目录>` 运行实际页面和 xterm 的 14 组工作台回归；可通过 `--public-root <最终EXE提取的public>` 验证包内资源。NAS 与窗口桥接使用隔离模拟，真实窗口及更新/回滚另行运行独立冻结验收。CI 额外下载并校验正式 v2.16，设置 `V216_TEST_BASE`，新构建测试使用临时密钥，不需要生产私钥。
 
@@ -149,7 +153,7 @@ SSH 中断时的排查建议支持「复制给客户」，保留到手动关闭�
 
 以 v2.15.1 为基底，移除主界面统一 14px 覆盖，恢复各组件 12–13px 层级；连接名使用 13px/500，设备数值使用 13px/500，UPS 说明使用 12px/400 与 1.6 行高，存储标题和挂载点使用 12px。缩小连接名与副标题间距。终端字号继续沿用已有独立设置。
 
-`extracted/rebuild_v216.py --base <正式v2.15.1 EXE> --output <已有目录>/ugreen-NAS-SSH-Client-v2.16.exe --signing-key <原发布私钥>` 使用 Python 3.13 + PyInstaller 6.11.1，仅替换 CSS 和 PE 版本资源；基底固定 SHA-256 为 `54f1dfaa934e9c62eea900c67cd27ff2f514785fa120bdacfbd2a6785a5d7fb0`。构建报告记录来源提交，并核对其余 325 个归档条目的原始压缩字节、PYZ 及非版本 PE 资源。签名构建必须使用已提交的干净源码，生成与生产公钥匹配的 `latest.json`；省略密钥仅生成本地验收包。构建不部署、不执行 EXE；正式发布走既有 PR 与双源发布流程。
+`extracted/rebuild_v216.py --base <正式v2.15.1 EXE> --output <已有目录>/NAS-SSH-Client-v2.16.exe --signing-key <原发布私钥>` 使用 Python 3.13 + PyInstaller 6.11.1，仅替换 CSS 和 PE 版本资源；基底固定 SHA-256 为 `54f1dfaa934e9c62eea900c67cd27ff2f514785fa120bdacfbd2a6785a5d7fb0`。构建报告记录来源提交，并核对其余 325 个归档条目的原始压缩字节、PYZ 及非版本 PE 资源。签名构建必须使用已提交的干净源码，生成与生产公钥匹配的 `latest.json`；省略密钥仅生成本地验收包。构建不部署、不执行 EXE；正式发布走既有 PR 与双源发布流程。
 
 向现有匿名分享发布时，给 `publish_lan_v210.py` 传入 `--transaction-directory <公开 data 根外的私有同卷目录>`，锁、临时包、临时清单与旧清单备份均留在该目录，最终包先就位，最后原子切换清单。不得把私有事务目录加入匿名分享范围。
 
@@ -172,18 +176,18 @@ NAS-SSH-Client-dev-kit/
 ├─ extracted/                     ← 手术重建脚本（rebuild_v135~vNNN.py，逐代继承）
 │  └─ _local/       ⚠ 本地专用：含测试机凭据的一次性诊断脚本，git 忽略，严禁入库/外发
 ├─ base/
-│  └─ ugreen-NAS-SSH-Client-v1.34.exe  ← 1407 历史基底 exe（手术重建链源头，只读不更新）
+│  └─ NAS-SSH-Client-v1.34.exe  ← 1407 历史基底 exe（手术重建链源头，只读不更新）
 └─ .workbuddy/      ← WorkBuddy 本地记忆（git 忽略）
 ```
 
-> 正式 exe 与历史版本不在库内：`Desktop\workbuddy\ugreen-NAS-SSH-Client.exe` / `backup\`。
+> 正式 exe 与历史版本不在库内：`Desktop\workbuddy\NAS-SSH-Client.exe` / `backup\`。
 > 每代 rebuild 脚本 `SRC_EXE` 指向**上一版正式 exe**——换机开发时从 GitHub Release 或同事处取最新 exe 作基底。
 
 ---
 
 ## 团队协作与分支规范
 
-**仓库为私有库，仅供内部同事协作。**
+**仓库现为公开仓库。不得提交账号、密码、私钥或内部构建配置。**
 
 ### 分支模型
 
@@ -196,28 +200,28 @@ NAS-SSH-Client-dev-kit/
 ```
 git checkout dev && git pull
 git checkout -b feat/your-feature     # 从 dev 拉个人分支
-# ... 改 source/、新增 rebuild_vNNN.py（复制上一代改版本号与断言）...
+# ... 修改 source/；开发期间保持当前正式版本号 ...
 git commit -m "vNNN: 一句话说明"
 # push 后发 PR → 审核后合入 dev
 ```
 
 ### 铁律（每位协作者必读）
 
-1. **版本号只增不减**：新版本 = 复制上一代 `rebuild_vNNN.py` 改版本号 + 增量断言，版本串等长 patch
-2. **不重新打包**，手术重建；PYZ flag=0 条目绝不压缩；main 在 CArchive 顶层条目
-3. **交付 exe 文件名必须 `ugreen` 开头**（公司安全策略，否则静默秒退）
+1. **版本由维护者决定**：普通开发保持当前正式版本；仅经明确授权合并并发布时递增。
+2. **正式构建使用 clean 全量打包**：在 `source/` 执行 `python -m PyInstaller --clean NAS-SSH-Client.spec`。历史 rebuild 脚本用于重现与回归，不作为新发布入口。
+3. **交付 EXE 使用 `NAS-SSH-Client-v<版本>.exe`**；测试构建加 `-dev-<时间>`，旧名称仅作更新兼容。
 4. **严禁提交任何凭据**（测试机 IP/账号/密码）——一次性诊断脚本放 `extracted/_local/`（git 已忽略）；提交前自查 `git diff --staged | grep -E "Nas|密码|password"`
-5. 每个版本的改动说明写进 rebuild 脚本 docstring（这就是版本日志）
+5. 在 PR 与 Release 说明中记录改动和验证证据。
 
 ---
 
 ## 在新电脑继续开发
 
 1. `git clone` 本仓库（或从 portable 包恢复）。
-2. **取最新基底 exe**：向维护者要最新正式 exe（或 GitHub Release 附件），放到任意路径，下代 rebuild 脚本的 `SRC_EXE` 指向它。
-3. 环境要求：Python 3.13.x + PyInstaller 6.11.1（仅用其 CArchiveReader/Writer）+ Windows/WebView2。
+2. 从 GitHub Release 下载回归测试所需的历史 EXE，按 CI 固定的 SHA-256 校验；全量构建不依赖旧 EXE。
+3. 环境要求：Python 3.13.x + PyInstaller 6.11.1+ Windows/WebView2。
    参考依赖：asyncssh + aiohttp + pywebview 全套（requirements 见下）。
-4. 改 `source/` 后复制最新 `rebuild_vNNN.py` 为新一代，改 `SRC_EXE`/`DST_EXE`/版本号/断言，运行重建。
+4. 修改 `source/` 后运行源码回归，在 `source/` 执行 clean 全量构建，并核验包内资源和版本信息。
 5. 部署三件套：正式 exe → `backup\` 归档 → 工具目录版本归档（8 个上限删最旧）。
 6. **启动验证必须查窗口标题 / /api/version**，不能只看进程存活。
 
@@ -241,11 +245,11 @@ git commit -m "vNNN: 一句话说明"
 
 保留单文件便携版，不新增安装包，不配置、访问或发布 VPS。默认更新源为 `http://192.168.101.41:8788/ssh-client/`；`settings.json` 可用 `lan_update_source` 覆盖为局域网 IPv4 目录，`auto_update_check` 控制启动及每24小时检查。保留其它配置字段。旧 v2.09 没有更新能力，首次必须手动部署 v2.10；此后在「设置」检查、下载、确认「更新并重启」。后台仅提醒，检查失败不影响 SSH。启动后即使未打开设置，也会在发现新版时弹出「发现新版本」，提供「前往更新」和「稍后」；同一程序会话同一版本仅提示一次，关闭自动检查后不自动弹窗。「下载新版」使用与面板明显不同的蓝底白字，悬停、按下、键盘焦点及系统高对比度模式分别适配，不改变其它按钮或主题。
 
-局域网 HTTP 清单必须通过 SSH 客户端独立公钥验签。`source/updater.py` 只含公钥，私钥由发布者在仓库外保管；不得临时换钥、关闭验签或把密码、私钥、NAS 测试凭据入库。清单固定字段 `product/version/package/size/sha256/notes/sig`，签名原文是 UTF-8 无 BOM 紧凑 JSON 数组 `[product,version,package,size,sha256,notes]`，ECDSA P-256/SHA-256，P1363 r‖s 共64字节后 Base64。产品为 `ugreen-nas-ssh-client`，包路径如 `2.10/ugreen-NAS-SSH-Client-v2.10.exe`。版本按数字段比较，`2.10` 高于 `2.09`；不做小数或字符串比较。
+局域网 HTTP 清单必须通过 SSH 客户端独立公钥验签。`source/updater.py` 只含公钥，私钥由发布者在仓库外保管；不得临时换钥、关闭验签或把密码、私钥、NAS 测试凭据入库。清单固定字段 `product/version/package/size/sha256/notes/sig`，签名原文是 UTF-8 无 BOM 紧凑 JSON 数组 `[product,version,package,size,sha256,notes]`，ECDSA P-256/SHA-256，P1363 r‖s 共64字节后 Base64。产品为 `nas-ssh-client`，包路径如 `2.10/NAS-SSH-Client-v2.10.exe`。版本按数字段比较，`2.10` 高于 `2.09`；不做小数或字符串比较。
 
 下载禁用环境代理及重定向，限制大小与超时，流式写 `.part`，复核长度、SHA-256、PE FileVersion 与产品描述。更新前禁止新增 NAS 请求，等待在途请求完成；快照合并、清理及状态未知、已知 BTRFS 平衡未结束时拒绝交接。手动终端命令无法追踪，用户必须确认已安全完成。更新不会取消或重跑 NAS 命令。
 
-独立助手先捕获当前冻结客户端及同文件父进程句柄，再交接就绪；主程序关闭 SSH、等待连接退出并确认配置落盘，提交后正常关窗。助手等待全部旧进程退出才备份与原子替换，重启并验证真实窗口 loaded、版本、完整文件及持续存活。全部健康校验通过后，只清理本次更新生成且旧版哈希/版本一致的 `ugreen-NAS-SSH-Client.exe.<32位随机标识>.bak`（版本文件名形式同样按当前目标精确匹配），不按通配符扫描删除历史备份。清理被占用或身份异常时保留并记录中文日志，不能因此停止已成功运行的新客户端或回滚。失败只结束助手自己启动的新进程树，确认退出后恢复旧 EXE，保留备份与日志，旧版须手动重新打开。无法确认进程树退出则拒绝覆盖回滚。日志在数据目录 `updates/handoff-*/update.log`，旧 EXE 备份位于原 EXE 旁。
+独立助手先捕获当前冻结客户端及同文件父进程句柄，再交接就绪；主程序关闭 SSH、等待连接退出并确认配置落盘，提交后正常关窗。助手等待全部旧进程退出才备份与原子替换，重启并验证真实窗口 loaded、版本、完整文件及持续存活。全部健康校验通过后，只清理本次更新生成且旧版哈希/版本一致的 `NAS-SSH-Client.exe.<32位随机标识>.bak`（版本文件名形式同样按当前目标精确匹配），不按通配符扫描删除历史备份。清理被占用或身份异常时保留并记录中文日志，不能因此停止已成功运行的新客户端或回滚。失败只结束助手自己启动的新进程树，确认退出后恢复旧 EXE，保留备份与日志，旧版须手动重新打开。无法确认进程树退出则拒绝覆盖回滚。日志在数据目录 `updates/handoff-*/update.log`，旧 EXE 备份位于原 EXE 旁。
 
 ### 发布签名与AI/换机接续
 
@@ -254,14 +258,14 @@ git commit -m "vNNN: 一句话说明"
 原发布私钥已在本机**复制（不是移动）**到以下用户固定位置，原件不自动丢弃；原件与安全备份由维护者自行保管。当前副本 ACL 限当前用户和 SYSTEM，后续人工迁移也须保持最小读取权限。
 
 ```text
-Path.home() / '.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem'
-Windows：%USERPROFILE%/.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem
+Path.home() / '.workbuddy/release-keys/nas-ssh-client/update-signing.pem'
+Windows：%USERPROFILE%/.workbuddy/release-keys/nas-ssh-client/update-signing.pem
 ```
 
 此约定跨用户名适用，不写死某个用户的绝对路径；不同用户的 `Path.home()` 不同，**不会自动共享或找到其他账号的文件**。`extracted/release_key.py` 的 `resolve_signing_key(explicit=None)` 按以下顺序只选择一个位置，再只读验证：
 
 1. 显式路径（Python 函数的 `explicit` 或检查 CLI 的 `--signing-key`）。
-2. 环境变量 `UGREEN_SSH_SIGNING_KEY`（自定义原私钥文件路径）。
+2. 环境变量 `NAS_SSH_SIGNING_KEY`（自定义原私钥文件路径）。
 3. 上述当前用户固定路径。
 
 已选择的路径不存在、不可读、格式错误、非 ECDSA P-256 或公钥不匹配时直接失败，**不回落到其它位置**。空的显式路径或空环境变量也视为配置错误。工具使用 `cryptography` 导出 DER SPKI 的 Base64，与通过 `importlib` 读取的 `source/updater.py:PUBLIC_KEY` 严格比较；CLI 不允许指定替代公钥。需先安装 `cryptography` 依赖。
@@ -276,7 +280,7 @@ python -B extracted/release_key.py --check --signing-key '<原发布私钥路径
 成功只打印 `resolved_path` 和 `public_key_sha256`（DER SPKI 公钥的 SHA-256 十六进制指纹），错误不输出私钥内容或底层解析详情。PowerShell 自定义位置示例：
 
 ```powershell
-$env:UGREEN_SSH_SIGNING_KEY = '<原发布私钥路径>'
+$env:NAS_SSH_SIGNING_KEY = '<原发布私钥路径>'
 python -B extracted/release_key.py --check
 ```
 
@@ -359,7 +363,7 @@ python -B tests/release_upgrade_matrix.py --baselines-dir $baselines `
 
 ## 自动回归测试（源码、完整浏览器与真实前后端）
 
-`.github/workflows/ssh-client-regression.yml` 在 dev/main push、PR 及手动触发时使用 **Windows-latest + Python 3.13 + Node 22**。Python 依赖装入 runner 临时 venv，Playwright 及 Chromium 仅装到 runner 临时目录；不使用全局 npm，不需要生产私钥、NAS 凭据或 known_hosts；源码启动测试不依赖历史发布 EXE，不导入 `source/main.py`/pywebview。CI 另使用 runner 内置 `gh release download v2.15`，以仅 `contents: read` 的 `GH_TOKEN=${{ github.token }}` 从当前仓库下载正式产品包 `ugreen-NAS-SSH-Client-v2.15.exe` 到 runner 临时目录，严格核验 SHA-256 `558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74`；这里只读下载产品包，不上传、不发布、不提供生产私钥。依赖见 `tests/requirements-ci.txt`：aiohttp、asyncssh、cryptography、PyInstaller 6.11.1、pefile；GUI 打包运行所需 pywebview 不属于这套源码测试依赖。
+`.github/workflows/ssh-client-regression.yml` 在 dev/main push、PR 及手动触发时使用 **Windows-latest + Python 3.13 + Node 22**。Python 依赖装入 runner 临时 venv，Playwright 及 Chromium 仅装到 runner 临时目录；不使用全局 npm，不需要生产私钥、NAS 凭据或 known_hosts；源码启动测试不依赖历史发布 EXE，不导入 `source/main.py`/pywebview。CI 另使用 runner 内置 `gh release download v2.15`，以仅 `contents: read` 的 `GH_TOKEN=${{ github.token }}` 从当前仓库下载正式产品包 `NAS-SSH-Client-v2.15.exe` 到 runner 临时目录，严格核验 SHA-256 `558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74`；这里只读下载产品包，不上传、不发布、不提供生产私钥。依赖见 `tests/requirements-ci.txt`：aiohttp、asyncssh、cryptography、PyInstaller 6.11.1、pefile；GUI 打包运行所需 pywebview 不属于这套源码测试依赖。
 
 测试层次与边界：
 
@@ -401,7 +405,7 @@ node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_D
    node tests/startup_browser_regression.cjs --legacy-exe '<已有正式2.14 EXE>' --output-dir '<新的证据目录>'
    ```
 
-3. 现有 `test_rebuild_v211.PackageTests` 需要显式 `V211_SIGNING_KEY` 及真实生产包，普通 CI 会 skip；不为消除 skip 提供生产私钥。现有符号链接权限测试按平台权限可 skip。`test_rebuild_v210` 的静态 PE 测试仍使用仓库已有 `base/` 素材，但新启动测试不依赖它。`test_rebuild_v2151` 本地未设置强制标记且无素材时才可如实 skip，默认位置为 `../outputs/v215-final/ugreen-NAS-SSH-Client-v2.15.exe`，可用 `V215_TEST_BASE` 指定；已存在但哈希不符始终失败，CI 不允许缺素材 skip。
+3. 现有 `test_rebuild_v211.PackageTests` 需要显式 `V211_SIGNING_KEY` 及真实生产包，普通 CI 会 skip；不为消除 skip 提供生产私钥。现有符号链接权限测试按平台权限可 skip。`test_rebuild_v210` 的静态 PE 测试仍使用仓库已有 `base/` 素材，但新启动测试不依赖它。`test_rebuild_v2151` 本地未设置强制标记且无素材时才可如实 skip，默认位置为 `../outputs/v215-final/NAS-SSH-Client-v2.15.exe`，可用 `V215_TEST_BASE` 指定；已存在但哈希不符始终失败，CI 不允许缺素材 skip。
 4. `verify_frozen_update.py` / `verify_share_frozen_update.py` 属于独立冻结 EXE/真实桌面/发布源验收，不在无凭据 CI 内运行；本套通过不等同于真实 EXE、NAS/LAN/WAN 更新、下载、交接、回滚或发布验收通过。
 
 报告包含浏览器 API 响应时间线、页面异常、资源哈希、弹窗次数、停止轮询计数、跳过项及隔离违规；一体测试另存后端真实请求/状态和清理结果。成功与失败均保留 JSON、截图（浏览器已启动时）、stdout/stderr。Actions 使用 `upload-artifact` 的 `if: always()` 上传全部证据与 Python/Node 日志；各测试步骤管道后立即捕获 `$LASTEXITCODE` 并写入 `GITHUB_OUTPUT` 的 `exit_code`，以原始退出码退出，不使用 `continue-on-error` 将失败显示为成功；后续测试仍收集结果。最后 summary 同时检查各步骤 outcome 和退出码严格为 `0`，缺失、跳过或任一非零均使 job 失败，不能以其余步骤通过覆盖。

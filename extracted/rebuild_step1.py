@@ -6,8 +6,8 @@ import os, sys, zlib, shutil
 from PyInstaller.archive.readers import CArchiveReader
 from PyInstaller.archive.writers import CArchiveWriter
 
-SRC_EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client-1407fix-20260823-1748.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-1407fix-20260823-1748.exe"
 TEMP_DIR = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\extracted\rebuild_1407"
 NEW_CSS = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public\css\style.css"  # 1407 原版
 

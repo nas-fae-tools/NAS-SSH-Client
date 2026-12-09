@@ -448,10 +448,10 @@ class WindowIconTests(unittest.TestCase):
 
     def test_preview_and_production_have_separate_app_identity(self):
         self.env['_set_app_identity']()
-        self.shell.SetCurrentProcessExplicitAppUserModelID.assert_called_with('UGREEN.NASSSHClient')
+        self.shell.SetCurrentProcessExplicitAppUserModelID.assert_called_with('NASFAETools.NASSSHClient')
         self.env['UI_PREVIEW'] = True
         self.env['_set_app_identity']()
-        self.shell.SetCurrentProcessExplicitAppUserModelID.assert_called_with('UGREEN.NASSSHClient.Preview')
+        self.shell.SetCurrentProcessExplicitAppUserModelID.assert_called_with('NASFAETools.NASSSHClient.Preview')
 
     def test_non_windows_skips_native_calls(self):
         self.env['os'] = SimpleNamespace(name='posix')
