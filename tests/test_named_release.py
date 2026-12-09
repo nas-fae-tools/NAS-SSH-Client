@@ -1,4 +1,4 @@
-"""Future release staging keeps the wire contract expected by old installations."""
+"""New release staging must not recreate obsolete program names or manifests."""
 import base64
 import json
 from pathlib import Path
@@ -36,18 +36,26 @@ class NamedReleaseTests(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def test_signed_manifest_uses_legacy_wire_identity_and_identical_new_primary(self):
+    def test_signed_manifest_and_only_executable_use_new_identity(self):
         output = self.root / 'stage'
         manifest = release.prepare(self.exe, output, 'fixture notes')
-        self.assertEqual(manifest['product'], release.updater.LEGACY_PRODUCT)
-        self.assertEqual(manifest['package'], '2.37/ugreen-NAS-SSH-Client-v2.37.exe')
+        self.assertEqual(manifest['product'], release.updater.PRODUCT)
+        self.assertEqual(manifest['package'], '2.37/NAS-SSH-Client-v2.37.exe')
         self.assertEqual((output / '2.37/NAS-SSH-Client-v2.37.exe').read_bytes(), fixture.DATA)
-        self.assertEqual((output / manifest['package']).read_bytes(), fixture.DATA)
+        self.assertEqual([path.relative_to(output).as_posix() for path in output.rglob('*.exe')],
+                         [manifest['package']])
+        self.assertFalse(any('ugreen' in path.name.casefold() for path in output.rglob('*')))
         self.assertEqual(json.loads((output / 'latest.json').read_text(encoding='utf-8')), manifest)
-        # Pin the old wire identity independently of the renamed display identity.
-        self.assertEqual(manifest['product'], 'ugreen-nas-ssh-client')
+        self.assertEqual(manifest['product'], 'nas-ssh-client')
         self.assertEqual(len(base64.b64decode(manifest['sig'], validate=True)), 64)
         fixture.u.verify_manifest(manifest, fixture.PUBLIC)
+
+    def test_old_program_name_is_rejected_before_staging(self):
+        old = self.exe.rename(self.root / 'UGREEN-NAS-SSH-Client-v2.37.exe')
+        output = self.root / 'stage'
+        with self.assertRaises(ValueError):
+            release.prepare(old, output, 'fixture')
+        self.assertFalse(output.exists())
 
     def test_existing_stage_and_dev_named_inputs_are_rejected_without_overwrite(self):
         output = self.root / 'stage'

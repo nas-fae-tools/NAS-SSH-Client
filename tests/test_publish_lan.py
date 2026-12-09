@@ -80,6 +80,42 @@ class PublishTests(unittest.TestCase):
         p.u.verify_package(result['package'], self.value, self.public)
         self.assertFalse(list(self.directory.rglob('*.tmp')))
 
+    def test_legacy_incoming_manifest_rejected_before_destination_writes(self):
+        legacy = self.signed(product=p.u.LEGACY_PRODUCT,
+                             package='2.10/ugreen-NAS-SSH-Client-v2.10.exe')
+        p.u.verify_manifest(legacy, self.public)
+        with self.assertRaisesRegex(p.PublishError, '新发布'):
+            self.publish(legacy)
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_obsolete_input_name_is_rejected_case_insensitively(self):
+        self.package = self.package.rename(self.root / 'UGREEN-NAS-SSH-Client-v2.10.exe')
+        with self.assertRaisesRegex(p.PublishError, '新发布'):
+            self.publish()
+        self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_new_publication_preserves_existing_legacy_package_and_manifest(self):
+        legacy = self.signed(product=p.u.LEGACY_PRODUCT,
+                             package='2.10/ugreen-NAS-SSH-Client-v2.10.exe')
+        old_package = self.directory / legacy['package']
+        old_package.parent.mkdir()
+        old_package.write_bytes(self.data)
+        old_bytes = p.u._json_bytes(legacy)
+        old_manifest = old_package.parent / 'latest.json'
+        old_manifest.write_bytes(old_bytes)
+        (self.directory / 'latest.json').write_bytes(old_bytes)
+        self.package = self.root / 'input-2.11.exe'
+        self.package.write_bytes(self.data)
+        incoming = self.signed(version='2.11')
+        result = self.publish(incoming)
+        self.assertTrue(result['latest_changed'])
+        self.assertEqual(json.loads(Path(result['latest']).read_bytes()), incoming)
+        self.assertEqual(old_package.read_bytes(), self.data)
+        self.assertEqual(old_manifest.read_bytes(), old_bytes)
+        backups = list(self.directory.glob('latest.2.10.*.bak.json'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_bytes(), old_bytes)
+
     def test_private_transaction_keeps_lock_staging_and_backup_outside_public_root(self):
         private = self.root / 'private-2.11'
         private.mkdir()

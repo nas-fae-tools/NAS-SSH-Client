@@ -1,4 +1,4 @@
-"""Stage a new-name EXE and its legacy-compatible signed update payload; never publish."""
+"""Stage only a NAS-SSH-Client EXE and its signed update payload; never publish."""
 from __future__ import annotations
 
 import argparse
@@ -29,11 +29,9 @@ def prepare(executable, output, notes, signing_key=None):
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, utils
     key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
-    # The signed wire identity must remain old while old installed clients are supported.
-    legacy_name = 'ugreen-' + name
     digest = hashlib.sha256(executable.read_bytes()).hexdigest()
-    manifest = dict(product=updater.LEGACY_PRODUCT, version=version,
-                    package=f'{version}/{legacy_name}', size=executable.stat().st_size,
+    manifest = dict(product=updater.PRODUCT, version=version,
+                    package=f'{version}/{name}', size=executable.stat().st_size,
                     sha256=digest, notes=notes)
     signature = key.sign(updater._json_bytes([manifest[k] for k in updater._FIELDS]), ec.ECDSA(hashes.SHA256()))
     r, s = utils.decode_dss_signature(signature)
@@ -43,11 +41,9 @@ def prepare(executable, output, notes, signing_key=None):
     output.mkdir(parents=False)
     directory = output / version
     directory.mkdir()
-    primary, compatible = directory / name, directory / legacy_name
+    primary = directory / name
     shutil.copyfile(executable, primary)
-    shutil.copyfile(executable, compatible)
-    for path in (primary, compatible):
-        updater.verify_package(path, manifest)
+    updater.verify_package(primary, manifest)
     (output / 'latest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
     return manifest
 
