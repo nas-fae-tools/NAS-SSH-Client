@@ -39,6 +39,28 @@ def migration_required(updater, old, manifest, accepted):
     return boundary
 
 
+def visible_client_window(tree):
+    """Earlier releases predate the native window log markers used below."""
+    if os.name != 'nt':
+        return False
+    owners = set(tree.members())
+    visible = []
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    def visit(window, _):
+        process = wintypes.DWORD()
+        user.GetWindowThreadProcessId(window, ctypes.byref(process))
+        if process.value in owners and user.IsWindowVisible(window):
+            visible.append(window)
+        return True
+    if not user.EnumWindows(callback_type(visit), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return bool(visible)
+
+
 def exercise_manual(api, tree, data, target, manifest, source):
     """A manually replaced exact release must load the existing profile normally."""
     wait_for('手动升级后启动', lambda: api.request('/api/version').get('short') == 'v' + manifest['version'], tree, 60)
@@ -102,7 +124,7 @@ def exercise(updater, api, tree, process, data, target, old, manifest, source, r
         return any(marker in log for marker in (
             '已启用 Windows 原生窗口过渡与工作区最大化',
             '已安装任务栏最小化/还原钩子', '安装任务栏最小化钩子失败',
-        ))
+        )) or visible_client_window(tree)
 
     wait_for('旧版启动', lambda: version_is(old), tree, 60)
     wait_for('旧版窗口加载', loaded, tree, 60)

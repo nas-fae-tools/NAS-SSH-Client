@@ -47,6 +47,18 @@ class HandoffBrandTests(unittest.TestCase):
             u.write_health(self.job['health'], self.job['token'], '2.10.2026.106-1737')
         self.assertTrue(u._marker(self.job['health'], self.job['token'], '2.10'))
 
+    def test_compact_historical_pe_version_can_handoff_without_allowing_downgrade(self):
+        self.legacy_job()
+        self.job.update(old_version='2.12.20261015-1014', manifest=signed(version='2.38',
+            product=u.LEGACY_PRODUCT, package='2.38/ugreen-NAS-SSH-Client-v2.38.exe'))
+        u._write_json(self.job_path, self.job)
+        self.assertEqual(u._validate_job(self.job_path, runtime=False)['old_version'], '2.12.20261015-1014')
+        for old in ('2.38.20261211-1234', '2.39.20261211-1234', '2.12.20260229-1234'):
+            self.job['old_version'] = old
+            u._write_json(self.job_path, self.job)
+            with self.subTest(old=old), self.assertRaises(u.UpdateError):
+                u._validate_job(self.job_path, runtime=False)
+
     def test_product_and_helper_name_cannot_be_crossed(self):
         self.legacy_job()
         self.job['product'] = u.PRODUCT

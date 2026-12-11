@@ -303,16 +303,17 @@ def _pe_short(version: str) -> tuple[int, ...]:
         raise UpdateError('PE FileVersion 格式无效')
     # 旧版：major.minor.YYYY.MDD[-HHMM]，年份绝不能当作 patch。
     legacy = re.fullmatch(r'([0-9]{1,5}\.[0-9]{1,5})\.([0-9]{4})\.([0-9]{3,4})(?:-([0-9]{4}))?', version)
-    # 新 patch：major.minor.patch.YYYYMMDD-HHMM，不接受两种日期格式混用。
-    patch = re.fullmatch(r'([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})\.([0-9]{8})-([0-9]{4})', version)
+    # v2.12–v2.14 also used major.minor.YYYYMMDD-HHMM. Both dated
+    # forms validate the full calendar/time; the date is never a version segment.
+    dated = re.fullmatch(r'([0-9]{1,5}\.[0-9]{1,5}(?:\.[0-9]{1,5})?)\.([0-9]{8})-([0-9]{4})', version)
     try:
         if legacy:
             short, year, month_day, clock = legacy.groups()
             day, clock = month_day.zfill(4), clock or '0000'
             datetime(int(year), int(day[:2]), int(day[2:]), int(clock[:2]), int(clock[2:]))
             return parse_version(short)
-        if patch:
-            short, day, clock = patch.groups()
+        if dated:
+            short, day, clock = dated.groups()
             datetime(int(day[:4]), int(day[4:6]), int(day[6:]), int(clock[:2]), int(clock[2:]))
             return parse_version(short)
         return parse_version(version)
