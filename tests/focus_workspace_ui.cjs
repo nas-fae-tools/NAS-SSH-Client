@@ -950,9 +950,15 @@ async function main() {
       assert.match(await page.locator('#device-info').innerText(), /DXP8800 Plus/);
       assert.match(await page.locator('.dev-resources').innerText(), /Intel Core i5[\s\S]*12 %[\s\S]*4.20 GB \/ 15.40 GB/);
       assert.equal(await page.locator('.dev-ups').innerText(), 'UPS\n连接状态\n未连接');
-      const resourceBox = await page.locator('.dev-resources').boundingBox();
-      const upsBox = await page.locator('.dev-ups').boundingBox();
-      const storageBox = await page.locator('.dev-card').filter({ hasText: '存储空间' }).boundingBox();
+      // A device refresh can replace the cards between separate protocol calls.
+      // Wait for a complete visible render and capture all rectangles atomically.
+      const boxes = await page.waitForFunction(() => {
+        const nodes = [document.querySelector('.dev-resources'), document.querySelector('.dev-ups'),
+          [...document.querySelectorAll('.dev-card')].find(e => e.textContent.includes('存储空间'))];
+        if (nodes.some(e => !e || !e.getClientRects().length)) return false;
+        return nodes.map(e => ({ y: e.getBoundingClientRect().y, height: e.getBoundingClientRect().height }));
+      });
+      const [resourceBox, upsBox, storageBox] = await boxes.jsonValue();
       assert.ok(resourceBox.y + resourceBox.height <= upsBox.y && upsBox.y + upsBox.height <= storageBox.y,
         'CPU and memory must share a card, followed immediately by UPS then storage');
       for (const state of [

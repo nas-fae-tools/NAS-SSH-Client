@@ -357,12 +357,14 @@
     });
     let layoutTimer = null;
     window.addEventListener("resize", () => {
-      // Keep terminal cells stable during a stream of native sizing events.
-      // Reflow once when the edge/corner settles, including keyboard sizing.
+      // Panel widths must follow the viewport immediately. Delaying them can wrap
+      // sidebar headings in the middle of a drag and move the handle off the pointer.
+      try { applyUiSettings(); } catch (e) {}
+      // Keep terminal cells stable; only the expensive terminal reflow is deferred.
       clearTimeout(layoutTimer);
       layoutTimer = setTimeout(() => {
         layoutTimer = null;
-        try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {}
+        try { TermMgr.refitAll(); } catch (e) {}
       }, 100);
     });
   })();
