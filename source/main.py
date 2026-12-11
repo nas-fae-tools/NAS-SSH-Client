@@ -407,7 +407,7 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.38" if UI_PREVIEW else "NAS-SSH-Client"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.39" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2879,7 +2879,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.38",
+                "auto_check_enabled": False, "current_version": "2.39",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
