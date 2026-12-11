@@ -102,6 +102,27 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         s.conn.run.return_value = SimpleNamespace(returncode=1, stdout='', stderr='sudo denied')
         self.assertFalse((await s.btdu_install('/volume1'))['ok'])
 
+    async def test_home_mounts_are_omitted_without_hiding_storage_volumes(self):
+        s = self.session()
+        s._sudo_run.return_value.stdout = json.dumps({'filesystems': [
+            {'target': '/home', 'fstype': 'btrfs', 'children': [
+                {'target': '/volume5', 'fstype': 'btrfs'},
+                {'target': '/home/user', 'fstype': 'btrfs'}]},
+            {'target': '/home/', 'fstype': 'btrfs'},
+            {'target': '/volume5', 'fstype': 'btrfs'},
+            {'target': '/volume5/home', 'fstype': 'btrfs'},
+            {'target': '/volume6', 'fstype': 'ext4'}]})
+        self.assertEqual((await s.btdu_info())['mounts'], ['/volume5', '/volume5/home'])
+
+    async def test_stale_home_selection_is_rejected_before_upload(self):
+        s = self.session()
+        s._sudo_run.return_value.stdout = json.dumps({'filesystems': [
+            {'target': '/home', 'fstype': 'btrfs'},
+            {'target': '/volume5', 'fstype': 'btrfs'}]})
+        result = await s.btdu_install('/home')
+        self.assertFalse(result['ok'])
+        s.conn.run.assert_not_awaited()
+
     async def test_verified_existing_tool_is_reused_without_upload(self):
         for arch in btdu_tool.ASSETS:
             s = self.session(arch)

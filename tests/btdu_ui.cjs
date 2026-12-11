@@ -59,11 +59,13 @@ const report={checks:[]};
   await p.locator('#toasts .toast[data-title="已存在工具，无需重复注入"]').waitFor({state:'hidden',timeout:5000});
   report.checks.push('Automatic detection, no command preview, clipboard quoting, existing-tool notice and independent per-session selection');
 
-  mounts['fixture-a']=['/volume4'];await open();assert.equal(await p.locator('#btdu-mount').inputValue(),'/volume4','Removed mount cannot remain selected');
+  mounts['fixture-a']=['/home','/volume4'];await open();await p.locator('#btdu-mount').selectOption('/home');
+  mounts['fixture-a']=['/volume4'];await open();assert.equal(await p.locator('#btdu-mount').inputValue(),'/volume4','Filtered home selection must fall back to an available volume');
+  assert.equal(await p.locator('#btdu-mount option[value="/home"]').count(),0);
   await p.locator('#btdu-copy').click();assert.equal(await p.evaluate(()=>window.__btduClipboard),'/root/btdu-static-x86_64 /volume4');
   await p.evaluate(()=>{window.__originalBtduCopy=Status.copyText;Status.copyText=async()=>false;});
   await p.locator('#btdu-copy').click();await toast('复制失败');await p.evaluate(()=>Status.copyText=window.__originalBtduCopy);
-  report.checks.push('Changed mount validation and clipboard failure');
+  report.checks.push('Filtered home selection falls back to a storage volume; changed mount validation and clipboard failure');
 
   await select('fixture-b');mounts['fixture-b']=[];await open();
   assert(await p.locator('#btdu-mount').isDisabled());assert(await p.locator('#btdu-copy').isDisabled());assert(!(await p.locator('#btdu-install').isDisabled()));

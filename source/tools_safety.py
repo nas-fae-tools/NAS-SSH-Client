@@ -116,7 +116,10 @@ class StorageTools:
         def visit(rows):
             for row in rows:
                 target = row.get("target", "")
-                if row.get("fstype") == "btrfs" and target.startswith("/") and not any(ord(c) < 32 for c in target):
+                # The personal directory is also covered by its storage volume.
+                normalized = posixpath.normpath(target)
+                home = normalized == "/home" or normalized.startswith("/home/")
+                if row.get("fstype") == "btrfs" and target.startswith("/") and not home and not any(ord(c) < 32 for c in target):
                     mounts.append(target)
                 visit(row.get("children", []))
         visit(json.loads(raw or '{}').get("filesystems", []))
