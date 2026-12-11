@@ -132,6 +132,9 @@ class StorageTools:
             return info
         if mount and mount not in info["mounts"]:
             raise ValueError("目标不是当前已挂载的 BTRFS 文件系统，请重新检测")
+        if info["installed"]:
+            return {**info, "already_installed": True, "command": q(info["path"]) + " " + q(mount) if mount else "",
+                    "msg": "已存在工具，无需重复注入"}
         _, data = btdu_tool.asset(info["architecture"])
         script, payload = btdu_tool.transfer(info, data)
         check_connection(self)
@@ -140,8 +143,8 @@ class StorageTools:
         check_connection(self)
         if result.returncode != 0 or _without_home_warning(result.stdout).strip() != info["sha256"]:
             raise RuntimeError("btdu 注入未获确认，请重新检测，并检查 sudo 权限、/root 空间及连接。" + (result.stderr or "")[-1000:])
-        return {**info, "ok": True, "installed": True, "command": q(info["path"]) + " " + q(mount) if mount else "",
-                "msg": "btdu 已注入 /root 并校验通过。请复制命令，在 root 终端中执行。"}
+        return {**info, "ok": True, "installed": True, "already_installed": False,
+                "command": q(info["path"]) + " " + q(mount) if mount else "", "msg": "注入成功"}
 
     async def _tool_run(self, command):
         check_connection(self)

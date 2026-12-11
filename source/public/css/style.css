@@ -1014,8 +1014,6 @@ button, input, select, textarea { font-family: inherit; }
 .tool-row select, .tool-row input { flex: 1; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--input-bg); color: var(--text); font-size: 13px; }
 .tool-info { font-size: 12px; color: var(--muted); line-height: 1.7; background: var(--hover); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; }
 .tool-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.btdu-form .tool-info p { margin: 6px 0; overflow-wrap: anywhere; }
-.btdu-command { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 Consolas, monospace; }
 .tool-result { margin-top: 6px; }
 .result-msg { font-weight: 600; padding: 8px 10px; border-radius: 7px; }
 .result-msg.ok { color: var(--ok); background: #f0fdf4; border: 1px solid #bbf7d0; }
@@ -1217,6 +1215,29 @@ select.theme-select { max-width: 100%; }
 #body-tool .tool-row select, #body-tool .tool-row input { flex: none; width: 100%; min-width: 0; }
 #body-tool .tool-module-card { width: 100%; font: inherit; text-align: left; color: var(--text); }
 #body-tool .tool-actions > .btn:not(.ibtn) { flex: 1 1 160px; white-space: normal; }
+/* BTRFS 使用分析：选卷卡片 + 纵向操作，技术信息保留在状态中。 */
+#body-tool.btdu-view .tool-header { padding: 16px 16px 20px; border-bottom: 0; background: transparent; }
+#body-tool.btdu-view .tool-back { width: auto; justify-content: flex-start; min-height: 28px; margin: 0 0 16px; padding: 0; border-color: transparent; background: transparent; color: var(--muted); font-size: 12px; font-weight: 400; }
+#body-tool.btdu-view .tool-back:hover { color: var(--text); }
+#body-tool.btdu-view #tool-title { font-size: 17px; }
+#body-tool.btdu-view .tool-body { padding: 0 16px 16px; }
+#body-tool.btdu-view .btdu-form { gap: 18px; margin: 0; min-width: 0; }
+.btdu-volume-card { min-width: 0; padding: 15px 14px; border: 1px solid var(--border); border-radius: 11px; background: var(--hover); }
+.btdu-volume-head { display: flex; align-items: center; gap: 10px; margin-bottom: 13px; }
+.btdu-volume-head label { font-size: 13px; font-weight: 500; color: var(--text); }
+.btdu-form svg { flex-shrink: 0; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.btdu-volume-icon { display: flex; align-items: center; justify-content: center; width: 33px; height: 33px; flex-shrink: 0; border: 1px solid var(--focus-accent, var(--primary)); border-radius: 8px; background: var(--focus-soft, var(--sel-bg)); color: var(--focus-accent, var(--primary)); }
+.btdu-volume-icon svg { width: 19px; height: 19px; }
+#body-tool.btdu-view #btdu-mount { display: block; width: 100%; min-width: 0; height: 43px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--input-bg); color: var(--text); font: 14px Consolas, "Microsoft YaHei UI", monospace; }
+#btdu-volume-note { margin: 10px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.btdu-actions { display: flex; flex-direction: column; gap: 10px; }
+.btdu-actions .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 40px; font-size: 13px; font-weight: 500; }
+#body-tool.btdu-view #btdu-copy { min-height: 42px; background: var(--focus-accent, var(--primary)); border-color: var(--focus-accent, var(--primary)); color: #fff; font-weight: 600; }
+/* 深色主题的成功色较亮，配深字；浅色主题配白字。 */
+:is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) #body-tool.btdu-view #btdu-copy { color: #092015; }
+.btdu-actions .btn:disabled, #btdu-mount:disabled { cursor: not-allowed; opacity: .55; }
+.btdu-actions .btn:not(:disabled):hover { filter: brightness(1.08); }
+#body-tool.btdu-view :is(.tool-back, #btdu-mount, .btdu-actions .btn):focus-visible { outline: 2px solid var(--focus-accent, var(--primary)); outline-offset: 3px; }
 #body-tool .bf-left, #body-tool .bf-right { min-width: 0; }
 #body-tool .bf-vol-head { flex-wrap: wrap; }
 #body-tool .tool-info, #body-tool .tool-line, #body-tool .volscan-list-box { overflow-wrap: anywhere; }

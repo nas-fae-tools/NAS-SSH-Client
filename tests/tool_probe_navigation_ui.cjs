@@ -55,6 +55,32 @@ const report={checks:[],errors:[],passed:false};
    await p.waitForFunction(()=>! /正在探测|正在扫描/.test(document.getElementById('tool-body').innerText));
    await p.waitForTimeout(100);
    await f.context.unroute(pattern,handler);report.checks.push(`${module}/single-flight`);
+   for (const mode of ['reconnect','removed-session']) {
+    let release,arrived;
+    const gate=new Promise(r=>release=r),seen=new Promise(r=>arrived=r);
+    const generation=`${module}-${mode}`;
+    const handler=async r=>{
+     if(new URL(r.request().url()).searchParams.get('token')===generation)return r.fulfill({json:{ok:true,data}});
+     arrived();await gate;await r.fulfill({json:{ok:false,message:'obsolete connection response'}});
+    };
+    await f.context.route(pattern,handler);
+    await p.locator('#tool-detect').click();await seen;
+    if(mode==='reconnect') {
+     await p.evaluate(token=>window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{sid:'fixture-a',status:'connected',toolToken:token}}})),generation);
+     await p.locator(loaded).first().waitFor();
+    } else {
+     await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();
+     await p.evaluate(()=>Tool.drop('fixture-a'));
+    }
+    const before=await p.locator('#tool-body').innerHTML();release();await p.waitForTimeout(150);
+    assert.equal(await p.locator('#tool-body').innerHTML(),before,`${module}/${mode}: stale response changed the visible session`);
+    await f.context.unroute(pattern,handler);
+    if(mode==='removed-session') {
+     await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();
+     assert.equal(await p.locator('#tool-title').innerText(),'工具列表','Removed state must not be revived');
+    }
+    report.checks.push(`${module}/${mode}`);
+   }
   }
   report.errors=f.evidence.pageErrors;assert.deepEqual(report.errors,[]);report.passed=true;
   console.log(`PASS ${report.checks.length} pending probe navigation cases`);

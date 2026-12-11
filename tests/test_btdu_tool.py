@@ -102,6 +102,36 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         s.conn.run.return_value = SimpleNamespace(returncode=1, stdout='', stderr='sudo denied')
         self.assertFalse((await s.btdu_install('/volume1'))['ok'])
 
+    async def test_verified_existing_tool_is_reused_without_upload(self):
+        for arch in btdu_tool.ASSETS:
+            s = self.session(arch)
+            original = s._tool_run.side_effect
+            digest = btdu_tool.asset(arch)[0]['sha256']
+            async def existing(command):
+                if command.startswith('if test -f '):
+                    return digest + '  /root/btdu-static-' + arch + '\n'
+                return await original(command)
+            s._tool_run.side_effect = existing
+            result = await s.btdu_install('/volume1')
+            self.assertTrue(result['ok'], result)
+            self.assertTrue(result['already_installed'])
+            self.assertEqual(result['msg'], '已存在工具，无需重复注入')
+            self.assertEqual(result['command'], '/root/btdu-static-' + arch + ' /volume1')
+            s.conn.run.assert_not_awaited()
+
+    async def test_mismatched_existing_tool_is_replaced_after_verification(self):
+        s = self.session()
+        original = s._tool_run.side_effect
+        async def corrupted(command):
+            if command.startswith('if test -f '):
+                return 'bad-digest  /root/btdu-static-x86_64\n'
+            return await original(command)
+        s._tool_run.side_effect = corrupted
+        result = await s.btdu_install('/volume1')
+        self.assertTrue(result['ok'], result)
+        self.assertFalse(result['already_installed'])
+        s.conn.run.assert_awaited_once()
+
     async def test_reconnect_cannot_merge_old_transfer_result(self):
         s = self.session()
         async def reconnected(*args, **kwargs):

@@ -108,12 +108,40 @@ h._compile(fs.readFileSync(harness,'utf8').replace('main().catch(error => { cons
   await p.locator('#tool-back').click();await p.locator('[data-module=btrfs]').click();assert.equal(await scan.evaluate(el=>el.parentElement.id),'tool-probe-bar');assert.equal(await p.locator('#body-tool.rc-view').count(),0);
   await p.locator('#tool-back').click();scenario='volumes';await p.locator('[data-module=recovery]').click();await card('/volume4').waitFor();
   scenario='pending';await scan.click();await body.locator('.rc-active').filter({hasText:'扫描中'}).waitFor();
-  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();await p.locator('[data-module=recovery]').click();
+  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();
+  assert.equal(await p.locator('#tool-title').innerText(),'工具列表');assert.equal(await body.locator('.rc-card').count(),0,'Untouched B cannot inherit A recovery cards');
+  await p.locator('[data-module=recovery]').click();
   await body.getByText(/无缓存卷/).waitFor();assert.equal(await body.locator('h3,h4').filter({hasText:'/volume4'}).count(),0);
   scenario='volumes';resolveScan();await p.waitForTimeout(180);
   assert.equal(await body.locator('.rc-card').count(),1);assert.match(await body.innerText(),/无缓存卷/);
   await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();await card('/volume4').waitFor();
   await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();await body.getByText(/无缓存卷/).waitFor();
+  await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();await card('/volume4').waitFor();
+  // A fresh connection must not wait for or accept an older scan.
+  let releaseOld,oldSeen;
+  const oldGate=new Promise(r=>releaseOld=r),oldArrived=new Promise(r=>oldSeen=r);
+  const staleHandler=async route=>{
+   if(new URL(route.request().url()).searchParams.get('token')==='recovery-new')return route.fulfill({json:{ok:true,data:{items:[],jobs:[]}}});
+   oldSeen();await oldGate;await route.fulfill({json:{ok:true,data:{items,jobs:[]}}});
+  };
+  await f.context.route('**/api/bcache/recovery?**',staleHandler);await scan.click();await oldArrived;
+  await p.evaluate(()=>window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{sid:'fixture-a',status:'connected',toolToken:'recovery-new'}}})));
+  await body.getByText(/无缓存卷/).waitFor();releaseOld();await p.waitForTimeout(150);
+  assert.equal(await card('/volume4').count(),0,'Old generation cannot replace a fresh recovery scan');
+  await f.context.unroute('**/api/bcache/recovery?**',staleHandler);
+  // Removed sessions cannot be recreated by a late scan.
+  scenario='pending';await scan.click();await body.locator('.rc-active').filter({hasText:'扫描中'}).waitFor();
+  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();
+  const bHtml=await body.innerHTML();await p.evaluate(()=>Tool.drop('fixture-a'));
+  scenario='volumes';resolveScan();await p.waitForTimeout(150);assert.equal(await body.innerHTML(),bHtml);
+  await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();
+  assert.equal(await p.locator('#tool-title').innerText(),'工具列表');
+  scenario='manual';await p.locator('[data-module=recovery]').click();await body.locator('[data-rc-copy]').waitFor();
+  await p.evaluate(()=>{document.querySelectorAll('#toasts .toast').forEach(e=>e.remove());Status.copyText=()=>new Promise(resolve=>window.__finishRecoveryCopy=resolve);});
+  await body.locator('[data-rc-copy]').click();await p.waitForFunction(()=>typeof window.__finishRecoveryCopy==='function');
+  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();
+  await p.evaluate(()=>window.__finishRecoveryCopy(true));await p.waitForTimeout(100);
+  assert.equal(await p.locator('#toasts .toast').count(),0,'A delayed clipboard notification must not appear in B');
   assert.deepEqual(f.evidence.pageErrors,[]);console.log('PASS recovery scan, all card states, two volumes, 340 px layout, progress, polling, deletion gates, navigation and themes');
  }finally{if(f)await f.close();await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

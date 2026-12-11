@@ -4,6 +4,7 @@ import asyncio
 import copy
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -290,8 +291,11 @@ class FrontendThemeTests(unittest.TestCase):
 
     def test_light_dark_variables_and_terminal_palettes_match_git_head(self):
         def head(relative):
+            # Earlier Windows environment mocks may restore empty GIT_CONFIG*
+            # values. This source comparison needs no injected Git settings.
+            env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_CONFIG')}
             return subprocess.check_output(['git', '-C', str(ROOT), 'show', f'HEAD:{relative}'],
-                                           text=True, encoding='utf-8', timeout=10)
+                                           text=True, encoding='utf-8', timeout=10, env=env)
         baseline = css_rules(head('source/public/css/style.css'))
         for selector in (':root', '[data-theme="dark"]'):
             with self.subTest(selector=selector):
