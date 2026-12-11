@@ -844,20 +844,15 @@ const Tool = (() => {
       d.loose.slice(0, 20).forEach((p) => { listLines += `<div>• ${escapeHtml(p.comm || "?")}（pid ${p.pid}）</div>`; });
     }
     rows = listLines ? `<div class="volscan-list-box">${listLines}</div>` : "";
-    // v2.09：NFS 导出占用提示（nfsd 内核持有，lsof/fuser 不可见）+ 同存储空间挂载点聚合
+    // NFS 导出也属于占用结果，保留其操作范围说明。
     let extraMsgs = "";
     const nfs = d.nfs || { exports: [], active: false };
     if ((nfs.exports || []).length) {
       extraMsgs += `<div class="result-msg warn">⚠️ NFS 导出占用（nfsd 内核持有，lsof/fuser 看不见）：${escapeHtml(nfs.exports.join("、"))}` +
         `（nfsd ${nfs.active ? "运行中" : "未运行，但内核导出仍生效"}）。一键停用仅撤销此设备关联路径的导出，并记录原客户端和选项供恢复。</div>`;
     }
-    const sdm = d.same_device_mounts || [];
-    if (sdm.length) {
-      extraMsgs += `<div class="result-msg warn">📁 同存储空间挂载点：${sdm.map((x) => escapeHtml(x.mount)).join("、")}（同 device ${escapeHtml((sdm[0] || {}).device || "?")}）。` +
-        `停服务扫描已按设备覆盖这些挂载点，无需单独再清一次。</div>`;
-    }
     const summary = d.total
-      ? `<div class="result-msg warn">共 ${d.total} 个进程占用 ${escapeHtml(mount)}。停用后须重新扫描，并核对 NFS、子挂载与内核引用（Docker 容器不在此列）。</div>`
+      ? ""
       : `<div class="result-msg ok">本次未发现用户态进程占用 ${escapeHtml(mount)}；不代表可安全卸载。</div>`;
     const stoppedN = (st.volscan.stopped || []).length;
     const startBtn = stoppedN
@@ -873,7 +868,6 @@ const Tool = (() => {
           <button class="btn btn-sm" id="volscan-stopall" ${d.complete === false ? "disabled" : ""}>⛔ 一键停用所有应用</button>
           ${startBtn}
         </div>
-        <div class="tool-info">扫描时间：${escapeHtml(d.scanned_at ? new Date(d.scanned_at*1000).toLocaleString() : "当前")} · 目标 ${escapeHtml(mount)}。停用后重新核对，恢复记录保存在原 NAS。SSH、网页入口、UGLink、网络、控制、存储及共享依赖服务已保护，会保留在占用结果中；Docker 容器不处理。</div>
       </div>
       <div class="tool-result" id="volscan-result">${d.complete === false ? `<div class="result-msg err">扫描不完整：${escapeHtml((d.issues || []).join("；"))}。已禁止批量停用。</div>` : ""}${extraMsgs}${summary}${rows}</div>
       <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
