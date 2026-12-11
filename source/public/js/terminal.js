@@ -135,7 +135,14 @@ const TermMgr = (() => {
     // xterm.js 字体/容器尺寸变更后，先 fit 再主动通知后端 resize
     if (!s) return;
     try {
-      s.fit.fit();
+      // FitAddon.fit clears the DOM renderer before resize. During native
+      // sizing that paints a blank frame. The public resize API redraws cells
+      // itself; measure with the addon and preserve the existing glyphs.
+      const size = s.fit.proposeDimensions();
+      if (size && Number.isFinite(size.cols) && Number.isFinite(size.rows)
+          && (s.term.cols !== size.cols || s.term.rows !== size.rows)) {
+        s.term.resize(size.cols, size.rows);
+      }
     } catch (e) {}
     sendResize(s);
   }

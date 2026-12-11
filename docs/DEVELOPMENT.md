@@ -406,6 +406,14 @@ node tests/startup_browser_regression.cjs --output-dir "$env:REGRESSION_OUTPUT_D
 
 报告包含浏览器 API 响应时间线、页面异常、资源哈希、弹窗次数、停止轮询计数、跳过项及隔离违规；一体测试另存后端真实请求/状态和清理结果。成功与失败均保留 JSON、截图（浏览器已启动时）、stdout/stderr。Actions 使用 `upload-artifact` 的 `if: always()` 上传全部证据与 Python/Node 日志；各测试步骤管道后立即捕获 `$LASTEXITCODE` 并写入 `GITHUB_OUTPUT` 的 `exit_code`，以原始退出码退出，不使用 `continue-on-error` 将失败显示为成功；后续测试仍收集结果。最后 summary 同时检查各步骤 outcome 和退出码严格为 `0`，缺失、跳过或任一非零均使 job 失败，不能以其余步骤通过覆盖。
 
+## btdu 与记录折叠的开发验证
+
+`tests/test_btdu_tool.py` 校验固定架构、ELF、长度和 SHA-256，实际 Bash 接收协议覆盖 sudo 消费/不消费密码、损坏上传和目标目录冲突；失败不覆盖已有文件。`btdu_info` 重新检查远端挂载点，注入 API 要求当前连接 token，连接改变时放弃旧结果。
+
+`tests/btdu_ui.cjs` 使用实际页面资源检查架构选择、注入、命令复制、会话切换/重连，以及记录的末尾 100 行、全文展开和全文搜索。`tests/test_snapshot_compact.py` 验证原始数据与全文行号不受显示折叠影响。卷扫描、LVM、BTRFS、恢复工具的会话隔离分别由 `storage_tools_ui.cjs`、`tool_probe_navigation_ui.cjs` 和 `bcache_recovery_ui.cjs` 覆盖。
+
+btdu 的两个内置文件均为官方 v0.7.2 静态程序，位于 `source/resources/btdu`。对应源码、构建配置和 GPL-2.0 许可位于 `source/public/btdu/btdu-v0.7.2-source.zip`，由程序提供下载；升级二进制时须同步对应源码及固定哈希。真实设备验证只使用授权测试机，凭据不进入仓库、截图或报告。
+
 ## 用户版本规则补充（本次及后续）
 
 - **2.15.1 仅限本次明确授权的手动修复交付**，不作为后续常规三段式发版规则；本次不让更新源 latest 指向 2.15.1，不自动推送该修复，也不自动替用户升级。

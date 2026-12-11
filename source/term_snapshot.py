@@ -456,12 +456,12 @@ def read_raw(root: Path, host: str, name: str) -> bytes:
     return path.read_bytes()
 
 
-def to_text(raw: bytes) -> str:
+def to_text(raw: bytes, *, with_blocks=False):
     try:
         text = raw.decode('utf-8')
     except UnicodeDecodeError:
         text = '\n'.join(_smart_utf8(line).decode('utf-8') for line in raw.split(b'\n'))
-    return transcript(text)
+    return transcript(text, with_blocks=with_blocks)
 
 
 def _gbk_run(b: bytes, start: int):
@@ -593,27 +593,55 @@ def get_lines(root: Path, host: str, name: str):
 _text_cache = {}
 
 
-def get_text_lines(root, host, name):
+def _text_document(root, host, name):
     path = root / _safe_name(host) / _safe_name(name)
     stat = path.stat()
     key = (str(path.resolve()), stat.st_size, stat.st_mtime_ns)
     cached = _text_cache.get(key)
     if cached is None:
-        cached = to_text(read_raw(root, host, name)).split('\n')
+        text, blocks = to_text(read_raw(root, host, name), with_blocks=True)
+        cached = {"lines": text.split('\n'), "blocks": blocks}
         if len(_text_cache) >= 2:
             _text_cache.clear()
         _text_cache[key] = cached
     return cached
 
 
-def text_page(root: Path, host: str, name: str, start=0, count=1000) -> dict:
+def get_text_lines(root, host, name):
+    return _text_document(root, host, name)["lines"]
+
+
+def text_page(root: Path, host: str, name: str, start=0, count=1000, *, compact=False) -> dict:
     """显示、搜索、导出共用还原后的逻辑文本与行号。"""
-    lines = get_text_lines(root, host, name)
+    document = _text_document(root, host, name)
+    lines = document["lines"]
+    extra = {}
+    if compact:
+        if "compact" not in document:
+            visible, numbers, folds = [], [], {}
+            cursor = 0
+            for begin, end in document["blocks"]:
+                # The original transcript and its line numbers stay intact.
+                stop = end - 100
+                if stop <= begin or begin < cursor:
+                    continue
+                visible.extend(lines[cursor:begin]); numbers.extend(range(cursor + 1, begin + 1))
+                folds[len(visible)] = {"first": begin + 1, "last": stop, "count": stop - begin}
+                visible.append(""); numbers.append(begin + 1)
+                cursor = stop
+            visible.extend(lines[cursor:]); numbers.extend(range(cursor + 1, len(lines) + 1))
+            document["compact"] = (visible, numbers, folds)
+        visible, numbers, folds = document["compact"]
+        extra = {"source_total_lines": len(lines)}
+        lines = visible
     total = len(lines)
     last_page = max(0, (total - 1) // count) * count
     start = last_page if start < 0 else min(start, last_page)
+    if compact:
+        extra.update(line_numbers=numbers[start:start + count],
+                     folds={i - start: fold for i, fold in folds.items() if start <= i < start + count})
     return {"lines": lines[start:start + count],
-            "start": start, "total_lines": total}
+            "start": start, "total_lines": total, **extra}
 
 
 def search(root: Path, host: str, name: str, q: str, regex: bool = False,

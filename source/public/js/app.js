@@ -355,13 +355,15 @@
         rDragging = lDragging = false;
       }
     });
-    let layoutFrame = null;
+    let layoutTimer = null;
     window.addEventListener("resize", () => {
-      if (layoutFrame !== null) return;
-      layoutFrame = requestAnimationFrame(() => {
-        layoutFrame = null;
+      // Keep terminal cells stable during a stream of native sizing events.
+      // Reflow once when the edge/corner settles, including keyboard sizing.
+      clearTimeout(layoutTimer);
+      layoutTimer = setTimeout(() => {
+        layoutTimer = null;
         try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {}
-      });
+      }, 100);
     });
   })();
 

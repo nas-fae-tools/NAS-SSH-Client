@@ -52,6 +52,7 @@ VSVersionInfo(
 """.format(ver_tuple=VER_TUPLE, ver_str=VER_STR))
 
 datas = [('public', 'public'), ('remote/bcache_recovery.py', 'remote'), ('remote/background_jobs.py', 'remote'), ('remote/mcu_probe.py', 'remote')]
+datas += [('resources/btdu', 'resources/btdu')]
 # Private distribution only. Assets and their key never enter the source tree.
 if defaults_dir := os.environ.get('NSSH_ARCHIVE_DEFAULTS_DIR'):
     import sys

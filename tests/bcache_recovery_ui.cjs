@@ -14,6 +14,7 @@ h._compile(fs.readFileSync(harness,'utf8').replace('main().catch(error => { cons
   const job=(state=stage,num=11)=>({...item(num,'job',{}),id: num===11?id:`job${num}`,stage:state,device:'/dev/bcache2',dirty:'4.0M',progress:20,mount:state==='done'?'/volume'+num:'/mnt/nas-ssh-bcache-check/test',backup:state==='done'?'/etc/nas_storage/storage.backup':'',writeback_verified:['mounted','unmounted','removing','done'].includes(state),can_delete:state==='unmounted',error:state==='blocked'?'设备关联已改变，操作已停止。':''});
   await f.context.route('**/api/bcache/recovery?**',async route=>{
    const x=route.request().postDataJSON();let data;
+   if(new URL(route.request().url()).searchParams.get('sid')==='fixture-b')return route.fulfill({json:{ok:true,data:{items:[],jobs:[]}}});
    if (x.action==='status' && delayPoll) {
     delayPoll=false;heldStatus?.();await new Promise(resolve=>{releaseStatus=resolve;});
    }
@@ -105,6 +106,14 @@ h._compile(fs.readFileSync(harness,'utf8').replace('main().catch(error => { cons
     await p.screenshot({path:process.env.MANUAL_MOUNT_PREVIEW,clip:{x:left,y:top,width:Math.min(1400-left,Math.ceil(Math.max(box.x+box.width,header.x+header.width)+8-left)),height:Math.ceil(box.y+box.height+10-top)}});
   }
   await p.locator('#tool-back').click();await p.locator('[data-module=btrfs]').click();assert.equal(await scan.evaluate(el=>el.parentElement.id),'tool-probe-bar');assert.equal(await p.locator('#body-tool.rc-view').count(),0);
+  await p.locator('#tool-back').click();scenario='volumes';await p.locator('[data-module=recovery]').click();await card('/volume4').waitFor();
+  scenario='pending';await scan.click();await body.locator('.rc-active').filter({hasText:'扫描中'}).waitFor();
+  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();await p.locator('[data-module=recovery]').click();
+  await body.getByText(/无缓存卷/).waitFor();assert.equal(await body.locator('h3,h4').filter({hasText:'/volume4'}).count(),0);
+  scenario='volumes';resolveScan();await p.waitForTimeout(180);
+  assert.equal(await body.locator('.rc-card').count(),1);assert.match(await body.innerText(),/无缓存卷/);
+  await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();await card('/volume4').waitFor();
+  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();await body.getByText(/无缓存卷/).waitFor();
   assert.deepEqual(f.evidence.pageErrors,[]);console.log('PASS recovery scan, all card states, two volumes, 340 px layout, progress, polling, deletion gates, navigation and themes');
  }finally{if(f)await f.close();await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});

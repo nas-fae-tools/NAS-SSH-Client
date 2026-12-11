@@ -2194,7 +2194,8 @@ async def api_termsnap_lines(request: web.Request) -> web.Response:
         if request.query.get("format") == "text":
             if request.query.get("tail") == "1":
                 start = -1
-            result = await _snap_read_job(term_snapshot.text_page, SNAP_ROOT, host, name, start, count)
+            result = await _snap_read_job(term_snapshot.text_page, SNAP_ROOT, host, name, start, count,
+                                          compact=request.query.get("compact") == "1")
             return json_ok(result)
         lines = (await _snap_read_job(term_snapshot.get_lines, SNAP_ROOT, host, name))[0]
     except FileNotFoundError:
@@ -2479,6 +2480,17 @@ async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
                     ("status", "percent", "remaining", "total",
                      "msg", "steps", "device", "vg", "snap", "id", "warning", "started_at")})
 
+
+
+async def api_btdu_info(request: web.Request) -> web.Response:
+    return json_tool(await get_session(request.query.get("sid", "")).btdu_info())
+
+
+async def api_btdu_install(request: web.Request) -> web.Response:
+    session = get_session(request.query.get("sid", ""))
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新检测后操作", code=409)
+    return json_tool(await session.btdu_install(request.query.get("mount", "")))
 
 
 async def api_volume_occupants(request: web.Request) -> web.Response:
@@ -2934,6 +2946,8 @@ def build_app() -> web.Application:
     app.router.add_post("/api/snapshot/restore", api_snapshot_restore)
     app.router.add_get("/api/snapshot/restore/progress", api_snapshot_restore_progress)  # v1.94 合并进度
     app.router.add_get("/api/volume/occupants", api_volume_occupants)  # v1.95 卷占用扫描
+    app.router.add_get("/api/btdu/info", api_btdu_info)
+    app.router.add_post("/api/btdu/install", api_btdu_install)
     app.router.add_post("/api/volume/service", api_volume_service)  # v1.95 服务停启
     app.router.add_post("/api/bcache/recovery", api_bcache_recovery)
     app.router.add_get("/api/bcache/info", api_bcache_info)  # v1.54 bcache 卸载模块

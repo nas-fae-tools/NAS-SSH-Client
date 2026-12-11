@@ -1014,6 +1014,8 @@ button, input, select, textarea { font-family: inherit; }
 .tool-row select, .tool-row input { flex: 1; padding: 7px 9px; border: 1px solid var(--border); border-radius: 7px; background: var(--input-bg); color: var(--text); font-size: 13px; }
 .tool-info { font-size: 12px; color: var(--muted); line-height: 1.7; background: var(--hover); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; }
 .tool-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.btdu-form .tool-info p { margin: 6px 0; overflow-wrap: anywhere; }
+.btdu-command { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.7 Consolas, monospace; }
 .tool-result { margin-top: 6px; }
 .result-msg { font-weight: 600; padding: 8px 10px; border-radius: 7px; }
 .result-msg.ok { color: var(--ok); background: #f0fdf4; border: 1px solid #bbf7d0; }
@@ -1575,6 +1577,7 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 /* v2.22: 快照回放——列宽跟随窗口，长行自动软换行（bufMap 保证行号定位精准） */
 .snap-replay { overflow: auto; overscroll-behavior: contain; background: var(--term-bg); color: var(--term-fg); font: 13px/1.6 Consolas, "Microsoft YaHei", monospace; tab-size: 4; padding: 8px 0 20px; box-sizing: border-box; }
 .snap-text-line { position: relative; min-height: 1.6em; padding-left: 6.5ch; padding-right: 12px; }
+.snap-output-fold { display: block; margin: 6px 12px 6px 6.5ch; color: var(--muted); white-space: normal; text-align: left; }
 .snap-text-line::before { content: attr(data-line); position: absolute; left: 0; width: 5.3ch; text-align: right; color: var(--muted); font-size: 11px; line-height: 20.8px; user-select: none; }
 .snap-line-content { white-space: pre-wrap; overflow-wrap: anywhere; }
 .snap-connection-event { background: var(--panel-2); color: var(--text); border-left: 3px solid var(--warn); margin: 6px 0; font-weight: 500; }

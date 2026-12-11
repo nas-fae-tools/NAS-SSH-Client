@@ -14,6 +14,7 @@ const Tool = (() => {
   const SNAP_EMPTY = '<div class="tool-empty">点击「探测 LVM」获取远端卷组 / 逻辑卷信息，再选择目标创建快照。</div>';
   const BTRFS_EMPTY = '<div class="tool-empty">点击「扫描存储卷」列出 /volume* 下的 BTRFS 存储卷，点选卡片后平衡。</div>';
   const VOLSCAN_EMPTY = '<div class="tool-empty">填写挂载点（默认 /volume1）后点击「扫描占用」，列出占用该卷的服务并可停用/启动。</div>';
+  const BTDU_EMPTY = '<div class="tool-empty">点击「检测架构与卷」选择 BTRFS 挂载点，再将 btdu 注入到 /root。支持关闭 SFTP 的设备。</div>';
 
   // sid -> {
   //   module: null | "snapshot" | "btrfs" | "volscan"  当前所在模块（null = 模块入口列表）
@@ -21,7 +22,7 @@ const Tool = (() => {
   //   btrfs:  { html, volCache, infoCache, lastResult, prog }  BTRFS 模块状态
   // }
   const stateBySid = new Map();
-  let renderedSid = "", renderedModule = null;
+  let renderedSid = "", renderedModule = null, renderedState = null;
   const requests = new Map();
   const meta = s => window.__toolSessionInfo?.(s) || {};
   // One transport contract, bounded waits, and business failures preserved.
@@ -62,7 +63,7 @@ const Tool = (() => {
     const ctx = {s, st, slot, token, valid, visible,
       url: path => path + "?sid=" + encodeURIComponent(s) + "&token=" + encodeURIComponent(token),
       ui(fn) { if (visible()) { fn(); persist(); } },
-      result(obj) { if (!valid()) return; slot.lastResult = obj; if (obj.task) slot.task.backend = obj.task; this.ui(() => module === "snapshot" ? showResult(obj) : module === "btrfs" ? btrfsShowResult(obj) : showVolResult(`<div class="result-msg ${obj.ok ? "ok" : "err"}">${escapeHtml(obj.msg)}</div>`)); },
+      result(obj) { if (!valid()) return; slot.lastResult = obj; if (obj.task) slot.task.backend = obj.task; if (module === "btdu" && !visible()) slot.renderCached = true; this.ui(() => module === "snapshot" ? showResult(obj) : module === "btrfs" ? btrfsShowResult(obj) : module === "btdu" ? renderBtdu(slot.cache) : showVolResult(`<div class="result-msg ${obj.ok ? "ok" : "err"}">${escapeHtml(obj.msg)}</div>`)); },
       finish() { slot.busy = false; slot.task.status = slot.lastResult?.ok === false ? "失败／待核实" : "已结束"; this.ui(() => { paintTask(); rebind(); }); }
     };
     paintTask(); return ctx;
@@ -76,7 +77,7 @@ const Tool = (() => {
       box.textContent = `${t.device} · ${t.target} · ${t.operation} · ${t.status} · ${new Date(t.started).toLocaleTimeString()} · 任务 ${t.id.slice(0,8)}`;
       body.prepend(box);
     }
-    body.querySelectorAll('#snap-create,[data-action^="snap-"],#volscan-stopall,#volscan-startlast,#btrfs-start,#btrfs-prog,#btrfs-full').forEach(b => {
+    body.querySelectorAll('#snap-create,[data-action^="snap-"],#volscan-stopall,#volscan-startlast,#btrfs-start,#btrfs-prog,#btrfs-full,#btdu-install,#btdu-mount').forEach(b => {
       if (slot.busy) { if (!b.disabled) b.dataset.taskDisabled = "1"; b.disabled = true; }
       else if (b.dataset.taskDisabled) { b.disabled = false; delete b.dataset.taskDisabled; }
     });
@@ -108,6 +109,7 @@ const Tool = (() => {
         btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
         recovery: {html:"", checked:{}, openDetails:new Set(), unmountErrors:new Map(), pollErrors:new Map()},
         volscan: { html: VOLSCAN_EMPTY, cache: null },
+        btdu: { html: BTDU_EMPTY, cache: null },
       });
     }
     return stateBySid.get(s);
@@ -117,6 +119,7 @@ const Tool = (() => {
     if (st.module === "recovery") return st.recovery;
     if (st.module === "btrfs") return st.btrfs;
     if (st.module === "volscan") return st.volscan;
+    if (st.module === "btdu") return st.btdu;
     return st.snap;
   }
 
@@ -145,11 +148,11 @@ const Tool = (() => {
   }
 
   function renderCurrent(s) {
-    renderedSid = s;
     const st = ensureState(s);
     if (!st.module) {
       renderModuleList(s);
     } else {
+      renderedSid = s; renderedState = st;
       const slot = slotOf(st);
       renderedModule = st.module;
       if (st.module === "recovery") {
@@ -158,6 +161,7 @@ const Tool = (() => {
         slot.renderCached = false;
         if (st.module === "snapshot") renderForm(slot.lvmCache);
         else if (st.module === "btrfs") renderBtrfs(slot.volCache);
+        else if (st.module === "btdu") renderBtdu(slot.cache);
         else renderVolScan(slot.cache);
         persist();
       } else {
@@ -247,7 +251,7 @@ const Tool = (() => {
   // 渲染后把当前 html 缓存进当前 sid 当前模块的状态
   function persist() {
     const st=stateBySid.get(renderedSid);
-    if(!st || !renderedModule)return;
+    if(!st || st !== renderedState || !renderedModule)return;
     const slot=renderedModule==="snapshot"?st.snap:st[renderedModule];
     saveForm(slot);
     slot.html=body.innerHTML.replace(/ data-bound="1"/g, "");
@@ -260,6 +264,7 @@ const Tool = (() => {
       snapshot: { title: "LVM 快照", description: "创建、查看与恢复逻辑卷快照", action: "🔍 探测 LVM" },
       btrfs: { title: "BTRFS 平衡", description: "检查卷空间分配，按需执行平衡", action: "🔍 扫描存储卷" },
       volscan: { title: "卷占用扫描", description: "查看占用挂载点的进程与服务", action: "🔍 扫描卷占用" },
+      btdu: { title: "BTRFS 使用分析", description: "自动匹配架构，通过 SSH 注入 btdu", action: "检测架构与卷" },
     }[st.module];
     const recovery = st.module === 'recovery';
     body.parentElement.classList.toggle('rc-view', recovery);
@@ -283,6 +288,7 @@ const Tool = (() => {
     persist();
     renderedSid=s; renderedModule=null;
     const st = ensureState(s);
+    renderedState=st;
     st.module = null;
     body.innerHTML = `
       <div class="tool-modules">
@@ -311,6 +317,10 @@ const Tool = (() => {
           </div>
           <div class="tm-arrow">›</div>
         </button>
+        <button type="button" class="tool-module-card" data-module="btdu">
+          <div class="tm-icon">▥</div><div class="tm-info"><div class="tm-name">BTRFS 使用分析（btdu）</div>
+          <div class="tm-desc">自动识别 x86 / ARM，注入分析工具并复制运行命令，支持关闭 SFTP</div></div><div class="tm-arrow">›</div>
+        </button>
       </div>`;
     updateHead(s);
     body.querySelectorAll(".tool-module-card").forEach((card) => {
@@ -331,6 +341,7 @@ const Tool = (() => {
     if (st.module === "recovery") return recoveryRequest(sid());
     if (st.module === "btrfs") return btrfsDetect();
     if (st.module === "volscan") return volscanDetect();
+    if (st.module === "btdu") return btduDetect();
     return snapshotDetect();
   }
 
@@ -674,6 +685,66 @@ const Tool = (() => {
     const base = unit.includes("@") && unit.endsWith(".service") ? unit.split("@")[0] + ".service" : unit;
     return VOLUME_PROTECTED_SERVICES[base] || "";
   }
+  async function btduDetect() {
+    const s = sid(); if (!s || ensureState(s).btdu.busy) return;
+    const probe = beginProbe(s, "btdu");
+    body.innerHTML = '<div class="tool-empty">正在检测设备架构与 BTRFS 挂载点…</div>'; persist();
+    try {
+      const j = await (await fetch("/api/btdu/info?sid=" + encodeURIComponent(s))).json();
+      if (!j.ok) throw new Error(j.message || "检测失败");
+      if (!probe.apply("cache", j.data)) return;
+      ensureState(s).btdu.lastResult = null;
+      renderBtdu(j.data);
+    } catch (e) {
+      if (!probe.fail()) return;
+      body.innerHTML = '<div class="tool-info">检测失败：' + escapeHtml(e.message) + '</div>';
+    }
+    persist();
+  }
+
+  function renderBtdu(d) {
+    if (!d) { body.innerHTML = BTDU_EMPTY; return; }
+    const slot = ensureState(sid()).btdu;
+    const selected = slot.mount || d.mounts[0] || "";
+    body.innerHTML = `<div class="tool-form btdu-form"><div class="tool-info"><strong>btdu ${escapeHtml(d.version)} · ${escapeHtml(d.architecture)}</strong><p>目标文件：<code>${escapeHtml(d.path)}</code></p><p>通过 SSH 传输，注入后校验 SHA-256 并赋予执行权限。</p></div>
+      <div class="tool-row"><label for="btdu-mount">BTRFS 挂载点</label><select id="btdu-mount">${d.mounts.map(m => `<option value="${escapeHtml(m)}"${m === selected ? ' selected' : ''}>${escapeHtml(m)}</option>`).join('')}</select></div>
+      ${!d.mounts.length ? '<div class="tool-info">未发现已挂载的 BTRFS 文件系统。可先注入工具，挂载后重新检测即可复制命令。</div>' : ''}
+      <div class="tool-actions"><button type="button" class="btn" id="btdu-install">${d.installed ? '重新注入 btdu' : '注入 btdu'}</button>
+      <button type="button" class="btn" id="btdu-copy"${!d.installed || !d.mounts.length ? ' disabled' : ''}>复制运行命令</button></div>
+      <pre class="tool-log-box btdu-command" id="btdu-command"></pre><div class="tool-info">请在 root 终端中粘贴命令执行，按 q 退出分析。</div>
+      <div id="btdu-result" role="status"></div>
+      <a href="/static/btdu/btdu-v0.7.2-source.zip" download="btdu-v0.7.2-source.zip">btdu 开源许可与源码</a></div>`;
+    updateBtduCommand();
+    if (slot.lastResult) {
+      const r = document.getElementById('btdu-result');
+      r.className = 'result-msg ' + (slot.lastResult.ok ? 'ok' : 'err'); r.textContent = slot.lastResult.msg;
+    }
+    rebind();
+  }
+
+  function updateBtduCommand() {
+    const slot = ensureState(sid()).btdu, d = slot.cache;
+    const mount = document.getElementById('btdu-mount')?.value || '';
+    if (!d) return;
+    slot.mount = mount;
+    // POSIX quoting also handles mountpoints with spaces and apostrophes.
+    const quote = s => /^[a-zA-Z0-9_./-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'";
+    document.getElementById('btdu-command').textContent = d.installed && mount ? quote(d.path) + ' ' + quote(mount) : d.installed ? '请挂载 BTRFS 卷后重新检测' : '注入完成后可复制运行命令';
+  }
+
+  async function btduInstall() {
+    const mount = document.getElementById('btdu-mount')?.value || '';
+    const ctx = taskContext('btdu', mount, '注入 btdu'); if (!ctx) return;
+    try {
+      const j = await (await fetch(ctx.url('/api/btdu/install') + '&mount=' + encodeURIComponent(mount), {method:'POST'})).json();
+      if (!j.ok) throw new Error(j.message || '注入失败');
+      if (!ctx.valid()) return;
+      ctx.slot.cache = j.data;
+      ctx.result(j.data);
+    } catch (e) { ctx.result({ok:false, msg:e.message}); }
+    finally { ctx.finish(); }
+  }
+
   async function volscanDetect() {
     const s = sid();
     if (!s) {
@@ -1493,6 +1564,16 @@ const Tool = (() => {
     btrfsBtn("btrfs-status-btn", () => { btrfsPoll(true); btrfsOverview(sid(), true); }); // v1.81：同时刷新总览
     btrfsBtn("btrfs-cancel", () => btrfsCancel());
     btrfsBtn("btrfs-full", () => btrfsFull());
+    btrfsBtn("btdu-install", btduInstall);
+    const btduMount = document.getElementById('btdu-mount');
+    if (btduMount) btduMount.onchange = () => { updateBtduCommand(); persist(); };
+    btrfsBtn("btdu-copy", async () => {
+      const command = document.getElementById('btdu-command')?.textContent;
+      try {
+        if (!await Status.copyText(command)) throw new Error('复制失败，请重试');
+        Status.toast('已复制', '请粘贴到 root 终端窗口执行', 'ok');
+      } catch (e) { Status.toast('复制失败', e.message, 'err'); }
+    });
     // v1.82：dusage 填写值实时记住，操作面板重绘（切换选中卷）后回填
     const dusageInput = document.getElementById("btrfs-dusage");
     if (dusageInput && !dusageInput.dataset.bound) {

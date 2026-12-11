@@ -46,7 +46,7 @@ const report={layouts:[],requests:[],errors:[]};
       await p.locator('#sftp-pane').screenshot({path:path.join(output,`tools-${module}-${theme}.png`)});
      }
      await p.locator('#tool-back').click();
-     assert.equal(await p.locator('.tool-module-card').count(),4);
+     assert.equal(await p.locator('.tool-module-card').count(),5);
      assert(!await p.locator('#tool-back').isVisible());assert(!await p.locator('#tool-detect').isVisible());
      report.layouts.push({theme,width,module});
     }
