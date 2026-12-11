@@ -139,7 +139,28 @@ def _check_same(existing, incoming):
             raise PublishError('拒绝同版不同哈希或长度')
 
 
-def publish(package, manifest, directory, *, public_key=None, transaction_directory=None):
+def _install_package(source, destination, signed, key, staging):
+    if destination.exists():
+        u.verify_package(_safe(destination, exists=True), signed, key)
+        return
+    temporary = _safe(staging / ('.package.' + secrets.token_hex(16) + '.tmp'))
+    try:
+        with source.open('rb') as input_stream, temporary.open('xb') as output:
+            shutil.copyfileobj(input_stream, output, u.CHUNK_SIZE)
+            output.flush()
+            os.fsync(output.fileno())
+        u.verify_package(_safe(temporary, exists=True), signed, key)
+        _safe(destination)
+        if destination.exists():
+            raise PublishError('就位前同版包已出现，拒绝覆盖')
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    u.verify_package(_safe(destination, exists=True), signed, key)
+
+
+def publish(package, manifest, directory, *, public_key=None, transaction_directory=None,
+            compatibility_manifest=None):
     """返回 {package, latest, latest_changed, history_only}。
 
     public_key 仅供隔离测试注入；CLI 不提供公钥参数，生产固定 updater.PUBLIC_KEY。
@@ -153,6 +174,13 @@ def publish(package, manifest, directory, *, public_key=None, transaction_direct
             or 'ugreen' in package.name.casefold()):
         raise PublishError('新发布只能使用 NAS-SSH-Client，禁止含 ugreen 的程序名或旧产品清单')
     u.verify_package(package, signed, key)
+    compatibility = _manifest(compatibility_manifest, key) if compatibility_manifest is not None else None
+    if compatibility is not None:
+        if (compatibility['product'] != u.LEGACY_PRODUCT or
+                any(compatibility[field] != signed[field] for field in ('version', 'size', 'sha256'))):
+            raise PublishError('兼容清单必须指向相同版本、长度和哈希的正式程序')
+        u.verify_package(package, compatibility, key)
+    feed = compatibility or signed
     root = validate_directory(directory)
     private = validate_directory(transaction_directory) if transaction_directory is not None else root
     if transaction_directory is not None:
@@ -171,6 +199,10 @@ def publish(package, manifest, directory, *, public_key=None, transaction_direct
             u.verify_package(old_package, latest, key)
         version = u.parse_version(signed['version'])
         history_only = latest is not None and version < u.parse_version(latest['version'])
+        if latest and latest['product'] == u.LEGACY_PRODUCT and not history_only and compatibility is None:
+            archived_path = _safe(root / latest['version'] / 'latest.json')
+            if archived_path.exists() and _manifest(archived_path, key)['product'] == u.PRODUCT:
+                raise PublishError('更新源已启用历史兼容，后续发布必须同时提供兼容清单')
         # 数字相同但文字不同（如 2.09 与 2.9）仍是同一个版本。
         for child in root.iterdir():
             try:
@@ -194,40 +226,27 @@ def publish(package, manifest, directory, *, public_key=None, transaction_direct
             if archived_manifest['version'] != signed['version']:
                 raise PublishError('版本目录的历史清单不匹配')
             _check_same(archived_manifest, signed)
-        if destination.exists():
-            u.verify_package(destination, signed, key)
-        else:
-            temporary = _safe((private if transaction_directory is not None else version_dir) /
-                              ('.package.' + secrets.token_hex(16) + '.tmp'))
-            try:
-                with package.open('rb') as source, temporary.open('xb') as output:
-                    shutil.copyfileobj(source, output, u.CHUNK_SIZE)
-                    output.flush()
-                    os.fsync(output.fileno())
-                # 完整回读长度、哈希和 Windows 字符串资源。
-                _safe(temporary, exists=True)
-                u.verify_package(temporary, signed, key)
-                _safe(destination)
-                if destination.exists():
-                    raise PublishError('就位前同版包已出现，拒绝覆盖')
-                os.replace(temporary, destination)
-            finally:
-                temporary.unlink(missing_ok=True)
-        _safe(destination, exists=True)
-        u.verify_package(destination, signed, key)
+        staging = private if transaction_directory is not None else version_dir
+        _install_package(package, destination, signed, key, staging)
+        compatibility_package = None
+        if compatibility is not None:
+            compatibility_package = _safe(root / compatibility['package'])
+            _install_package(destination, compatibility_package, compatibility, key, staging)
         data = u._json_bytes(signed)
         if not version_manifest.exists():
             _atomic_bytes(version_manifest, data, private if transaction_directory is not None else None)
         # 相同版本/哈希完全幂等，更新说明也不覆盖历史记录。
-        changed = latest is None or version > u.parse_version(latest['version'])
+        changed = (latest is None or version > u.parse_version(latest['version']) or
+                   (not history_only and compatibility is not None and latest['product'] == u.PRODUCT))
         if changed:
             if latest is not None:
                 backup = _safe(private / ('latest.' + latest['version'] + '.' +
                                       secrets.token_hex(16) + '.bak.json'))
                 _atomic_bytes(backup, latest_path.read_bytes())
-            _atomic_bytes(latest_path, data, private if transaction_directory is not None else None)
+            _atomic_bytes(latest_path, u._json_bytes(feed), private if transaction_directory is not None else None)
         return dict(package=str(destination), latest=str(latest_path),
-                    latest_changed=changed, history_only=history_only)
+                    latest_changed=changed, history_only=history_only,
+                    compatibility_package=str(compatibility_package) if compatibility_package else None)
 
 
 def main(argv=None):
@@ -236,10 +255,12 @@ def main(argv=None):
     parser.add_argument('--manifest', required=True, help='已签名 latest.json；拒绝 unsigned')
     parser.add_argument('--directory', required=True, help='已存在的本地或私有 IPv4 SMB 产品根')
     parser.add_argument('--transaction-directory', help='同一文件系统内公开产品根之外的私有事务目录，存放锁、暂存与备份')
+    parser.add_argument('--compatibility-manifest', help='明确启用历史客户端兼容；须与新清单指向相同程序字节')
     args = parser.parse_args(argv)
     try:
         result = publish(args.package, args.manifest, args.directory,
-                         transaction_directory=args.transaction_directory)
+                         transaction_directory=args.transaction_directory,
+                         compatibility_manifest=args.compatibility_manifest)
     except (OSError, ValueError) as exc:
         parser.exit(1, f'发布失败：{exc}\n')
     state = '仅补历史（latest 未降级）' if result['history_only'] else (
