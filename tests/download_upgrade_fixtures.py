@@ -22,7 +22,7 @@ def previous_release(releases, tag):
 
 
 def exe(version):
-    return f'ugreen-NAS-SSH-Client-v{version}.exe'
+    return f'NAS-SSH-Client-v{version}.exe'
 
 
 def main():

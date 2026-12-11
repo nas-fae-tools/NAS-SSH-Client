@@ -449,8 +449,8 @@ def case_run(base, run, key, updater, rollback=False, launch_mode='plain', probe
     data = case / 'appdata' / 'UGREEN' / 'NAS-SSH-Client'
     data.mkdir(parents=True)
     identity = uuid.uuid4().hex
-    target = isolated / 'ugreen-NAS-SSH-Client.exe'
-    package = packages / 'ugreen-NAS-SSH-Client-v2.10.exe'
+    target = isolated / 'NAS-SSH-Client.exe'
+    package = packages / 'NAS-SSH-Client-v2.10.exe'
     old_hash = make_fixture(base, target, work, identity, old=True)
     new_hash = make_fixture(base, package, work, identity, fault=rollback)
     require(updater._product_info(target)['FileVersion'].startswith('2.09.'), '旧fixture资源版本不符')
@@ -583,7 +583,7 @@ def case_run(base, run, key, updater, rollback=False, launch_mode='plain', probe
         require(all(item in logs for item in required_logs), '助手关键日志缺失')
         require([logs.index(x) for x in required_logs] == sorted(logs.index(x) for x in required_logs), '助手日志顺序不符')
         result['helper_log'] = logs
-        backups = list(isolated.glob('ugreen-NAS-SSH-Client.exe.*.bak'))
+        backups = list(isolated.glob('NAS-SSH-Client.exe.*.bak'))
         if rollback:
             require(len(backups) == 1 and sha(backups[0]) == old_hash, '回滚时旧fixture备份哈希不符')
             result['backup_hash'] = sha(backups[0])
@@ -714,7 +714,7 @@ def supplement_mocks():
     report['diagnostic_logs'] = logs
     report['all_owned_processes_stopped'] = all(c.get('cleanup', {}).get('remaining_owned_pids') == [] for c in report['cases'])
     report['source_unchanged'] = report['source_unchanged'] and before == source_hashes()
-    base = ROOT.parent / 'outputs/v2.10/ugreen-NAS-SSH-Client-v2.10.exe'
+    base = ROOT.parent / 'outputs/v2.10/NAS-SSH-Client-v2.10.exe'
     report['formal_exe_unchanged'] = report['formal_exe_unchanged'] and sha(base) == report['formal_exe_sha256']
     write_json(run / 'update-validation.json', report)
     write_json(final, report)
@@ -756,7 +756,7 @@ def summarize_diagnostics():
         acceptance='未观察真实loaded，未验证新版版本与健康交接，正式E2E保持failed；没有mock或fake健康')
     report['frozen_e2e_blocker'] = report['diagnostic_conclusion']['immediate_failure'] + '；根因尚未完全确认。'
     report['all_owned_processes_stopped'] = all(p['remaining_owned_pids'] == [] for p in summaries) and report['all_owned_processes_stopped']
-    base = ROOT.parent / 'outputs/v2.10/ugreen-NAS-SSH-Client-v2.10.exe'
+    base = ROOT.parent / 'outputs/v2.10/NAS-SSH-Client-v2.10.exe'
     report['formal_exe_unchanged'] = report['formal_exe_unchanged'] and sha(base) == report['formal_exe_sha256']
     write_json(final, report)
     latest = Path(report['launch_diagnostics'][-1]['evidence_dir'])
@@ -783,7 +783,7 @@ def main():
         return supplement_mocks()
     require(args.signing_key, '冻结fixture验证必须提供--signing-key')
     key = Path(args.signing_key).resolve()
-    base = Path(args.base).absolute() if args.base else ROOT.parent / 'outputs/v2.10/ugreen-NAS-SSH-Client-v2.10.exe'
+    base = Path(args.base).absolute() if args.base else ROOT.parent / 'outputs/v2.10/NAS-SSH-Client-v2.10.exe'
     require(base.is_file(), '最终v2.10 EXE不存在，停止且不轮询')
     require(os.name == 'nt' and sys.version_info[:2] == (3, 13) and sys.version_info >= (3, 13, 12), '必须使用managed Python 3.13.12+')
     require(PyInstaller.__version__ == '6.11.1', '必须使用旧build611 PyInstaller')

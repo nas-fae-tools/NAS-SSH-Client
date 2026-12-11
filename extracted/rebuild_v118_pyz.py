@@ -12,8 +12,8 @@ import os, struct, zlib, marshal
 from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
 from PyInstaller.archive.writers import ZlibArchiveWriter, PYZ_ITEM_MODULE, PYZ_ITEM_PKG, PYZ_ITEM_NSPKG
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # 当前 v1.17 正式 exe
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # 当前 v1.17 正式 exe
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 SOURCE_SSH_CORE = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\ssh_core.py"
 TEMP_PYZ = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\extracted\pyz_v118.pyz"
 

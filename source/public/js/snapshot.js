@@ -382,6 +382,7 @@ const SnapMgr = (() => {
       + '<button type="button" class="btn btn-sm" id="snap-page-next">下一页</button>'
       + '<button type="button" class="btn btn-sm" id="snap-refresh">刷新记录</button>'
       + '<label class="snap-wrap-label"><input id="snap-wrap" type="checkbox" checked>自动换行</label>'
+      + '<label class="snap-wrap-label" title="默认每条命令仅展示末尾 100 行，搜索和导出使用全文"><input id="snap-full" type="checkbox">显示完整输出</label>'
       + '<span class="snap-export-actions"><button type="button" class="btn btn-sm" id="snap-npp" title="在 Notepad++ 中打开当前记录（仅本次）">Notepad++</button>'
       + '<button type="button" class="btn btn-sm" id="snap-export">导出 txt</button></span>'
       + '<button type="button" class="btn btn-sm" id="snap-archive">上传 NAS</button>'
@@ -419,13 +420,18 @@ const SnapMgr = (() => {
       const s = current(); if (!s) return;
       s.wrap = e.target.checked; s.div.classList.toggle("snap-nowrap", !s.wrap);
     };
+    headbar.querySelector("#snap-full").onchange = e => {
+      const s = current(); if (!s) return;
+      s.fullOutput = e.target.checked;
+      renderPage(s, 0, true);
+    };
     headbar.querySelector("#snap-export").onclick = exportTxt;
     headbar.querySelector("#snap-archive").onclick = () => {
       const s = current(); if (s && window.RecordArchive) RecordArchive.upload(s.host, s.name);
     };
     headbar.querySelector("#snap-npp").onclick = async () => {
       const s = current(); if (!s) return;
-      await nppOpen(s, s.matches[s.matchIdx]?.line || s.page * PAGE + 1);
+      await nppOpen(s, s.matches[s.matchIdx]?.line || s.lineNumbers?.[0] || s.page * PAGE + 1);
     };
     return headbar;
   }
@@ -439,6 +445,8 @@ const SnapMgr = (() => {
       b.classList.toggle("on", value); b.setAttribute("aria-pressed", String(value));
     }
     headbar.querySelector("#snap-wrap").checked = s.wrap;
+    headbar.querySelector("#snap-full").checked = !!s.fullOutput;
+    headbar.querySelector("#snap-full").disabled = !!s.q || s.loading;
     const m = s.matches[s.matchIdx];
     headbar.querySelector("#snap-count").textContent = s.searching ? "正在查找…"
       : s.searchError || (m ? `${s.matchIdx + 1} / ${s.matchTotal.toLocaleString()} 处 · 第 ${m.line} 行`
@@ -447,6 +455,7 @@ const SnapMgr = (() => {
     for (const id of ["snap-prev", "snap-next"]) headbar.querySelector("#" + id).disabled = !s.matches.length || s.searching;
     const totalPages = Math.max(1, Math.ceil(s.totalLines / PAGE));
     headbar.querySelector("#snap-pages").textContent = `${s.page + 1} / ${totalPages} 页 · ${s.totalLines.toLocaleString()} 行`;
+    if (s.sourceTotal > s.totalLines) headbar.querySelector("#snap-pages").textContent += `（全文 ${s.sourceTotal.toLocaleString()} 行）`;
     headbar.querySelector("#snap-page-prev").disabled = s.loading || s.page === 0;
     headbar.querySelector("#snap-page-next").disabled = s.loading || s.page + 1 >= totalPages;
     headbar.querySelector("#snap-refresh").disabled = s.loading;
@@ -461,6 +470,7 @@ const SnapMgr = (() => {
     s.searching = false; s.searched = false; s.searchError = "";
     s.pendingMatch = false;
     drawPage(s); syncHead(s);
+    if (s.loaded && s.compact !== (!s.fullOutput && !s.q)) renderPage(s, 0);
   }
   function scheduleSearch(s) { s.searchTimer = setTimeout(() => runSearch(s), 250); }
 
@@ -506,7 +516,7 @@ const SnapMgr = (() => {
     const m = s.matches[s.matchIdx];
     const page = Math.floor((m.line - 1) / PAGE);
     syncHead(s);
-    if (!s.loaded || s.page !== page || s.loading) {
+    if (!s.loaded || s.page !== page || s.loading || s.compact) {
       if (!await renderPage(s, page)) return;
     } else drawPage(s);
     if (nav !== s.navSeq) return;
@@ -526,14 +536,26 @@ const SnapMgr = (() => {
     const top = s.div.scrollTop, left = s.div.scrollLeft;
     const fragment = document.createDocumentFragment();
     s.lines.forEach((text, i) => {
+      const fold = s.folds?.[i];
+      if (fold) {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "btn btn-sm snap-output-fold";
+        button.textContent = `已折叠 ${fold.count.toLocaleString()} 行 · 保留末尾 100 行 · 展开全文`;
+        button.onclick = () => {
+          s.fullOutput = true;
+          renderPage(s, Math.floor((fold.first - 1) / PAGE));
+        };
+        fragment.append(button); return;
+      }
+      const lineNumber = s.lineNumbers?.[i] ?? s.start + i + 1;
       const row = document.createElement("div");
       row.className = "snap-text-line";
       if (/^\[SSH (连接中断|重新连接|会话已关闭) · /.test(text)) row.classList.add("snap-connection-event");
-      row.dataset.line = String(s.start + i + 1);
+      row.dataset.line = String(lineNumber);
       const content = document.createElement("span");
       content.className = "snap-line-content";
       let pos = 0;
-      for (const m of byLine.get(s.start + i + 1) || []) {
+      for (const m of byLine.get(lineNumber) || []) {
         content.append(document.createTextNode(text.slice(pos, m.start)));
         const mark = document.createElement("mark");
         mark.className = m.index === s.matchIdx ? "snap-match-current" : "snap-match";
@@ -554,14 +576,17 @@ const SnapMgr = (() => {
     s.pageController?.abort();
     const controller = s.pageController = new AbortController();
     const seq = ++s.renderSeq;
+    const compact = !s.fullOutput && !s.q;
     s.loading = true; s.status = "读取中…"; syncHead(s);
     try {
       const r = await fetch(apiUrl(s, "lines") + `&format=text&start=${page * PAGE}&count=${PAGE}`
-        + (tail ? "&tail=1" : ""), { signal: controller.signal });
+        + (tail ? "&tail=1" : "") + (compact ? "&compact=1" : ""), { signal: controller.signal });
       const j = await r.json();
       if (!isOpen(s) || seq !== s.renderSeq) return false;
       if (!j.ok) throw new Error(j.message || "读取失败");
       s.totalLines = j.data.total_lines;
+      s.sourceTotal = j.data.source_total_lines || s.totalLines;
+      s.lineNumbers = j.data.line_numbers; s.folds = j.data.folds; s.compact = compact;
       s.start = j.data.start; s.page = Math.floor(s.start / PAGE);
       s.lines = j.data.lines; s.loaded = true; s.status = "";
       drawPage(s);

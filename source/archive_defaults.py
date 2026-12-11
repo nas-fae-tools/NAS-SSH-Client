@@ -10,9 +10,11 @@ import re
 
 import asyncssh
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.exceptions import InvalidTag
 
 ASSET_DIR = Path(__file__).with_name('archive-defaults')
-AAD = b'UGREEN-NAS-SSH-Client/archive-defaults/v1'
+AAD = b'NAS-SSH-Client/archive-defaults/v1'
+LEGACY_AAD = b'UGREEN-NAS-SSH-Client/archive-defaults/v1'
 ASSETS = ('config.enc', 'config.key')
 
 
@@ -50,7 +52,11 @@ def load(directory=None):
         key = (directory / ASSETS[1]).read_bytes()
         if len(key) != 32 or len(payload) < 28:
             raise ValueError('invalid asset')
-        raw = AESGCM(key).decrypt(payload[:12], payload[12:], AAD)
+        try:
+            raw = AESGCM(key).decrypt(payload[:12], payload[12:], AAD)
+        except InvalidTag:
+            # 旧内部构建配置只做兼容读取；新生成资产统一使用新产品标识。
+            raw = AESGCM(key).decrypt(payload[:12], payload[12:], LEGACY_AAD)
         return validate(json.loads(raw))
     except Exception:
         # Neither decryption errors nor malformed field values may reveal secrets.

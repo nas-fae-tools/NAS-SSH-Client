@@ -9,7 +9,7 @@ toast 容器默认 fixed 右下角）。
 import os, struct, zlib, re, datetime
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 DST_EXE = SRC_EXE
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 

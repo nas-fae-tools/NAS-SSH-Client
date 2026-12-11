@@ -1,7 +1,7 @@
 import sys
 sys.path.insert(0, r"C:/Users/2721/.workbuddy/binaries/python/envs/build611/Lib/site-packages")
 from PyInstaller.archive.readers import CArchiveReader, ZlibArchiveReader
-base = r"C:/Users/2721/Desktop/workbuddy/NAS-SSH-Client-dev-kit/base/ugreen-NAS-SSH-Client-v1.34.exe"
+base = r"C:/Users/2721/Desktop/workbuddy/NAS-SSH-Client-dev-kit/base/NAS-SSH-Client-v1.34.exe"
 ar = CArchiveReader(base)
 names = [n for n in ar.toc if "webview" in n.lower() and n.endswith(".js")]
 print("js entries:", names)

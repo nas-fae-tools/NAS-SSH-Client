@@ -24,7 +24,7 @@ NOW = datetime.datetime(2026, 10, 23, 16, 45)
 
 def read_base_fixture():
     path = Path(os.environ.get('V215_TEST_BASE', str(
-        ROOT.parent / 'outputs/v215-final/ugreen-NAS-SSH-Client-v2.15.exe'))).resolve()
+        ROOT.parent / 'outputs/v215-final/NAS-SSH-Client-v2.15.exe'))).resolve()
     required = os.environ.get('SSH_CLIENT_REQUIRE_BASE') == '1'
     if not path.is_file():
         reason = f'缺正式 2.15 只读 EXE 素材：{path}'
@@ -42,7 +42,7 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(r.BASE_SHA256, '558ef0495f052aeb79013691d429d7085027c51915ea63a00be74aeb7b5fae74')
         self.assertEqual(r.BASE_ENTRIES, 326)
         self.assertEqual(r.PYZ_MODULES, ('updater', 'update_runtime'))
-        self.assertEqual(r.PACKAGE_NAME, 'ugreen-NAS-SSH-Client-v2.15.1.exe')
+        self.assertEqual(r.PACKAGE_NAME, 'NAS-SSH-Client-v2.15.1.exe')
 
     def test_fixture_missing_is_optional_only_outside_required_ci(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -173,7 +173,7 @@ class IsolatedBuildTests(unittest.TestCase):
             sha256=cls.base_sha, entries=326, size=len(cls.base_raw), preview=False)), encoding='utf-8')
         cls.old = r._updater(fixture_code, '_fixture_signed_old')
         manifest = dict(product=cls.old.PRODUCT, version='2.15',
-                        package='2.15/ugreen-NAS-SSH-Client-v2.15.exe', size=len(cls.base_raw),
+                        package='2.15/NAS-SSH-Client-v2.15.exe', size=len(cls.base_raw),
                         sha256=cls.base_sha, notes='隔离基底')
         cls.latest_raw = json.dumps(cls.helper._sign(manifest, cls.key_path, cls.old)).encode('utf-8')
         (cls.work / 'latest.json').write_bytes(cls.latest_raw)

@@ -950,9 +950,15 @@ async function main() {
       assert.match(await page.locator('#device-info').innerText(), /DXP8800 Plus/);
       assert.match(await page.locator('.dev-resources').innerText(), /Intel Core i5[\s\S]*12 %[\s\S]*4.20 GB \/ 15.40 GB/);
       assert.equal(await page.locator('.dev-ups').innerText(), 'UPS\n连接状态\n未连接');
-      const resourceBox = await page.locator('.dev-resources').boundingBox();
-      const upsBox = await page.locator('.dev-ups').boundingBox();
-      const storageBox = await page.locator('.dev-card').filter({ hasText: '存储空间' }).boundingBox();
+      // A device refresh can replace the cards between separate protocol calls.
+      // Wait for a complete visible render and capture all rectangles atomically.
+      const boxes = await page.waitForFunction(() => {
+        const nodes = [document.querySelector('.dev-resources'), document.querySelector('.dev-ups'),
+          [...document.querySelectorAll('.dev-card')].find(e => e.textContent.includes('存储空间'))];
+        if (nodes.some(e => !e || !e.getClientRects().length)) return false;
+        return nodes.map(e => ({ y: e.getBoundingClientRect().y, height: e.getBoundingClientRect().height }));
+      });
+      const [resourceBox, upsBox, storageBox] = await boxes.jsonValue();
       assert.ok(resourceBox.y + resourceBox.height <= upsBox.y && upsBox.y + upsBox.height <= storageBox.y,
         'CPU and memory must share a card, followed immediately by UPS then storage');
       for (const state of [
@@ -973,8 +979,8 @@ async function main() {
         for (const tab of ['sftp', 'device', 'tool']) {
           const target = page.locator('#tab-' + tab);
           const bounds = await target.boundingBox();
-          assert.ok(bounds.width >= 60 && bounds.width <= 96 && bounds.height >= 32 && bounds.height <= 36,
-            'Inspector tabs must stay compact while retaining usable click targets');
+          assert.ok(bounds.width >= 60 && bounds.height >= 28 && bounds.height <= 36,
+            'Inspector tabs must share the available width and retain usable click targets');
           await target.click({ position: { x: 6, y: 6 } });
           await visible(page, '#body-' + tab);
           assert.equal(await target.getAttribute('aria-pressed'), 'true');
@@ -983,9 +989,9 @@ async function main() {
       }
       await page.locator('#tab-device').focus(); await page.keyboard.press('Enter'); await visible(page, '#body-device');
       await page.click('#tab-tool'); await visible(page, '#body-tool'); await hidden(page, '#body-device');
-      assert.equal(await page.locator('.tool-module-card').count(), 4);
+      assert.equal(await page.locator('.tool-module-card').count(), 5);
       await page.locator('.tool-module-card[data-module="snapshot"]').click(); await visible(page, '#tool-back');
-      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 4);
+      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 5);
       await page.click('#tab-sftp');
       await page.click('#btn-services'); await visible(page, '#services-modal'); await page.click('#services-check');
       await page.waitForFunction(() => document.getElementById('services-summary').textContent.includes('未检测到'));
@@ -1018,18 +1024,17 @@ async function main() {
             await page.waitForFunction(() => !document.querySelector('#sftp-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
             const geometry = await page.evaluate(key => {
               const selected = document.getElementById('tab-' + key);
-              const indicator = document.querySelector('.pane-tab-indicator');
+              const nav = document.querySelector('.pane-tabs');
               const body = document.getElementById('body-' + key);
-              const a = selected.getBoundingClientRect(), b = indicator.getBoundingClientRect(), c = body.getBoundingClientRect();
-              return { x: a.x - b.x, width: a.width - b.width, seam: c.y - b.bottom,
-                fill: getComputedStyle(indicator).backgroundColor, bodyFill: getComputedStyle(body).backgroundColor,
-                hoveredFill: getComputedStyle(selected).backgroundColor,
+              const a = selected.getBoundingClientRect(), b = nav.getBoundingClientRect();
+              return { fits: a.x >= b.x && a.right <= b.right && a.y >= b.y && a.bottom <= b.bottom,
+                radius: getComputedStyle(selected).borderRadius, border: getComputedStyle(selected).borderTopWidth,
+                fill: getComputedStyle(selected).backgroundColor, bodyFill: getComputedStyle(body).backgroundColor,
                 visiblePanels: [...document.querySelectorAll('.pane-tab-body')].filter(p => !p.hidden).length };
             }, tab);
-            assert.ok(Math.abs(geometry.x) < 1 && Math.abs(geometry.width) < 1 && Math.abs(geometry.seam) < 1,
-              `${theme}/${width}/${tab}: selected shape must align with the button and join the body`);
+            assert.ok(geometry.fits && geometry.radius === '7px' && geometry.border === '1px',
+              `${theme}/${width}/${tab}: selected pill must remain within the shared toolbar`);
             assert.notEqual(geometry.fill, geometry.bodyFill, `${theme}: selected tab must stand out from the panel`);
-            assert.equal(geometry.hoveredFill, 'rgba(0, 0, 0, 0)', `${theme}: hover must not cover the moving shape`);
             assert.equal(geometry.visiblePanels, 1);
           }
           if (width === 1400) {

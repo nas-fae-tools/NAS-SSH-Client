@@ -21,7 +21,7 @@ def workflow_code():
 
 def render(event, name='push', response=None, webhook='https://example.invalid/test'):
     captured = []
-    env = {'GITHUB_EVENT_NAME': name, 'GITHUB_REPOSITORY': 'nas-fae-tools/ugreen-nas-ssh-client',
+    env = {'GITHUB_EVENT_NAME': name, 'GITHUB_REPOSITORY': 'nas-fae-tools/NAS-SSH-Client',
            'GITHUB_ACTOR': 'AKA-wqt', 'GITHUB_REF': 'refs/heads/dev', 'WEBHOOK': webhook}
     def send(request, timeout):
         captured.append(request)
@@ -35,11 +35,11 @@ def render(event, name='push', response=None, webhook='https://example.invalid/t
     return json.loads(captured[0].data), captured[0]
 
 
-PUSH = {'ref': 'refs/heads/dev', 'compare': 'https://github.com/nas-fae-tools/ugreen-nas-ssh-client/compare/a...b',
+PUSH = {'ref': 'refs/heads/dev', 'compare': 'https://github.com/nas-fae-tools/NAS-SSH-Client/compare/a...b',
         'commits': [{'id': '34524f9d02c52f6', 'message': 'v2.10: 新增局域网签名在线更新\n详细说明'}]}
 PR = {'action': 'opened', 'pull_request': {'number': 12, 'title': '新增更新功能', 'draft': False,
       'user': {'login': 'author'}, 'head': {'ref': 'feat/update'}, 'base': {'ref': 'dev'},
-      'html_url': 'https://github.com/nas-fae-tools/ugreen-nas-ssh-client/pull/12', 'merged': False}}
+      'html_url': 'https://github.com/nas-fae-tools/NAS-SSH-Client/pull/12', 'merged': False}}
 
 
 class NotifyTests(unittest.TestCase):

@@ -148,6 +148,10 @@ def publish(package, manifest, directory, *, public_key=None, transaction_direct
     key = u.PUBLIC_KEY if public_key is None else public_key
     package = _safe(package, exists=True)
     signed = _manifest(manifest, key)
+    # Historical manifests remain readable below; new publication uses only the new identity.
+    if (signed['product'] != u.PRODUCT or 'ugreen' in signed['package'].casefold()
+            or 'ugreen' in package.name.casefold()):
+        raise PublishError('新发布只能使用 NAS-SSH-Client，禁止含 ugreen 的程序名或旧产品清单')
     u.verify_package(package, signed, key)
     root = validate_directory(directory)
     private = validate_directory(transaction_directory) if transaction_directory is not None else root

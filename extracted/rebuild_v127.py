@@ -13,7 +13,7 @@ v1.27：任务栏图标点击最小化/还原。
 import os, struct, zlib, marshal, datetime
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 DST_EXE = SRC_EXE
 SOURCE_ROOT = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source"
 COMPRESS_LEVEL = 9

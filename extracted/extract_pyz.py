@@ -2,7 +2,7 @@ import os
 from PyInstaller.archive.readers import CArchiveReader
 from PyInstaller.archive.readers import ZlibArchiveReader  # PYZ
 
-p = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
+p = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
 out = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\extracted\1407_pyz"
 os.makedirs(out, exist_ok=True)
 

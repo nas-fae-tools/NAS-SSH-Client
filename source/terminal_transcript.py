@@ -170,17 +170,38 @@ def _editor(text, closed):
     return '\n'.join(keep + rest)
 
 
-def transcript(text):
+def transcript(text, *, with_blocks=False):
     text = _DECORATION.sub('', text)
     if '\x1b[?2004' not in text:
-        return _output(text)
+        rendered = _output(text)
+        # Old shells without bracketed paste: only recognize a conventional
+        # user@host prompt, never arbitrary output containing '$' or '#'.
+        lines = rendered.split('\n')
+        prompts = [i for i, line in enumerate(lines) if re.match(
+            r'^(?:\[[\w.-]+@[\w.-]+ [^\]\r\n]{0,256}\]|[\w.-]+@[\w.-]+:[^\r\n ]{0,256})[#$] ', line)]
+        blocks = [(i + 1, j) for i, j in zip(prompts, prompts[1:] + [len(lines)])]
+        return (rendered, blocks) if with_blocks else rendered
     result = []
     start = 0
     editing = False
+    line_count = 0
+    output_start = None
+    blocks = []
     for marker in _EDITOR.finditer(text):
         part = text[start:marker.start()]
         enable = marker[1] == 'h'
-        result.append(_editor(part, closed=not enable) if editing else _output(part))
+        rendered = _editor(part, closed=not enable) if editing else _output(part)
+        result.append(rendered)
+        line_count += rendered.count('\n')
+        if enable and output_start is not None:
+            blocks.append((output_start, line_count + bool(rendered and not rendered.endswith('\n'))))
+            output_start = None
+        if editing and not enable and any(_PROMPT.match(line) for line in rendered.split('\n')):
+            output_start = line_count + (not rendered.endswith('\n'))
         editing, start = enable, marker.end()
-    result.append(_editor(text[start:], closed=False) if editing else _output(text[start:]))
-    return ''.join(result)
+    rendered = _editor(text[start:], closed=False) if editing else _output(text[start:])
+    result.append(rendered)
+    if output_start is not None:
+        blocks.append((output_start, line_count + rendered.count('\n') + bool(rendered and not rendered.endswith('\n'))))
+    rendered = ''.join(result)
+    return (rendered, blocks) if with_blocks else rendered

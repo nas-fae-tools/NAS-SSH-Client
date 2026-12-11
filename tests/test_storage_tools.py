@@ -310,6 +310,19 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             result = await s.volume_occupants('/volume1')
             self.assertFalse(result['ok'], result)
 
+    async def test_missing_home_on_stdout_with_cr_does_not_become_a_pid(self):
+        s = self.volume_fixture(3)
+        run = s._sudo_run.side_effect
+        async def warned(cmd):
+            result = await run(cmd)
+            if 'LC_ALL=C fuser -m' in cmd:
+                result.stdout = 'Could not chdir to home directory /home/test001: No such file or directory\r\r\n' + result.stdout
+            return result
+        s._sudo_run.side_effect = warned
+        result = await s.volume_occupants('/volume1')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['services'][0]['pids'], [1000, 1001, 1002])
+
     async def test_scan_v2_and_docker(self):
         result=await self.volume_fixture(1,"0::/system.slice/docker-"+"a"*64+".scope").volume_occupants("/volume1")
         self.assertEqual(len(result["containers"]),1);self.assertEqual(result["services"],[])

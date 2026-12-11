@@ -1,7 +1,7 @@
 from PyInstaller.archive.readers import CArchiveReader
 
-ORIG = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
-FIX  = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client-1407fix-20260823-1748.exe"
+ORIG = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
+FIX  = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-1407fix-20260823-1748.exe"
 
 ar_o = CArchiveReader(ORIG)
 ar_f = CArchiveReader(FIX)

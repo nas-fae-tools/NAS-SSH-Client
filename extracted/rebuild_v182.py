@@ -21,8 +21,8 @@ style.css（bf-layout 分栏 + ibtn 图标按钮 + ops 面板样式）。
 """
 import os, sys, struct, zlib, re, datetime, types, marshal
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # v1.81 正式
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.82.new.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # v1.81 正式
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.82.new.exe"
 SOURCE_DIR = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-dev-kit\source"
 
 sys.path.insert(0, r"C:\Users\2721\.workbuddy\binaries\python\envs\build611\Lib\site-packages")

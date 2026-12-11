@@ -16,8 +16,8 @@ v1.38：性能优化（代码审查产出，全部集中在 I/O 往返次数）�
 """
 import os, sys, struct, zlib, re, datetime
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # v1.37 基底（只读）
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.38.new.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # v1.37 基底（只读）
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.38.new.exe"
 SOURCE_DIR = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-dev-kit\source"
 
 sys.path.insert(0, r"C:\Users\2721\.workbuddy\binaries\python\envs\build611\Lib\site-packages")

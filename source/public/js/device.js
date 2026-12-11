@@ -127,7 +127,7 @@ const DeviceInfo = (() => {
     html += '<div class="dev-row"><span class="k">内核</span><span class="v" data-key="uname"></span></div>';
     // v2.12: 固件版本（/etc/os-release OS_VERSION，如 1.20.0.0142）
     html += '<div class="dev-row"><span class="k">固件版本</span><span class="v" data-key="fwver"></span></div>';
-    const hasMcu = String(d.ugreen_model || d.model || '').replace(/[\s_-]+/g, '').toLowerCase() === 'dh4300plus';
+    const hasMcu = String(d.vendor_model || d.model || '').replace(/[\s_-]+/g, '').toLowerCase() === 'dh4300plus';
     if (hasMcu) html += '<div class="dev-row"><span class="k">MCU 版本</span><span class="v" data-key="mcu"></span></div>';
     html += '</div>';
 

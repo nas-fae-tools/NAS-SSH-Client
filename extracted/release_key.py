@@ -10,12 +10,15 @@ from pathlib import Path
 import sys
 
 
-ENV_NAME = 'UGREEN_SSH_SIGNING_KEY'
-KEY_LOCATION = Path('.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem')
+ENV_NAME = 'NAS_SSH_SIGNING_KEY'
+KEY_LOCATION = Path('.workbuddy/release-keys/nas-ssh-client/update-signing.pem')
+# 只读兼容已有发布环境，不复制、不移动，也不重新生成私钥。
+LEGACY_ENV_NAME = 'UGREEN_SSH_SIGNING_KEY'
+LEGACY_KEY_LOCATION = Path('.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem')
 _CONFIGURATION = (
     '请将原发布私钥安全复制到 Path.home() / '
-    "'.workbuddy/release-keys/ugreen-nas-ssh-client/update-signing.pem'，"
-    '或设置 UGREEN_SSH_SIGNING_KEY 为原私钥文件路径，或使用 --signing-key 显式指定。'
+    "'.workbuddy/release-keys/nas-ssh-client/update-signing.pem'，"
+    '或设置 NAS_SSH_SIGNING_KEY 为原私钥文件路径，或使用 --signing-key 显式指定。'
     '缺少原密钥必须停止发布，勿重新生成密钥或更换信任公钥。'
 )
 
@@ -65,7 +68,13 @@ def resolve_signing_key(explicit=None, *, public_key=None):
     """返回已核验的绝对路径；public_key 仅供隔离测试注入 fixture 公钥。"""
     selected = explicit if explicit is not None else os.environ.get(ENV_NAME)
     if selected is None:
+        selected = os.environ.get(LEGACY_ENV_NAME)
+    if selected is None:
         selected = Path.home() / KEY_LOCATION
+        if not selected.exists():
+            legacy = Path.home() / LEGACY_KEY_LOCATION
+            if legacy.exists():
+                selected = legacy
     try:
         if not os.fspath(selected):
             raise ValueError

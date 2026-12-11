@@ -8,7 +8,7 @@ v1.22 已保存连接删除二次确认：以当前已交付的 v1.21 exe 为基
 import os, struct, zlib, re, datetime
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 DST_EXE = SRC_EXE  # 覆盖式更新正式名
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 

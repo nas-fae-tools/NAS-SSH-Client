@@ -17,8 +17,8 @@ import share_source as share
 HOST = 'https://kfnas-8800p.cn73.ug.link'
 DIRECTORY = '/volume1/docker/nasdiag-updates-lan/data/ssh-client'
 COOKIE = 'share_cookie_' + share.SHARE_ID
-PACKAGE = '2.11/ugreen-NAS-SSH-Client-v2.11.exe'
-MANIFEST = b'{"product":"ugreen-nas-ssh-client","version":"2.11"}'
+PACKAGE = '2.11/NAS-SSH-Client-v2.11.exe'
+MANIFEST = b'{"product":"nas-ssh-client","version":"2.11"}'
 
 
 def envelope(data):
@@ -430,7 +430,7 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
             for package in ('../latest.json', '/2.11/a.exe', PACKAGE + '?x=1',
                             PACKAGE.replace('2.11/', '2.10/'),
                             PACKAGE.replace('SSH-Client', 'Diag'), PACKAGE.replace('/', '%2f'),
-                            PACKAGE.replace('/', '\\'), '65536.1/ugreen-NAS-SSH-Client-v65536.1.exe', None):
+                            PACKAGE.replace('/', '\\'), '65536.1/NAS-SSH-Client-v65536.1.exe', None):
                 with self.subTest(package=package), self.assertRaises(share.ShareError):
                     await share.ShareSource().stream_package(package, 6, lambda *args: None)
             for size in (True, 0, -1, 512 * 1024 * 1024 + 1, '6'):

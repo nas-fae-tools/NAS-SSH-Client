@@ -21,8 +21,8 @@ API 也不存在，改为后端 Win32 系统原生移动循环——100% 可靠�
 """
 import os, sys, struct, zlib, re, datetime, types, marshal, tempfile
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # v1.36 基底
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.37.new.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # v1.36 基底
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.37.new.exe"
 SOURCE_DIR = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-dev-kit\source"
 
 sys.path.insert(0, r"C:\Users\2721\.workbuddy\binaries\python\envs\build611\Lib\site-packages")

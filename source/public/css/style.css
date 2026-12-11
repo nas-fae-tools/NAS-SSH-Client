@@ -1575,6 +1575,7 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 /* v2.22: 快照回放——列宽跟随窗口，长行自动软换行（bufMap 保证行号定位精准） */
 .snap-replay { overflow: auto; overscroll-behavior: contain; background: var(--term-bg); color: var(--term-fg); font: 13px/1.6 Consolas, "Microsoft YaHei", monospace; tab-size: 4; padding: 8px 0 20px; box-sizing: border-box; }
 .snap-text-line { position: relative; min-height: 1.6em; padding-left: 6.5ch; padding-right: 12px; }
+.snap-output-fold { display: block; margin: 6px 12px 6px 6.5ch; color: var(--muted); white-space: normal; text-align: left; }
 .snap-text-line::before { content: attr(data-line); position: absolute; left: 0; width: 5.3ch; text-align: right; color: var(--muted); font-size: 11px; line-height: 20.8px; user-select: none; }
 .snap-line-content { white-space: pre-wrap; overflow-wrap: anywhere; }
 .snap-connection-event { background: var(--panel-2); color: var(--text); border-left: 3px solid var(--warn); margin: 6px 0; font-weight: 500; }

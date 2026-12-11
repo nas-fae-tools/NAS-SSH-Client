@@ -15,8 +15,8 @@ _snapshot_cleanup 里的 lvremove -y vg/{snap_name} 把已存在的旧快照误�
 """
 import os, sys, struct, zlib, re, datetime, types, marshal
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"   # v1.49 基底
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.v1.50.new.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"   # v1.49 基底
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.v1.50.new.exe"
 SOURCE_DIR = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-dev-kit\source"
 
 sys.path.insert(0, r"C:\Users\2721\.workbuddy\binaries\python\envs\build611\Lib\site-packages")

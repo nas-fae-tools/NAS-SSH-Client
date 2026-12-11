@@ -4,7 +4,7 @@
 import sys, struct, zlib, marshal
 from PyInstaller.archive.readers import CArchiveReader
 
-EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
+EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
 ar = CArchiveReader(EXE)
 
 # 找 PYZ-00.pyz

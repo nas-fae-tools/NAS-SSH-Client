@@ -3,18 +3,18 @@
 import os, shutil, subprocess, time, glob, re, json, urllib.request
 
 BASE = r"C:\Users\2721\Desktop\workbuddy"
-OFFICIAL = os.path.join(BASE, "ugreen-NAS-SSH-Client.exe")
-NEW = os.path.join(BASE, "ugreen-NAS-SSH-Client.v2.02.new.exe")
+OFFICIAL = os.path.join(BASE, "NAS-SSH-Client.exe")
+NEW = os.path.join(BASE, "NAS-SSH-Client.v2.02.new.exe")
 BACKUP_DIR = os.path.join(BASE, "backup")
-ARCHIVE_DIR = r"C:\Users\2721\Desktop\工具\ssh-client\ugreen-NAS-SSH-Client"
-ARCHIVE_NAME = "ugreen-NAS-SSH-Client-v2.02.exe"
+ARCHIVE_DIR = r"C:\Users\2721\Desktop\工具\ssh-client\NAS-SSH-Client"
+ARCHIVE_NAME = "NAS-SSH-Client-v2.02.exe"
 MAX_KEEP = 8
 
 # 1. 杀旧进程
 out = subprocess.run(["tasklist", "/FO", "CSV"], capture_output=True).stdout.decode("gbk", "replace")
 killed = []
 for line in out.splitlines():
-    if "ugreen-NAS-SSH-Client" in line:
+    if "NAS-SSH-Client" in line:
         pid = line.split('","')[1].strip('"')
         r = subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
         killed.append((pid, r.returncode))
@@ -26,7 +26,7 @@ os.makedirs(BACKUP_DIR, exist_ok=True)
 prev_md5 = subprocess.run(["certutil", "-hashfile", OFFICIAL, "MD5"], capture_output=True).stdout.decode("gbk", "replace").splitlines()[1].strip()
 print("[PREV-MD5]", prev_md5)
 stamp = time.strftime("%Y%m%d-%H%M%S")
-bak = os.path.join(BACKUP_DIR, f"ugreen-NAS-SSH-Client-{stamp}.exe")
+bak = os.path.join(BACKUP_DIR, f"NAS-SSH-Client-{stamp}.exe")
 shutil.copy2(OFFICIAL, bak)
 print("[BACKUP]", bak, os.path.getsize(bak))
 
@@ -38,7 +38,7 @@ print("[REPLACE] ->", OFFICIAL, os.path.getsize(OFFICIAL))
 os.makedirs(ARCHIVE_DIR, exist_ok=True)
 shutil.copy2(OFFICIAL, os.path.join(ARCHIVE_DIR, ARCHIVE_NAME))
 print("[ARCHIVE]", ARCHIVE_NAME)
-arch = sorted(glob.glob(os.path.join(ARCHIVE_DIR, "ugreen-NAS-SSH-Client-v*.exe")),
+arch = sorted(glob.glob(os.path.join(ARCHIVE_DIR, "NAS-SSH-Client-v*.exe")),
               key=lambda p: [int(x) for x in re.findall(r"\d+", os.path.basename(p))])
 while len(arch) > MAX_KEEP:
     old = arch.pop(0)

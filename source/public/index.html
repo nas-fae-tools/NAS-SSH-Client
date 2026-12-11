@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NAS SSH 客户端 · 小王爷开发</title>
+  <title>NAS-SSH-Client</title>
   <script id="runtime-compat-check">
     // 保持 ES5 语法：旧 IE 内核也能展示恢复说明，不能依赖主应用脚本成功解析。
     (function () {
@@ -24,6 +24,7 @@
   </style>
   <link rel="stylesheet" href="/static/vendor/xterm/xterm.css" />
   <link rel="stylesheet" href="/static/css/style.css" />
+  <link rel="stylesheet" href="/static/css/tools.css" />
   <link rel="stylesheet" href="/static/css/mcu-upgrade.css" />
 </head>
 <body class="focus-workspace">
@@ -38,7 +39,7 @@
   <div class="titlebar" id="titlebar">
     <div class="titlebar-drag" id="titlebar-drag">
       <span class="titlebar-logo" aria-hidden="true">&gt;_</span>
-      <span class="titlebar-title">NAS SSH 客户端</span>
+      <span class="titlebar-title">NAS-SSH-Client</span>
       <span class="titlebar-ver" id="titlebar-ver" style="display:none"></span>
       <span class="titlebar-badge">仅供内部使用</span>
     </div>
@@ -491,6 +492,7 @@
         <p class="muted" id="update-notes" style="white-space:pre-wrap;max-height:100px;overflow:auto" hidden></p>
         <p class="muted">提示：左侧边栏和右侧文件传输宽度按窗口百分比调整，也可直接拖动边缘。终端字号百分比仅调整终端文字，不影响主界面字号。</p>
         <p class="muted theme-credits"><a href="/static/theme-credits.html" target="_blank" rel="noopener noreferrer">主题来源、版权与完整 MIT 许可</a></p>
+        <p class="muted theme-credits"><a href="/static/btdu/btdu-v0.7.2-source.zip" download="btdu-v0.7.2-source.zip">btdu 开源许可与源码</a></p>
       </div>
       <div class="modal-foot">
         <button class="btn" id="settings-reset">恢复默认</button>
@@ -549,7 +551,7 @@
   <div class="modal-mask" id="exit-modal" role="dialog" aria-modal="true" aria-labelledby="exit-title" aria-describedby="exit-description">
     <div class="modal modal-sm">
       <div class="modal-head">
-        <span id="exit-title">退出 NAS SSH 客户端？</span>
+        <span id="exit-title">退出 NAS-SSH-Client？</span>
         <button class="modal-close" id="exit-close" type="button" aria-label="取消退出">×</button>
       </div>
       <div class="modal-body">

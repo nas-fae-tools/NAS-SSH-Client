@@ -21,6 +21,11 @@ _context = contextvars.ContextVar("nas_tool_connection", default=None)
 _busy = {}
 q = shlex.quote
 
+
+def _without_home_warning(value):
+    return "".join(line for line in (value or "").splitlines(keepends=True)
+        if not re.fullmatch(r"Could not chdir to home directory .+: No such file or directory", line.strip()))
+
 # These units keep remote access, NAS control and storage management available.
 # Keep them visible in scans, but never stop them to release a mounted volume.
 VOLUME_PROTECTED_SERVICES = {
@@ -96,6 +101,54 @@ def tool_operation(mutating=False, timeout=120):
 
 
 class StorageTools:
+    @tool_operation()
+    async def btdu_info(self):
+        import btdu_tool
+        arch = (await self._tool_run("uname -m")).strip()
+        info, _ = btdu_tool.asset(arch)
+        result = await self._sudo_run("findmnt -J -t btrfs -o TARGET,FSTYPE")
+        check_connection(self)
+        raw = _without_home_warning(result.stdout)
+        errors = _without_home_warning(result.stderr).strip()
+        if result.returncode not in (0, 1) or errors or (result.returncode == 1 and raw.strip()):
+            raise RuntimeError("无法查询 BTRFS 挂载点：" + (errors or raw)[-1000:])
+        mounts = []
+        def visit(rows):
+            for row in rows:
+                target = row.get("target", "")
+                # The personal directory is also covered by its storage volume.
+                normalized = posixpath.normpath(target)
+                home = normalized == "/home" or normalized.startswith("/home/")
+                if row.get("fstype") == "btrfs" and target.startswith("/") and not home and not any(ord(c) < 32 for c in target):
+                    mounts.append(target)
+                visit(row.get("children", []))
+        visit(json.loads(raw or '{}').get("filesystems", []))
+        digest = await self._tool_run("if test -f " + q(info["path"]) + " && test -x " + q(info["path"]) + " && test ! -L " + q(info["path"]) + "; then sha256sum -- " + q(info["path"]) + "; fi")
+        info.update(mounts=sorted(set(mounts)), installed=digest.split()[:1] == [info["sha256"]])
+        return {"ok": True, **info}
+
+    @tool_operation(mutating=True, timeout=180)
+    async def btdu_install(self, mount):
+        import btdu_tool
+        info = await self.btdu_info()
+        if not info.get("ok"):
+            return info
+        if mount and mount not in info["mounts"]:
+            raise ValueError("目标不是当前已挂载的 BTRFS 文件系统，请重新检测")
+        if info["installed"]:
+            return {**info, "already_installed": True, "command": q(info["path"]) + " " + q(mount) if mount else "",
+                    "msg": "已存在工具，无需重复注入"}
+        _, data = btdu_tool.asset(info["architecture"])
+        script, payload = btdu_tool.transfer(info, data)
+        check_connection(self)
+        result = await self.conn.run("cd / && sudo -S -p '' bash --noprofile --norc -c " + q(script),
+            input=self.password + "\n" + payload, check=False, timeout=150)
+        check_connection(self)
+        if result.returncode != 0 or _without_home_warning(result.stdout).strip() != info["sha256"]:
+            raise RuntimeError("btdu 注入未获确认，请重新检测，并检查 sudo 权限、/root 空间及连接。" + (result.stderr or "")[-1000:])
+        return {**info, "ok": True, "installed": True, "already_installed": False,
+                "command": q(info["path"]) + " " + q(mount) if mount else "", "msg": "注入成功"}
+
     async def _tool_run(self, command):
         check_connection(self)
         result = await self._sudo_run(command)
@@ -104,7 +157,7 @@ class StorageTools:
             raise RuntimeError(((result.stderr or "") + (result.stdout or ""))[-2000:] or "远程命令失败")
         if len(result.stdout or "") > 1048576:
             raise RuntimeError("远端输出超过 1MiB，本次结果不完整")
-        return result.stdout or ""
+        return _without_home_warning(result.stdout)
 
     @staticmethod
     def _lvm_name(value):
@@ -588,11 +641,14 @@ class StorageTools:
         # fuser puts PID list on stdout and the mount label/access flags on stderr.
         # sshd can warn before the shell starts when this account has no home.
         # Only this exact startup warning is harmless; retain rc and all real errors.
-        stderr = re.sub(r"(?m)^Could not chdir to home directory [^\r\n]+: No such file or directory\r?$", "", res.stderr or "")
+        # Some SSH servers put startup diagnostics on stdout, and use CR/CRLF.
+        # Never interpret numbers in a missing home path as occupying PIDs.
+        stdout = _without_home_warning(res.stdout)
+        stderr = _without_home_warning(res.stderr)
         stderr = re.sub(re.escape(mount) + r":?", "", stderr).strip()
-        if res.returncode not in (0, 1) or (res.returncode == 1 and (res.stdout or "").strip()) or re.search(r"error|denied|not found|cannot|failed", stderr, re.I):
+        if res.returncode not in (0, 1) or (res.returncode == 1 and stdout.strip()) or not re.fullmatch(r"[\s\d]*", stdout) or re.search(r"error|denied|not found|cannot|failed|no such file", stderr, re.I):
             raise RuntimeError("fuser 扫描失败：" + (res.stderr or res.stdout or "未知错误")[-1000:])
-        pids = sorted(set(re.findall(r"\b\d+\b", res.stdout or "")), key=int)
+        pids = sorted(set(stdout.split()), key=int)
         truncated = len(pids) > 4096
         if truncated:
             issues.append(f"发现 {len(pids)} 个 PID，超过单次 4096 上限；结果不完整，请缩小占用后重扫")

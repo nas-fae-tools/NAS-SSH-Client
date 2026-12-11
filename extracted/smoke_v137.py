@@ -14,7 +14,7 @@ if alive:
     print(f"[SKIP] 已有实例运行于端口 {alive}，冒烟测试会被单实例逻辑污染，跳过自动冒烟")
     sys.exit(0)
 
-EXE = r"C:/Users/2721/Desktop/workbuddy/ugreen-NAS-SSH-Client.v1.37.new.exe"
+EXE = r"C:/Users/2721/Desktop/workbuddy/NAS-SSH-Client.v1.37.new.exe"
 proc = subprocess.Popen([EXE])
 
 user32 = ctypes.windll.user32

@@ -23,7 +23,7 @@ const report={layouts:[],requests:[],errors:[]};
     for(const [module,title,loaded] of modules) {
      await p.locator(`[data-module="${module}"]`).focus();await p.keyboard.press('Enter');
      assert.equal(await p.locator('#tool-title').textContent(),title);
-     assert.equal(await p.locator('#tool-back').textContent(),'← 返回工具列表');
+     assert.equal(await p.locator('#tool-back').textContent(),'返回工具列表');
      await p.locator('#tool-detect').click();await p.locator(loaded).first().waitFor();
      if(module==='btrfs') {await p.locator('.bf-vol-card').click();await p.locator('#btrfs-dusage').waitFor();}
      const layout=await p.locator('#body-tool').evaluate(root=>{
@@ -36,7 +36,7 @@ const report={layouts:[],requests:[],errors:[]};
      assert(!layout.body.overflow,`${theme}/${width}/${module}: body overflows`);
      assert(!layout.back.overflow && !layout.probe.overflow);
      assert(layout.controls.every(c=>c.left>=layout.pane.x-1&&c.right<=layout.pane.right+1),JSON.stringify(layout.controls));
-     assert(layout.back.w>=width-32 && layout.probe.w>=width-32);
+     assert(layout.back.w>=90 && layout.back.h>=27 && layout.probe.w>=width-32);
      const before=await p.locator('#tool-back').boundingBox();
      await p.locator('#tool-body').evaluate(el=>el.scrollTop=el.scrollHeight);
      assert.deepEqual(await p.locator('#tool-back').boundingBox(),before,'Back remains reachable while body scrolls');
@@ -46,7 +46,7 @@ const report={layouts:[],requests:[],errors:[]};
       await p.locator('#sftp-pane').screenshot({path:path.join(output,`tools-${module}-${theme}.png`)});
      }
      await p.locator('#tool-back').click();
-     assert.equal(await p.locator('.tool-module-card').count(),4);
+     assert.equal(await p.locator('.tool-module-card').count(),5);
      assert(!await p.locator('#tool-back').isVisible());assert(!await p.locator('#tool-detect').isVisible());
      report.layouts.push({theme,width,module});
     }

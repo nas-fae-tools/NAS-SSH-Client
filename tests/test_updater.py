@@ -28,7 +28,7 @@ DATA = b'MZ' + b'isolated package' * 8192
 
 def signed(data=DATA, version='2.10', **changes):
     value = dict(product=u.PRODUCT, version=version,
-                 package=f'{version}/ugreen-NAS-SSH-Client-v{version}.exe',
+                 package=f'{version}/NAS-SSH-Client-v{version}.exe',
                  size=len(data), sha256=hashlib.sha256(data).hexdigest(), notes='局域网更新说明')
     value.update(changes)
     signature = KEY.sign(u._json_bytes([value[k] for k in u._FIELDS]), ec.ECDSA(hashes.SHA256()))
@@ -75,9 +75,9 @@ class ManifestTests(unittest.TestCase):
     def test_cross_product_and_paths(self):
         changes = [dict(product='diagnostic-assistant'), dict(version='2.10.1.1'),
                    dict(package='../evil.exe'), dict(package='https://1.1.1.1/evil.exe'),
-                   dict(package='2.09/ugreen-NAS-SSH-Client-v2.10.exe'),
-                   dict(package='2.10/ugreen-NAS-SSH-Client-v2.10.exe?x=1'),
-                   dict(package='2.10\\ugreen-NAS-SSH-Client-v2.10.exe'),
+                   dict(package='2.09/NAS-SSH-Client-v2.10.exe'),
+                   dict(package='2.10/NAS-SSH-Client-v2.10.exe?x=1'),
+                   dict(package='2.10\\NAS-SSH-Client-v2.10.exe'),
                    dict(package='2.10/%2e%2e/evil.exe'), dict(size=True), dict(size=0),
                    dict(size=u.MAX_PACKAGE_BYTES + 1), dict(sha256='A' * 64),
                    dict(notes='字' * 8192)]
@@ -124,7 +124,7 @@ class ManifestTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == 'nt', '基底资源仅在 Windows 上读取')
     def test_real_base_pe_read_only(self):
-        path = Path(__file__).resolve().parents[1] / 'base/ugreen-NAS-SSH-Client-v1.34.exe'
+        path = Path(__file__).resolve().parents[1] / 'base/NAS-SSH-Client-v1.34.exe'
         info = u._product_info(path)
         self.assertEqual(info['ProductName'], 'NAS SSH Client')
         self.assertEqual(u.read_pe_version(path), '1.34.2026.827-1949')
@@ -159,7 +159,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
     def application(self):
         app = web.Application()
         app.router.add_get('/latest.json', self.handle_manifest)
-        app.router.add_get('/2.10/ugreen-NAS-SSH-Client-v2.10.exe', self.handle_package)
+        app.router.add_get('/2.10/NAS-SSH-Client-v2.10.exe', self.handle_package)
         app.router.add_get('/redirect-target', self.handle_external)
         return app
 
@@ -258,7 +258,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         """v2.13: 历史随机名堆积的同内容副本在下载后自动清理。"""
         downloads = self.root / 'updates'
         downloads.mkdir(parents=True, exist_ok=True)
-        dup = downloads / 'ugreen-NAS-SSH-Client-v2.10-deadbeefdeadbeefdeadbeefdeadbeef.exe'
+        dup = downloads / 'NAS-SSH-Client-v2.10-deadbeefdeadbeefdeadbeefdeadbeef.exe'
         dup.write_bytes(DATA)
         with mock.patch.object(u, '_read_pe_info', return_value=pe_info()):
             await self.client.check()
@@ -270,7 +270,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         downloads = self.root / 'updates'
         downloads.mkdir(parents=True, exist_ok=True)
         manifest = self.manifest
-        bad = downloads / (f'ugreen-NAS-SSH-Client-v{manifest["version"]}'
+        bad = downloads / (f'NAS-SSH-Client-v{manifest["version"]}'
                            f'-{manifest["sha256"][:32]}.exe')
         bad.write_bytes(b'x' * manifest['size'])
         with mock.patch.object(u, '_read_pe_info', return_value=pe_info()):
@@ -281,7 +281,7 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
 
     def test_target_name_pattern(self):
         """v2.13: 目标名放宽——分发改名 NAS-SSH-Client*.exe 也可安全更新。"""
-        self.assertTrue(u._TARGET.fullmatch('ugreen-NAS-SSH-Client.exe'))
+        self.assertTrue(u._TARGET.fullmatch('NAS-SSH-Client.exe'))
         self.assertTrue(u._TARGET.fullmatch('UGREEN-nas-ssh-client-v2.10.EXE'))
         self.assertTrue(u._TARGET.fullmatch('NAS-SSH-Client.exe'))
         self.assertTrue(u._TARGET.fullmatch('NAS-SSH-Client-v2.12.exe'))
@@ -445,9 +445,9 @@ class HandoffTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.work = self.root / 'updates' / ('handoff-' + 'a' * 32)
         self.work.mkdir(parents=True)
-        self.target = self.root / 'ugreen-NAS-SSH-Client-v2.09.exe'
+        self.target = self.root / 'NAS-SSH-Client-v2.09.exe'
         self.target.write_bytes(b'old executable')
-        self.helper = self.work / 'ugreen-NAS-SSH-Updater.exe'
+        self.helper = self.work / 'NAS-SSH-Updater.exe'
         self.helper.write_bytes(DATA)
         self.job_path = self.work / 'job.json'
         self.job = dict(schema=1, product=u.PRODUCT, manifest=signed(), target=str(self.target),
@@ -1043,6 +1043,27 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.target.read_bytes(), b'old executable')
         with self.assertRaises(u.UpdateError):
             u.prepare_handoff(self.target, self.helper, self.job['manifest'], self.root / 'data')
+
+    def test_locally_prefixed_target_keeps_helper_prefix_and_neutral_protocol(self):
+        self.target = self.target.rename(self.root / ('ugreen-' + self.target.name))
+        windows = mock.Mock()
+        windows.capture_current.return_value = self.job['processes']
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u.subprocess, 'Popen') as launch:
+            handoff = u.prepare_handoff(self.target, self.helper, self.job['manifest'], self.root / 'data')
+        job = u._validate_job(handoff.job_path, runtime=False)
+        self.assertEqual(Path(job['helper']).name, 'ugreen-NAS-SSH-Updater.exe')
+        self.assertEqual(job['product'], u.PRODUCT)
+        self.assertEqual(job['manifest'], self.job['manifest'])
+        self.assertEqual(Path(job['helper']).read_bytes(), DATA)
+        self.assertEqual(launch.call_args.args[0][0], job['helper'])
+        # Arbitrary helper names and unrelated target/helper pairs remain forbidden.
+        job['helper'] = str(Path(job['helper']).with_name('arbitrary.exe'))
+        u._write_json(handoff.job_path, job)
+        with self.assertRaises(u.UpdateError):
+            u._validate_job(handoff.job_path, runtime=False)
 
     def test_windows_prototypes_and_current_process_identity_read_only(self):
         if os.name != 'nt':

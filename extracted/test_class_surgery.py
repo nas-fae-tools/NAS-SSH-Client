@@ -4,7 +4,7 @@ sys.path.insert(0, r"C:/Users/2721/.workbuddy/binaries/python/envs/build611/Lib/
 from PyInstaller.archive.readers import CArchiveReader
 
 SOURCE = r"C:/Users/2721/Desktop/workbuddy/NAS-SSH-Client-dev-kit/source/main.py"
-EXE = r"C:/Users/2721/Desktop/workbuddy/ugreen-NAS-SSH-Client.exe"
+EXE = r"C:/Users/2721/Desktop/workbuddy/NAS-SSH-Client.exe"
 
 # 1) 编译新 main.py，提取新 WindowApi
 new_main_code = compile(open(SOURCE, encoding="utf-8").read(), "main.py", "exec")

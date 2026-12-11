@@ -135,7 +135,14 @@ const TermMgr = (() => {
     // xterm.js 字体/容器尺寸变更后，先 fit 再主动通知后端 resize
     if (!s) return;
     try {
-      s.fit.fit();
+      // FitAddon.fit clears the DOM renderer before resize. During native
+      // sizing that paints a blank frame. The public resize API redraws cells
+      // itself; measure with the addon and preserve the existing glyphs.
+      const size = s.fit.proposeDimensions();
+      if (size && Number.isFinite(size.cols) && Number.isFinite(size.rows)
+          && (s.term.cols !== size.cols || s.term.rows !== size.rows)) {
+        s.term.resize(size.cols, size.rows);
+      }
     } catch (e) {}
     sendResize(s);
   }
@@ -249,8 +256,15 @@ const TermMgr = (() => {
     });
 
     // Ctrl + 滚轮缩放终端字体（不缩放整个页面）
-    const FONT_SIZE_KEY = "ugreen-nas-ssh-term-font-size";
-    const savedFont = localStorage.getItem(FONT_SIZE_KEY);
+    const FONT_SIZE_KEY = "nas-ssh-term-font-size";
+    let savedFont = null;
+    try {
+      savedFont = localStorage.getItem(FONT_SIZE_KEY);
+      if (savedFont === null) {
+        savedFont = localStorage.getItem("ugreen-nas-ssh-term-font-size");
+        if (savedFont !== null) localStorage.setItem(FONT_SIZE_KEY, savedFont);
+      }
+    } catch (e) {}
     if (savedFont) {
       const fs = parseInt(savedFont, 10);
       if (fs >= 8 && fs <= 32) term.options.fontSize = fs;

@@ -1,7 +1,7 @@
 import os
 from PyInstaller.archive.readers import CArchiveReader
 
-exe = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+exe = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 ar = CArchiveReader(exe)
 name = "public/js/app.js"
 raw = ar.extract(name).decode("utf-8", "replace")

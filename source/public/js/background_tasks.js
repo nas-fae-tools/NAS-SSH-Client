@@ -237,7 +237,7 @@
     if(!command.trim()){message('请填写要后台执行的命令',true);$('#bt-command').focus();return;}
     if(command.length>16000){message('命令最多 16000 字符',true);return;}
     if(!draftId)draftId=crypto.randomUUID().replaceAll('-','');
-    const logPath=$('#bt-log-path').value.trim()||'/tmp/ugreen-ssh-task-'+draftId+'.log';
+    const logPath=$('#bt-log-path').value.trim()||'/tmp/nas-ssh-task-'+draftId+'.log';
     if(!logPath.startsWith('/')){message('日志文件须使用远端绝对路径，例如 /tmp/task.log',true);return;}
     saveDraft();submit({id:draftId,name:$('#bt-name').value,command,log_path:logPath});
   }
@@ -259,7 +259,7 @@
         <p class="muted bt-help">root · 工作目录 /root · 断开后继续执行，无需追加 nohup 或 &amp;。</p>
         <label class="fld"><span>执行命令</span><textarea autocomplete="off" id="bt-command" rows="2" maxlength="16000" spellcheck="false" placeholder="支持多行命令"></textarea></label>
         <div class="row2"><label class="fld"><span>任务名称（可选）</span><input autocomplete="off" id="bt-name" maxlength="100" placeholder="例如：日志打包" /></label>
-          <label class="fld bt-path-field"><span>日志文件路径</span><input autocomplete="off" id="bt-log-path" maxlength="4096" placeholder="留空自动生成 /tmp/ugreen-ssh-task-任务编号.log" spellcheck="false" /></label></div>
+          <label class="fld bt-path-field"><span>日志文件路径</span><input autocomplete="off" id="bt-log-path" maxlength="4096" placeholder="留空自动生成 /tmp/nas-ssh-task-任务编号.log" spellcheck="false" /></label></div>
         <div class="bt-toolbar"><button id="bt-start" class="btn btn-primary" type="button">后台运行</button>
           <span class="bt-spacer"></span><label class="bt-check"><input id="bt-auto" type="checkbox" checked />自动刷新</label><button id="bt-refresh" class="btn btn-sm" type="button">刷新</button></div>
         <div id="bt-start-confirm" class="bt-confirm bt-danger-confirm" role="alert" hidden></div>

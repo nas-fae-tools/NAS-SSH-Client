@@ -215,6 +215,32 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    const actions=f.calls.filter(x=>x.path==='/api/volume/service');assert.equal(actions.length,1);
    return {actions};
   });
+  for (const [module,loaded] of [['volscan','#volscan-mount'],['snapshot','#snap-size'],['btrfs','#btrfs-health']]) {
+   await test(`UI-26 ${module} new session starts empty and restores its own state`,async f=>{
+    await enter(f,module);assert.equal(await f.page.locator(loaded).count(),1);
+    const field=module==='snapshot'?'#snap-size':module==='btrfs'?'#btrfs-dusage':'#volscan-mount';
+    const aValue=await f.page.locator(field).inputValue();
+    await selectSession(f,'fixture-b');
+    assert.equal(await f.page.locator('#tool-title').innerText(),'工具列表','Untouched B must open the tool homepage');
+    assert.equal(await f.page.locator('.tool-module-card').count(),5);
+    assert.equal(await f.page.locator(loaded).count(),0,'A result must not appear on B homepage');
+    await f.page.locator(`[data-module="${module}"]`).click();
+    assert.equal(await f.page.locator(loaded).count(),0,'New session must not inherit the previous session DOM');
+    await selectSession(f,'fixture-a');
+    assert.equal(await f.page.locator(loaded).count(),1,'Original session keeps its own tool result');
+    await selectSession(f,'fixture-b');
+    assert.equal(await f.page.locator(loaded).count(),0,'Switching twice cannot leak the old result');
+    await enter(f,module);
+    const bValue=module==='snapshot'?'22G':module==='btrfs'?'42':'/volume2';
+    if(module==='volscan')await f.page.locator(field).selectOption(bValue);else await f.page.locator(field).fill(bValue);
+    await selectSession(f,'fixture-a');
+    assert.equal(await f.page.locator(field).inputValue(),aValue,'A must retain its own form after B uses the tool');
+    await selectSession(f,'fixture-b');
+    assert.equal(await f.page.locator(field).inputValue(),bValue,'B must retain only its own form');
+    if(module==='snapshot')assert.equal(await f.page.locator('#snap-vg option[value="vg_a"]').count(),0,'B topology cannot contain A volume group');
+    return {isolated:true};
+   });
+  }
  }finally{await browser.close();fs.writeFileSync(path.join(output,'browser-results.json'),JSON.stringify(report,null,2));}
  if(report.cases.some(x=>x.status==='TEST_ERROR'))process.exitCode=1;
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -3,8 +3,18 @@
   const sessions = {};
   window.__toolSessionInfo = (sid) => sessions[sid] || {}; // sid -> {sid,name,host,port,username,status,last_error}
   const order = [];    // sid 顺序数组，驱动左侧列表与顶部标签页的排列，支持拖拽重排
-  const LS_SESSION_ORDER = "ugreen-nas-ssh-session-order";
-  const LS_KEY = "ugreen-nas-ssh-saved-conns";
+  const LS_SESSION_ORDER = "nas-ssh-session-order";
+  // Copy only when the new key is absent; keep legacy values for older clients.
+  function readStored(storage, key, legacy) {
+    const value = storage.getItem(key);
+    if (value !== null) return value;
+    const old = storage.getItem(legacy);
+    if (old !== null) {
+      try { storage.setItem(key, old); } catch (e) {}
+    }
+    return old;
+  }
+  const LS_KEY = "nas-ssh-saved-conns";
   let savedConns = []; // 改为从后端持久化文件加载
 
   // ---------- 界面百分比设置 ----------
@@ -345,13 +355,17 @@
         rDragging = lDragging = false;
       }
     });
-    let layoutFrame = null;
+    let layoutTimer = null;
     window.addEventListener("resize", () => {
-      if (layoutFrame !== null) return;
-      layoutFrame = requestAnimationFrame(() => {
-        layoutFrame = null;
-        try { applyUiSettings(); TermMgr.refitAll(); } catch (e) {}
-      });
+      // Panel widths must follow the viewport immediately. Delaying them can wrap
+      // sidebar headings in the middle of a drag and move the handle off the pointer.
+      try { applyUiSettings(); } catch (e) {}
+      // Keep terminal cells stable; only the expensive terminal reflow is deferred.
+      clearTimeout(layoutTimer);
+      layoutTimer = setTimeout(() => {
+        layoutTimer = null;
+        try { TermMgr.refitAll(); } catch (e) {}
+      }, 100);
     });
   })();
 
@@ -489,7 +503,7 @@
 
   function loadOrder() {
     try {
-      const raw = localStorage.getItem(LS_SESSION_ORDER);
+      const raw = readStored(localStorage, LS_SESSION_ORDER, "ugreen-nas-ssh-session-order");
       if (raw) {
         const arr = JSON.parse(raw);
         if (Array.isArray(arr)) {
@@ -772,7 +786,7 @@
         if (!modal.classList.contains("show")) previousFocus = document.activeElement;
         token = payload.token;
         archiving = false; clearTimeout(archiveTimer);
-        document.getElementById('exit-title').textContent = '退出 NAS SSH 客户端？';
+        document.getElementById('exit-title').textContent = '退出 NAS-SSH-Client？';
         document.getElementById('exit-description').hidden = false;
         document.getElementById('exit-hint').textContent = '退出将断开这些连接，保存记录并完成 NAS 归档。请先确认正在执行的操作已完成。';
         confirm.textContent = '断开并退出'; cancel.textContent = '取消';
@@ -2818,7 +2832,7 @@
     if (d.busy) return true;
     if (!updateAutoCheckEnabled(d) || !d.available || !d.version || d.version === updateNoticeVersion) return false;
     try {
-      if (sessionStorage.getItem("ugreen-update-notice:" + d.token + ":" + d.version) === "shown") return false;
+      if (readStored(sessionStorage, "nas-update-notice:" + d.token + ":" + d.version, "ugreen-update-notice:" + d.token + ":" + d.version) === "shown") return false;
     } catch (e) {}
     return true;
   }
@@ -2830,7 +2844,7 @@
   }
   function showUpdateNotice(d) {
     if (!d.available || !d.version || d.busy || updateRequestPending || !updateAutoCheckEnabled(d)) return;
-    const noticeKey = "ugreen-update-notice:" + d.token + ":" + d.version;
+    const noticeKey = "nas-update-notice:" + d.token + ":" + d.version;
     let seen = false;
     try { seen = sessionStorage.getItem(noticeKey) === "shown"; } catch (e) {}
     if (d.version === updateNoticeVersion || seen) return;

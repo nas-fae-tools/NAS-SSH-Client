@@ -3,7 +3,7 @@
 用法：
   python inject_version.py <exe路径> <文件版本主> <次> <修订> <构建>
 例如：
-  python inject_version.py "ugreen-NAS-SSH-Client.exe" 1 6 0 20260823
+  python inject_version.py "NAS-SSH-Client.exe" 1 6 0 20260823
 """
 import sys
 import struct
@@ -156,13 +156,13 @@ def main():
     date_str = sys.argv[5] if len(sys.argv) > 5 else ""
 
     entries = [
-        ("CompanyName", "UGREEN"),
-        ("FileDescription", "UGREEN NAS SSH Client"),
+        ("CompanyName", "NAS-FAE-Tools"),
+        ("FileDescription", "NAS SSH Client"),
         ("FileVersion", file_ver_str),
-        ("InternalName", "ugreen-NAS-SSH-Client"),
+        ("InternalName", "NAS-SSH-Client"),
         ("LegalCopyright", "Copyright (C) UGREEN"),
-        ("OriginalFilename", "ugreen-NAS-SSH-Client.exe"),
-        ("ProductName", "UGREEN NAS SSH Client"),
+        ("OriginalFilename", "NAS-SSH-Client.exe"),
+        ("ProductName", "NAS SSH Client"),
         ("ProductVersion", file_ver_str),
         ("Comments", "v%s built %s" % (file_ver_str, date_str)),
     ]

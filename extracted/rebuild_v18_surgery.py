@@ -14,8 +14,8 @@ v1.8 手术重建：以 1407 原始 main 模块为基底（保留其全部逻辑
 import os, struct, zlib, marshal, types
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"   # 当前 v1.7（main=1407, 前端=v1.7）
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"   # 当前 v1.7（main=1407, 前端=v1.7）
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 SOURCE_ROOT = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source"
 

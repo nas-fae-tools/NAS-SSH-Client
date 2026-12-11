@@ -1,0 +1,86 @@
+/* Shared right-panel appearance, based on the selected soft-card mockup. */
+#sftp-pane {
+  --tools-surface: #f6faf7; --tools-nav: #f2f7f3; --tools-nav-line: #d8e3db;
+  --tools-text: #1e3126; --tools-muted: #586b60; --tools-card: #edf4ef; --tools-card-line: #bccdc1;
+  --tools-field: #fff; --tools-field-line: #9db9a7; --tools-accent: #23784e; --tools-on-accent: #fff;
+  --tools-button: #e8f0eb; --tools-button-line: #a8bfaf; --tools-hover: #dcebe1;
+  --tools-accent-hover: #1b6842; --tools-focus: #23784e;
+  --tools-icon: #def0e4; --tools-icon-ink: #236c42; --tools-icon-line: #aacdb6;
+  --tools-tab: #e0f0e5; --tools-tab-line: #83b497; --tools-tab-ink: #1c5734;
+}
+:is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) #sftp-pane {
+  --tools-surface: #1b1e1d; --tools-nav: #1e211f; --tools-nav-line: #343a36;
+  --tools-text: #f0f3f1; --tools-muted: #a6b0aa; --tools-card: #252c27; --tools-card-line: #46544a;
+  --tools-field: #171d19; --tools-field-line: #526458; --tools-accent: #61d396; --tools-on-accent: #102218;
+  --tools-button: #252d28; --tools-button-line: #526058; --tools-hover: #303a33;
+  --tools-accent-hover: #7cdda9; --tools-focus: #9ae6ba;
+  --tools-icon: #2d4937; --tools-icon-ink: #a0e7bc; --tools-icon-line: #476c53;
+  --tools-tab: #21392b; --tools-tab-line: #49855f; --tools-tab-ink: #dbf4e4;
+}
+#sftp-pane {
+  --panel: var(--tools-surface); --panel-solid: var(--tools-surface); --panel-2: var(--tools-card);
+  --text: var(--tools-text); --muted: var(--tools-muted); --border: var(--tools-card-line);
+  --hover: var(--tools-card); --input-bg: var(--tools-field); --sel-bg: var(--tools-tab);
+  --primary: var(--tools-accent); --primary-d: var(--tools-accent-hover); --on-primary: var(--tools-on-accent);
+  --focus-accent: var(--tools-accent); --focus-soft: var(--tools-tab); --focus-line: var(--tools-card-line);
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+}
+#sftp-pane .btn:not(:where(.btn-primary,.btn-danger,.btn-warn,.ibtn)) { background: var(--tools-button); border-color: var(--tools-button-line); color: var(--tools-text); }
+#sftp-pane .btn:not(:where(.btn-primary,.btn-danger,.btn-warn,.ibtn)):hover:not(:disabled) { background: var(--tools-hover); border-color: var(--tools-field-line); }
+#sftp-pane .btn-primary { color: var(--tools-on-accent); }
+#sftp-pane .tool-info { background: var(--tools-card); }
+#sftp-pane .tool-module-card { padding: 14px; border: 1px solid var(--tools-card-line); border-radius: 11px; background: var(--tools-card); }
+#sftp-pane .tool-module-card:hover { background: var(--tools-hover); border-color: var(--tools-field-line); }
+#sftp-pane .tm-icon { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; flex-shrink: 0; border: 1px solid var(--tools-icon-line); border-radius: 8px; background: var(--tools-icon); color: var(--tools-icon-ink); }
+#sftp-pane .tm-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#body-tool .tool-back svg { flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#sftp-pane, #sftp-pane .pane-tab-body { background: var(--tools-surface); color: var(--tools-text); }
+#sftp-pane .pane-tabs {
+  height: 47px; min-height: 47px; padding: 0 10px; gap: 6px; align-items: center;
+  background: var(--tools-nav); border-bottom: 1px solid var(--tools-nav-line);
+}
+#sftp-pane .pane-tabs .pane-tab {
+  height: 31px; min-height: 31px; max-width: none; padding: 0 10px; border: 1px solid transparent;
+  border-radius: 7px; color: var(--tools-muted); background: transparent; font-weight: 400;
+}
+#sftp-pane .pane-tabs .pane-tab.active {
+  color: var(--tools-tab-ink); background: var(--tools-tab); border-color: var(--tools-tab-line); font-weight: 600;
+}
+#sftp-pane .pane-tab-indicator { visibility: hidden; }
+#sftp-pane #body-tool .tool-header { padding: 17px 16px 21px; border-bottom: 0; background: transparent; }
+#sftp-pane #body-tool .tool-back {
+  width: auto; justify-content: flex-start; gap: 5px; height: 27px; min-height: 27px; margin: 0 0 13px;
+  padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--tools-muted); font-size: 12px; font-weight: 400;
+}
+#sftp-pane #body-tool .tool-back:hover { background: transparent; color: var(--tools-text); }
+#sftp-pane #body-tool #tool-title { margin: 0; color: var(--tools-text); font-size: 17px; font-weight: 600; line-height: 1.5; letter-spacing: .1px; }
+#sftp-pane #body-tool .tool-body { padding: 0 16px 16px; }
+#body-tool.btdu-view .btdu-form { gap: 18px; margin: 0; min-width: 0; }
+.btdu-volume-card { min-width: 0; padding: 16px 14px 15px; border: 1px solid var(--tools-card-line); border-radius: 11px; background: var(--tools-card); }
+.btdu-volume-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.btdu-volume-head label { margin: 0; font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--tools-text); }
+.btdu-view svg { flex-shrink: 0; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#body-tool .tool-back svg { width: 14px; height: 14px; }
+.btdu-volume-icon { display: flex; align-items: center; justify-content: center; width: 33px; height: 33px; flex-shrink: 0; border: 1px solid var(--tools-icon-line); border-radius: 8px; background: var(--tools-icon); color: var(--tools-icon-ink); }
+.btdu-volume-icon svg { width: 19px; height: 19px; }
+.btdu-select-wrap { position: relative; }
+#body-tool.btdu-view #btdu-mount {
+  appearance: none; display: block; width: 100%; min-width: 0; height: 43px; padding: 0 35px 0 12px;
+  border: 1px solid var(--tools-field-line); border-radius: 7px; background: var(--tools-field); color: var(--tools-text);
+  font: 14px Consolas, "Microsoft YaHei UI", monospace; cursor: pointer;
+}
+.btdu-select-wrap > svg { position: absolute; right: 12px; top: 15px; width: 14px; height: 14px; pointer-events: none; color: var(--tools-muted); }
+#btdu-volume-note { margin: 10px 0 0; color: var(--tools-muted); font-size: 12px; line-height: 1.5; }
+.btdu-actions { display: flex; flex-direction: column; gap: 10px; }
+#body-tool.btdu-view .btdu-actions .btn {
+  display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 40px;
+  padding: 0 12px; border: 1px solid var(--tools-button-line); border-radius: 7px; background: var(--tools-button);
+  color: var(--tools-text); box-shadow: none; font-size: 12px; font-weight: 500;
+}
+#body-tool.btdu-view .btdu-actions .btn svg { width: 15px; height: 15px; }
+#body-tool.btdu-view .btdu-actions .btn:hover:not(:disabled) { background: var(--tools-hover); border-color: var(--tools-field-line); }
+#body-tool.btdu-view .btdu-actions #btdu-copy { min-height: 42px; background: var(--tools-accent); border-color: var(--tools-accent); color: var(--tools-on-accent); font-weight: 600; }
+#body-tool.btdu-view .btdu-actions #btdu-copy:hover:not(:disabled) { background: var(--tools-accent-hover); border-color: var(--tools-accent-hover); }
+#body-tool.btdu-view .btdu-actions .btn:disabled, #body-tool.btdu-view #btdu-mount:disabled { cursor: not-allowed; opacity: .55; }
+#body-tool.btdu-view .btdu-actions .btn:active:not(:disabled) { transform: translateY(1px); }
+#sftp-pane :is(.tool-back, #btdu-mount, .btn, .pane-tab):focus-visible { outline: 2px solid var(--tools-focus); outline-offset: 3px; }

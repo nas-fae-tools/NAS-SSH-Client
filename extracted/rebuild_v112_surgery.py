@@ -7,8 +7,8 @@ v1.12 把 tool.js 补回 REPLACE_FRONTEND，并给操作列加 min-width 兜底�
 import os, struct, zlib, marshal, types
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\backup\ugreen-NAS-SSH-Client-v1.11-20260824.exe"   # v1.11 手术版（main/前端均已修复，版本号已注入）
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\workbuddy\backup\NAS-SSH-Client-v1.11-20260824.exe"   # v1.11 手术版（main/前端均已修复，版本号已注入）
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 SOURCE_ROOT = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source"
 

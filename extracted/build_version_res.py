@@ -113,13 +113,13 @@ def build(file_ver, prod_ver, entries):
 if __name__ == "__main__":
     fv = (1, 6, 0, 2026)
     entries = [
-        ("CompanyName", "UGREEN"),
-        ("FileDescription", "UGREEN NAS SSH Client"),
+        ("CompanyName", "NAS-FAE-Tools"),
+        ("FileDescription", "NAS SSH Client"),
         ("FileVersion", "1.6.0.20260823"),
-        ("InternalName", "ugreen-NAS-SSH-Client"),
-        ("LegalCopyright", "Copyright (C) 2026 UGREEN"),
-        ("OriginalFilename", "ugreen-NAS-SSH-Client.exe"),
-        ("ProductName", "UGREEN NAS SSH Client"),
+        ("InternalName", "NAS-SSH-Client"),
+        ("LegalCopyright", "Copyright (C) 2026 小王爷"),
+        ("OriginalFilename", "NAS-SSH-Client.exe"),
+        ("ProductName", "NAS SSH Client"),
         ("ProductVersion", "1.6.0.20260823"),
         ("Comments", "v1.6 built 20260823"),
     ]

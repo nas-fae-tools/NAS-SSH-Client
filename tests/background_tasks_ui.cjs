@@ -9,7 +9,7 @@ const {fixture,chromium,output,setBrowser}=h.exports;
 const report={passed:false,checks:[]};
 const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PASS '+name);};
 const ID='a'.repeat(32);
-const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\\n"; sleep 30',cwd:'/root',log_path:'/tmp/ugreen-ssh-task-'+id+'.log',created:1796176800,state:'running',pid:9876,can_stop:true,can_clear:false,exit_code:null});
+const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\\n"; sleep 30',cwd:'/root',log_path:'/tmp/nas-ssh-task-'+id+'.log',created:1796176800,state:'running',pid:9876,can_stop:true,can_clear:false,exit_code:null});
 (async()=>{
  fs.mkdirSync(output,{recursive:true});
  const browser=await chromium.launch({headless:true,executablePath:process.env.EDGE_PATH});setBrowser(browser);let f;
@@ -35,7 +35,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
     if(holdClear)await new Promise(resolve=>held.push(resolve));
     const selected=list.filter(task=>task.can_clear&&(body.completed||task.id===body.id));
     jobs.set(storageKey,list.filter(task=>!selected.includes(task)));
-    return fulfill({removed:selected.length,logs_removed:selected.filter(task=>task.log_path==='/tmp/ugreen-ssh-task-'+task.id+'.log').length,logs_kept:selected.filter(task=>task.log_path!=='/tmp/ugreen-ssh-task-'+task.id+'.log').length,skipped:0});
+    return fulfill({removed:selected.length,logs_removed:selected.filter(task=>task.log_path==='/tmp/nas-ssh-task-'+task.id+'.log').length,logs_kept:selected.filter(task=>task.log_path!=='/tmp/nas-ssh-task-'+task.id+'.log').length,skipped:0});
    }
    if(url.pathname.endsWith('/stop')){
     const task=list.find(j=>j.id===body.id);assert(task);task.state=body.force?'stopped':'stopping';task.can_stop=!body.force;task.can_clear=body.force;
@@ -87,7 +87,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    assert.equal(starts().at(-1).body.command,command);assert.equal(starts().at(-1).body.cwd,undefined);
    assert.equal(starts().at(-1).body.sid,'fixture-a');assert.equal(starts().at(-1).body.as_root,undefined);
    assert.match(starts().at(-1).body.id,/^[0-9a-f]{32}$/);
-   assert.equal(starts().at(-1).body.log_path,'/tmp/ugreen-ssh-task-'+starts().at(-1).body.id+'.log');
+   assert.equal(starts().at(-1).body.log_path,'/tmp/nas-ssh-task-'+starts().at(-1).body.id+'.log');
   });
   await check('custom log path is submitted literally and copy uses the exact returned path',async()=>{
    const log='/tmp/日志 with $(literal).log';await p.fill('#bt-log-path',log);await p.fill('#bt-command','echo custom log fixture');
@@ -276,7 +276,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    assert.equal(clears().at(-1).body.id,task.id);assert.equal(clears().at(-1).body.log_path,undefined);
   });
   await check('bulk cleanup covers finished failed and stopped jobs and retains active jobs',async()=>{
-   const states=['completed','failed','stopped'];const fixtureRows=states.map((state,index)=>({...job(String(index+1).repeat(32)),state,can_stop:false,can_clear:true,log_path:index===1?'/volume1/custom-keep.log':'/tmp/ugreen-ssh-task-'+String(index+1).repeat(32)+'.log'}));
+   const states=['completed','failed','stopped'];const fixtureRows=states.map((state,index)=>({...job(String(index+1).repeat(32)),state,can_stop:false,can_clear:true,log_path:index===1?'/volume1/custom-keep.log':'/tmp/nas-ssh-task-'+String(index+1).repeat(32)+'.log'}));
    jobs.get(key('fixture-a',true)).push(...fixtureRows);await p.click('#bt-refresh');await p.locator('[data-task-clear="'+fixtureRows[0].id+'"]').waitFor();
    const before=clears().length;await p.click('#bt-clear-finished');assert.equal(clears().length,before);
    assert.match(await p.locator('#bt-stop-confirm').textContent(),/运行中任务会跳过/);

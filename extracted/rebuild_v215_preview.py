@@ -79,7 +79,7 @@ def build(base, output, *, preview=True):
     if preview:
         main_source = main_source.replace("UI_PREVIEW = False", "UI_PREVIEW = True", 1)
     else:
-        require(output.name == "ugreen-NAS-SSH-Client-v2.15.exe", "正式包文件名必须精确匹配2.15")
+        require(output.name == "NAS-SSH-Client-v2.15.exe", "正式包文件名必须精确匹配2.15")
     main_code = compile(main_source, "main.py", "exec")
     replacement = {"main": marshal.dumps(main_code)}
     names = {name.replace("\\", "/"): name for name in ar.toc}

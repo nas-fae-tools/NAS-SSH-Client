@@ -69,7 +69,7 @@ class VersionTests(unittest.TestCase):
                 u._pe_short(full)
 
     def test_target_only_one_optional_patch(self):
-        for name in ('NAS-SSH-Client.exe', 'ugreen-NAS-SSH-Client-v2.15.exe',
+        for name in ('NAS-SSH-Client.exe', 'NAS-SSH-Client-v2.15.exe',
                      'NAS-SSH-Client-v2.15.1.exe', 'UGREEN-nas-ssh-client-v2.15.1.EXE'):
             self.assertIsNotNone(u._TARGET.fullmatch(name))
         for name in ('../NAS-SSH-Client-v2.15.1.exe', 'x/NAS-SSH-Client-v2.15.1.exe',
@@ -88,10 +88,10 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(u._json_bytes([value[k] for k in u._FIELDS]),
                          json.dumps([value[k] for k in u._FIELDS], ensure_ascii=False,
                                     separators=(',', ':'), allow_nan=False).encode('utf-8'))
-        for package in ('2.15/ugreen-NAS-SSH-Client-v2.15.1.exe',
-                        '2.15.1/ugreen-NAS-SSH-Client-v2.15.exe',
-                        '2.15.1/ugreen-NAS-SSH-Client-v2.15.01.exe',
-                        '../2.15.1/ugreen-NAS-SSH-Client-v2.15.1.exe',
+        for package in ('2.15/NAS-SSH-Client-v2.15.1.exe',
+                        '2.15.1/NAS-SSH-Client-v2.15.exe',
+                        '2.15.1/NAS-SSH-Client-v2.15.01.exe',
+                        '../2.15.1/NAS-SSH-Client-v2.15.1.exe',
                         value['package'] + '?x=1', value['package'] + '#x',
                         value['package'].replace('/', '\\'),
                         value['package'].replace('/', '/%2e%2e/'),
@@ -99,14 +99,14 @@ class PackageTests(unittest.TestCase):
             with self.subTest(package=package), self.assertRaises(u.UpdateError):
                 u.verify_manifest(legacy.signed(version='2.15.1', package=package), legacy.PUBLIC)
         # 即使 version 和 package 同时改成合法对应值，也必须重新签名。
-        for change in (dict(version='2.16', package='2.16/ugreen-NAS-SSH-Client-v2.16.exe'),
+        for change in (dict(version='2.16', package='2.16/NAS-SSH-Client-v2.16.exe'),
                        dict(notes='篡改'), dict(sha256='0' * 64), dict(product='other')):
             with self.subTest(change=change), self.assertRaises(u.UpdateError):
                 u.verify_manifest(dict(value, **change), legacy.PUBLIC)
         zero = legacy.signed(version='2.15.0')
         self.assertEqual(u.verify_manifest(zero, legacy.PUBLIC), zero)
         with self.assertRaises(u.UpdateError):
-            u.verify_manifest(dict(zero, version='2.15', package='2.15/ugreen-NAS-SSH-Client-v2.15.exe'), legacy.PUBLIC)
+            u.verify_manifest(dict(zero, version='2.15', package='2.15/NAS-SSH-Client-v2.15.exe'), legacy.PUBLIC)
 
     def test_verified_pe_must_match_patch_and_product(self):
         with tempfile.TemporaryDirectory() as directory:

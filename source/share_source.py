@@ -26,7 +26,7 @@ _MAX_PACKAGE = 512 * 1024 * 1024
 _CHUNK = 64 * 1024
 _PACKAGE = re.compile(
     r'((?:0|[1-9][0-9]{0,4})\.[0-9]{1,5})/'
-    r'ugreen-NAS-SSH-Client-v\1\.exe\Z')
+    r'(?:ugreen-)?NAS-SSH-Client-v\1\.exe\Z')
 
 
 class ShareError(ValueError):
@@ -161,7 +161,7 @@ class ShareSource:
             session, 'POST', _LOOKUP,
             {'Content-Type': 'application/json', 'lang': 'zh-CN',
              'Origin': 'https://www.ug.link', 'Accept-Encoding': 'identity',
-             'User-Agent': 'UGREEN-NAS-SSH-Client/ShareSource'},
+             'User-Agent': 'NAS-SSH-Client/ShareSource'},
             cancelled, deadline, json={'alias': ALIAS})
         relay = data.get('relayDomain')
         if (data.get('alias') != ALIAS or not isinstance(relay, str)
@@ -174,7 +174,7 @@ class ShareSource:
         headers = {'Content-Type': 'application/json', 'Origin': host,
                    'Referer': host + '/filemgr/share-download/?id=' + SHARE_ID,
                    'UG-Agent': 'PC/WEB', 'X-Specify-Language': 'zh-CN',
-                   'User-Agent': 'UGREEN-NAS-SSH-Client/ShareSource',
+                   'User-Agent': 'NAS-SSH-Client/ShareSource',
                    'Accept-Encoding': 'identity'}
         info = await self._json(session, 'GET', host + _API + 'queryShareInfo',
                                 headers, cancelled, deadline, params={'share_id': SHARE_ID})

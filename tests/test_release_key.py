@@ -45,6 +45,7 @@ class ReleaseKeyTests(unittest.TestCase):
         mock.patch.object(release_key.Path, 'home', return_value=self.home).start()
         mock.patch.dict(os.environ).start()
         os.environ.pop(release_key.ENV_NAME, None)
+        os.environ.pop(release_key.LEGACY_ENV_NAME, None)
 
     def resolve(self, explicit=None):
         return release_key.resolve_signing_key(explicit, public_key=self.public)
@@ -83,7 +84,7 @@ class ReleaseKeyTests(unittest.TestCase):
     def test_selected_missing_path_never_falls_back(self):
         missing = self.home / 'missing.pem'
         os.environ[release_key.ENV_NAME] = str(self.env_key)
-        with self.assertRaisesRegex(release_key.SigningKeyError, 'UGREEN_SSH_SIGNING_KEY'):
+        with self.assertRaisesRegex(release_key.SigningKeyError, 'NAS_SSH_SIGNING_KEY'):
             self.resolve(missing)
         os.environ[release_key.ENV_NAME] = str(missing)
         with self.assertRaisesRegex(release_key.SigningKeyError, '停止发布'):
@@ -196,7 +197,7 @@ class ReleaseKeyTests(unittest.TestCase):
         result, out, err = self.capture_cli(['--check'])
         self.assertEqual(result, 1)
         self.assertEqual(out, '')
-        self.assertIn('UGREEN_SSH_SIGNING_KEY', err)
+        self.assertIn('NAS_SSH_SIGNING_KEY', err)
         self.assertIn('--signing-key', err)
         self.assertIn('停止发布', err)
         self.assertFalse(self.fixed.exists())
@@ -210,7 +211,7 @@ class ReleaseKeyTests(unittest.TestCase):
             self.assertEqual(process.returncode, 2)
             self.assertEqual(process.stdout, '')
             self.assert_no_private_output(process.stderr)
-        environment = dict(os.environ, UGREEN_SSH_SIGNING_KEY=str(self.explicit), PYTHONIOENCODING='utf-8')
+        environment = dict(os.environ, NAS_SSH_SIGNING_KEY=str(self.explicit), PYTHONIOENCODING='utf-8')
         process = subprocess.run([sys.executable, '-B', str(ROOT / 'extracted/release_key.py'),
                                   '--check'], env=environment, capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(process.returncode, 1)

@@ -2,8 +2,8 @@
 import os, struct, zlib
 from PyInstaller.archive.readers import CArchiveReader
 
-SRC_EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"   # 当前是 v1.7（main=1407, 前端=v1.7）
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client-test-nomain.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"   # 当前是 v1.7（main=1407, 前端=v1.7）
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-test-nomain.exe"
 SOURCE_PUBLIC = r"C:\Users\2721\WorkBuddy\2026-08-21-15-23-39\source\public"
 
 # 只替换前端 4 文件，不碰 main

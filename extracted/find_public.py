@@ -3,7 +3,7 @@
 """
 from PyInstaller.archive.readers import CArchiveReader
 
-EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
+EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
 ar = CArchiveReader(EXE)
 
 print("=== 所有 CArchive 条目中含 'public' 的 ===")

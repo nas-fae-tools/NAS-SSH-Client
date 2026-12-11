@@ -22,8 +22,8 @@ from PyInstaller.building.utils import strip_paths_in_code
 from PyInstaller.loader.pyimod01_archive import PYZ_ITEM_MODULE, PYZ_ITEM_NSPKG, PYZ_ITEM_PKG
 from PyInstaller.compat import BYTECODE_MAGIC
 
-SRC_EXE = r"C:\Users\2721\Desktop\ugreen-NAS-SSH-Client.exe"
-DST_EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client-1407fix-20260823-1909.exe"
+SRC_EXE = r"C:\Users\2721\Desktop\NAS-SSH-Client.exe"
+DST_EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client-1407fix-20260823-1909.exe"
 
 # 前端文件替换映射（CArchive entry name -> 本地源文件路径）
 REPLACE_FILES = {

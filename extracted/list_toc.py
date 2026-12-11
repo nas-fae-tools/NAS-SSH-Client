@@ -1,6 +1,6 @@
 import PyInstaller.archive.readers as r
 
-EXE = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+EXE = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 arc = r.CArchiveReader(EXE)
 if isinstance(arc.toc, dict):
     items = list(arc.toc.items())

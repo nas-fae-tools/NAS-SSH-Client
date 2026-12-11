@@ -1,7 +1,7 @@
 from PyInstaller.archive.readers import CArchiveReader
 import re
 
-exe = r"C:\Users\2721\Desktop\workbuddy\ugreen-NAS-SSH-Client.exe"
+exe = r"C:\Users\2721\Desktop\workbuddy\NAS-SSH-Client.exe"
 ar = CArchiveReader(exe)
 print("[VERIFY] CArchive entries =", len(ar.toc))
 

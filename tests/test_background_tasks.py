@@ -122,7 +122,7 @@ class AgentTests(unittest.TestCase):
             return real_open(str(self.root/'default.log'),flags,mode)
         with patch.object(agent,'AGENT_SOURCE',api.AGENT,create=True),patch.object(agent.shutil,'which',return_value='/bin/nohup'),patch.object(agent.subprocess,'Popen'),patch.object(agent.time,'sleep'),patch.object(agent.Path,'is_dir',return_value=True),patch.object(agent.os.path,'isabs',return_value=True),patch.object(agent.os,'open',side_effect=open_log):
             result=agent.start_task({'id':'e'*32,'command':'echo fixture','cwd':str(self.root)})
-        self.assertEqual(result['log_path'].replace('\\','/'),'/tmp/ugreen-ssh-task-'+'e'*32+'.log')
+        self.assertEqual(result['log_path'].replace('\\','/'),'/tmp/nas-ssh-task-'+'e'*32+'.log')
         self.assertEqual(captured[0][2],0o600)
         self.assertTrue(captured[0][1]&os.O_EXCL)
 

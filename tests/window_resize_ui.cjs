@@ -42,8 +42,8 @@ const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir
     await p.evaluate(() => {
       window.__fitCalls = {};
       for (const sid of ['fixture-a','fixture-b']) {
-        const s = TermMgr.attach(sid), original = s.fit.fit.bind(s.fit);
-        s.fit.fit = () => {
+        const s = TermMgr.attach(sid), original = s.fit.proposeDimensions.bind(s.fit);
+        s.fit.proposeDimensions = () => {
           window.__fitCalls[sid] = (window.__fitCalls[sid]||0)+1;
           try { return original(); } catch(e) { (window.__fitErrors ||= []).push(String(e)); throw e; }
         };
@@ -65,6 +65,22 @@ const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir
     });
     assert.deepEqual(dimensions.actual,dimensions.expected);
     assert.equal(f.evidence.resizes.length-before,1,'Changed size reaches SSH exactly once');
+    // Continuous edge resizing keeps existing glyphs and output until settling.
+    await p.evaluate(()=>{
+      window.__fitCalls={};window.__rendererClears=0;
+      const renderer=TermMgr.attach('fixture-a').term._core._renderService;
+      const clear=renderer.clear.bind(renderer);renderer.clear=()=>{window.__rendererClears++;return clear();};
+    });
+    for(let i=0;i<12;i++){
+      await p.setViewportSize({width:1320-i*3,height:770-i*2});
+      await p.waitForTimeout(20);
+    }
+    assert.equal(await p.evaluate(()=>window.__fitCalls['fixture-a']||0),0,'No terminal reflow during continuous sizing');
+    f.writeTerminal('fixture-a','\r\nRESIZE_OUTPUT_PRESERVED');
+    await p.waitForTimeout(180);
+    assert.equal(await p.evaluate(()=>window.__fitCalls['fixture-a']),1);
+    assert.equal(await p.evaluate(()=>window.__rendererClears),0,'DOM renderer must not be blanked');
+    assert(await p.evaluate(()=>{const b=TermMgr.attach('fixture-a').term.buffer.active;for(let i=0;i<b.length;i++)if(b.getLine(i)?.translateToString().includes('RESIZE_OUTPUT_PRESERVED'))return true;return false;}));
     const reconnectStart = f.evidence.resizes.length;
     await p.evaluate(()=>TermMgr.reconnect('fixture-a')); await p.waitForTimeout(180);
     assert.equal(f.evidence.resizes.length-reconnectStart,1,'New WebSocket must receive dimensions even when unchanged');
