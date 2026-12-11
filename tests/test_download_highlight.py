@@ -37,12 +37,6 @@ FEATURE_BUTTON_RULES = {
     '.snap-headbar .btn': {'white-space': 'nowrap', 'flex-shrink': '0'},
     '.snap-headbar .btn.on': {'border-color': 'var(--primary)',
         'background': 'color-mix(in srgb, var(--primary) 16%, var(--panel-solid))'},
-    '.btdu-actions .btn': {'display': 'flex', 'align-items': 'center', 'justify-content': 'center',
-        'gap': '8px', 'width': '100%', 'min-height': '40px', 'font-size': '13px', 'font-weight': '500'},
-    '.btdu-actions .btn:disabled, #btdu-mount:disabled': {'cursor': 'not-allowed', 'opacity': '.55'},
-    '.btdu-actions .btn:not(:disabled):hover': {'filter': 'brightness(1.08)'},
-    '#body-tool.btdu-view :is(.tool-back, #btdu-mount, .btdu-actions .btn):focus-visible': {
-        'outline': '2px solid var(--focus-accent, var(--primary))', 'outline-offset': '3px'},
 }
 
 

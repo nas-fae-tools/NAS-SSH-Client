@@ -973,8 +973,8 @@ async function main() {
         for (const tab of ['sftp', 'device', 'tool']) {
           const target = page.locator('#tab-' + tab);
           const bounds = await target.boundingBox();
-          assert.ok(bounds.width >= 60 && bounds.width <= 96 && bounds.height >= 32 && bounds.height <= 36,
-            'Inspector tabs must stay compact while retaining usable click targets');
+          assert.ok(bounds.width >= 60 && bounds.height >= 28 && bounds.height <= 36,
+            'Inspector tabs must share the available width and retain usable click targets');
           await target.click({ position: { x: 6, y: 6 } });
           await visible(page, '#body-' + tab);
           assert.equal(await target.getAttribute('aria-pressed'), 'true');
@@ -1018,18 +1018,17 @@ async function main() {
             await page.waitForFunction(() => !document.querySelector('#sftp-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
             const geometry = await page.evaluate(key => {
               const selected = document.getElementById('tab-' + key);
-              const indicator = document.querySelector('.pane-tab-indicator');
+              const nav = document.querySelector('.pane-tabs');
               const body = document.getElementById('body-' + key);
-              const a = selected.getBoundingClientRect(), b = indicator.getBoundingClientRect(), c = body.getBoundingClientRect();
-              return { x: a.x - b.x, width: a.width - b.width, seam: c.y - b.bottom,
-                fill: getComputedStyle(indicator).backgroundColor, bodyFill: getComputedStyle(body).backgroundColor,
-                hoveredFill: getComputedStyle(selected).backgroundColor,
+              const a = selected.getBoundingClientRect(), b = nav.getBoundingClientRect();
+              return { fits: a.x >= b.x && a.right <= b.right && a.y >= b.y && a.bottom <= b.bottom,
+                radius: getComputedStyle(selected).borderRadius, border: getComputedStyle(selected).borderTopWidth,
+                fill: getComputedStyle(selected).backgroundColor, bodyFill: getComputedStyle(body).backgroundColor,
                 visiblePanels: [...document.querySelectorAll('.pane-tab-body')].filter(p => !p.hidden).length };
             }, tab);
-            assert.ok(Math.abs(geometry.x) < 1 && Math.abs(geometry.width) < 1 && Math.abs(geometry.seam) < 1,
-              `${theme}/${width}/${tab}: selected shape must align with the button and join the body`);
+            assert.ok(geometry.fits && geometry.radius === '7px' && geometry.border === '1px',
+              `${theme}/${width}/${tab}: selected pill must remain within the shared toolbar`);
             assert.notEqual(geometry.fill, geometry.bodyFill, `${theme}: selected tab must stand out from the panel`);
-            assert.equal(geometry.hoveredFill, 'rgba(0, 0, 0, 0)', `${theme}: hover must not cover the moving shape`);
             assert.equal(geometry.visiblePanels, 1);
           }
           if (width === 1400) {

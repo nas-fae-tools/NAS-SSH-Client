@@ -19,6 +19,12 @@ const Tool = (() => {
     drive: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 14h18M7 18h.01M11 18h.01M8 7h8"/>',
     inject: '<path d="M12 15V3m-4 4 4-4 4 4M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/>',
     copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    back: '<path d="m14 6-6 6 6 6"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    snapshot: '<rect x="3" y="3" width="14" height="14" rx="3"/><path d="M8 8h4M8 12h4M8 21h10a3 3 0 0 0 3-3V8"/>',
+    balance: '<path d="M12 3v18M5 21h14M4 7h16M5 7l-3 7h6L5 7Zm14 0-3 7h6l-3-7Z"/>',
+    recovery: '<path d="M4 8V4m0 4h4M4 8a9 9 0 1 1-1 8M12 7v5l3 2"/>',
+    scan: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5M8 10.5h5M10.5 8v5"/>',
   };
   const btduIcon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${BTDU_ICONS[name]}</svg>`;
 
@@ -292,7 +298,10 @@ const Tool = (() => {
       headDetect.textContent = module ? module.action : "🔍 探测 LVM";
     }
     if (probeBar) probeBar.hidden = !module || recovery || btdu;
-    if (headBack) { headBack.hidden = !module; headBack.textContent = btdu ? '‹ 返回工具列表' : '← 返回工具列表'; }
+    if (headBack) {
+      headBack.hidden = !module;
+      headBack.innerHTML = btduIcon('back') + '<span>返回工具列表</span>';
+    }
   }
 
   // ---------- 模块入口列表 ----------
@@ -305,7 +314,7 @@ const Tool = (() => {
     body.innerHTML = `
       <div class="tool-modules">
         <button type="button" class="tool-module-card" data-module="snapshot">
-          <div class="tm-icon">📸</div>
+          <div class="tm-icon">${btduIcon('snapshot')}</div>
           <div class="tm-info">
             <div class="tm-name">自动打快照（LVM）</div>
             <div class="tm-desc">为目标逻辑卷创建快照镜像，支持还原与删除，清理前核对资源归属</div>
@@ -313,16 +322,16 @@ const Tool = (() => {
           <div class="tm-arrow">›</div>
         </button>
         <button type="button" class="tool-module-card" data-module="btrfs">
-          <div class="tm-icon">⚖️</div>
+          <div class="tm-icon">${btduIcon('balance')}</div>
           <div class="tm-info">
             <div class="tm-name">BTRFS 平衡</div>
             <div class="tm-desc">回收 Data/Metadata 分配虚高容量，单轮后台运行，渐进步进需保持连接</div>
           </div>
           <div class="tm-arrow">›</div>
         </button>
-        <button type="button" class="tool-module-card" data-module="recovery"><div class="tm-icon">▤</div><div class="tm-info"><div class="tm-name">Bcache 脏数据恢复</div><div class="tm-desc">回写缓存、查看数据与卸载</div></div><div class="tm-arrow">›</div></button>
+        <button type="button" class="tool-module-card" data-module="recovery"><div class="tm-icon">${btduIcon('recovery')}</div><div class="tm-info"><div class="tm-name">Bcache 脏数据恢复</div><div class="tm-desc">回写缓存、查看数据与卸载</div></div><div class="tm-arrow">›</div></button>
         <button type="button" class="tool-module-card" data-module="volscan">
-          <div class="tm-icon">🔎</div>
+          <div class="tm-icon">${btduIcon('scan')}</div>
           <div class="tm-info">
             <div class="tm-name">卷占用扫描</div>
             <div class="tm-desc">扫描占用卷的服务（fuser + /proc），可停用/启动，便于生产环境 umount</div>
@@ -330,7 +339,7 @@ const Tool = (() => {
           <div class="tm-arrow">›</div>
         </button>
         <button type="button" class="tool-module-card" data-module="btdu">
-          <div class="tm-icon">▥</div><div class="tm-info"><div class="tm-name">BTRFS 使用分析（btdu）</div>
+          <div class="tm-icon">${btduIcon('drive')}</div><div class="tm-info"><div class="tm-name">BTRFS 使用分析（btdu）</div>
           <div class="tm-desc">自动识别 x86 / ARM，注入分析工具并复制运行命令，支持关闭 SFTP</div></div><div class="tm-arrow">›</div>
         </button>
       </div>`;
@@ -728,7 +737,7 @@ const Tool = (() => {
     const selected = d.mounts.includes(slot.mount) ? slot.mount : d.mounts[0] || "";
     body.innerHTML = `<div class="tool-form btdu-form">
       <div class="btdu-volume-card"><div class="btdu-volume-head"><span class="btdu-volume-icon">${btduIcon('drive')}</span><label for="btdu-mount">存储卷</label></div>
-      <select id="btdu-mount" aria-describedby="btdu-volume-note"${!d.mounts.length || slot.busy ? ' disabled' : ''}>${d.mounts.length ? d.mounts.map(m => `<option value="${escapeHtml(m)}"${m === selected ? ' selected' : ''}>${escapeHtml(m)}</option>`).join('') : '<option value="">未发现 Btrfs 卷</option>'}</select>
+      <div class="btdu-select-wrap"><select id="btdu-mount" aria-describedby="btdu-volume-note"${!d.mounts.length || slot.busy ? ' disabled' : ''}>${d.mounts.length ? d.mounts.map(m => `<option value="${escapeHtml(m)}"${m === selected ? ' selected' : ''}>${escapeHtml(m)}</option>`).join('') : '<option value="">未发现 Btrfs 卷</option>'}</select>${btduIcon('down')}</div>
       <p id="btdu-volume-note">仅显示 Btrfs 卷</p></div>
       <div class="btdu-actions"><button type="button" class="btn" id="btdu-install"${slot.busy ? ' disabled' : ''}>${btduIcon('inject')}<span>${slot.busy ? '正在注入…' : '注入工具'}</span></button>
       <button type="button" class="btn" id="btdu-copy">${btduIcon('copy')}<span>复制运行命令</span></button></div>
