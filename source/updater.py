@@ -902,7 +902,8 @@ def prepare_handoff(target, package, manifest, data_dir, server_url=DEFAULT_SOUR
     root.mkdir(parents=True, exist_ok=True)
     work = root / ('handoff-' + secrets.token_hex(16))
     work.mkdir()
-    helper = work / 'NAS-SSH-Updater.exe'
+    # A locally prefixed client keeps that filename convention for its helper too.
+    helper = work / ('ugreen-NAS-SSH-Updater.exe' if target.name.casefold().startswith('ugreen-') else 'NAS-SSH-Updater.exe')
     shutil.copyfile(package, helper)
     verify_package(helper, manifest)
     token = secrets.token_hex(32)
@@ -948,6 +949,9 @@ def _validate_job(job_path, *, runtime=True):
             or work.parent.name != 'updates' or target.is_relative_to(work)):
         raise UpdateError('交接目录边界无效')
     helper_name = 'ugreen-NAS-SSH-Updater.exe' if job['product'] == LEGACY_PRODUCT else 'NAS-SSH-Updater.exe'
+    if (job['product'] == PRODUCT and target.name.casefold().startswith('ugreen-')
+            and job['helper'] == str(work / 'ugreen-NAS-SSH-Updater.exe')):
+        helper_name = 'ugreen-NAS-SSH-Updater.exe'
     for key, name in (('helper', helper_name), ('ready', 'ready.json'),
                       ('commit', 'commit.json'), ('health', 'health.json')):
         expected = work / name

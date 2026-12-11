@@ -189,11 +189,12 @@ def use_utf8_locale(target, package):
     target.with_suffix('.exe.manifest').write_bytes(original.replace(anchor, setting + anchor))
 
 
-def run_case(updater, case, old, baseline, digest, package, manifest, rollback, utf8_locale, manual=False):
+def run_case(updater, case, old, baseline, digest, package, manifest, rollback, utf8_locale, manual=False, local_prefix=False):
     require_idle_client()
     for directory in ('install', 'local', 'temp'):
         (case / directory).mkdir(parents=True)
-    target = case / 'install' / baseline.name
+    name = 'ugreen-NAS-SSH-Client-v' + old + '.exe' if local_prefix else baseline.name
+    target = case / 'install' / name
     shutil.copyfile(baseline, target)
     require(sha(target) == digest, '旧版正式 EXE 哈希不符')
     if manual:
@@ -274,6 +275,7 @@ def main():
     parser.add_argument('--scratch-dir', type=Path, required=True)
     parser.add_argument('--report', type=Path, required=True)
     parser.add_argument('--utf8-locale', action='store_true', help='Hosted CI only: external Windows locale manifest')
+    parser.add_argument('--local-prefix', action='store_true', help='本机安装/启动目标始终使用 ugreen- 前缀，包 URL 不变')
     args = parser.parse_args()
     report = {'status': 'failed', 'locale': 'UTF-8' if args.utf8_locale else 'native', 'cases': []}
     try:
@@ -310,7 +312,7 @@ def main():
             print(f'RUN  {old} -> {version} ({mode})', flush=True)
             path = args.baselines_dir / f'NAS-SSH-Client-v{old}.exe'
             case['old_verifier_accepts_target'] = not manual
-            installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback, args.utf8_locale, manual)
+            installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback, args.utf8_locale, manual, args.local_prefix)
             case.update(passed=True, installed_sha256=installed)
             print(f'PASS {old} -> {version} ({mode})', flush=True)
         report['status'] = 'passed'

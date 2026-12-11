@@ -1044,6 +1044,27 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaises(u.UpdateError):
             u.prepare_handoff(self.target, self.helper, self.job['manifest'], self.root / 'data')
 
+    def test_locally_prefixed_target_keeps_helper_prefix_and_neutral_protocol(self):
+        self.target = self.target.rename(self.root / ('ugreen-' + self.target.name))
+        windows = mock.Mock()
+        windows.capture_current.return_value = self.job['processes']
+        with mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(self.target)), \
+                mock.patch.object(u, '_Windows', return_value=windows), \
+                mock.patch.object(u.subprocess, 'Popen') as launch:
+            handoff = u.prepare_handoff(self.target, self.helper, self.job['manifest'], self.root / 'data')
+        job = u._validate_job(handoff.job_path, runtime=False)
+        self.assertEqual(Path(job['helper']).name, 'ugreen-NAS-SSH-Updater.exe')
+        self.assertEqual(job['product'], u.PRODUCT)
+        self.assertEqual(job['manifest'], self.job['manifest'])
+        self.assertEqual(Path(job['helper']).read_bytes(), DATA)
+        self.assertEqual(launch.call_args.args[0][0], job['helper'])
+        # Arbitrary helper names and unrelated target/helper pairs remain forbidden.
+        job['helper'] = str(Path(job['helper']).with_name('arbitrary.exe'))
+        u._write_json(handoff.job_path, job)
+        with self.assertRaises(u.UpdateError):
+            u._validate_job(handoff.job_path, runtime=False)
+
     def test_windows_prototypes_and_current_process_identity_read_only(self):
         if os.name != 'nt':
             self.skipTest('Windows 句柄测试')
