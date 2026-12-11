@@ -9,12 +9,55 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import types
 import uuid
 
 from verify_frozen_update import (
     API, FixtureHandler, FixtureServer, TreeTracker, free_app_port, read_json,
     rebuild, require, sha, wait_for, write_json,
 )
+from PyInstaller.archive.readers import CArchiveReader
+
+
+def baseline_accepts_manifest(baseline, manifest):
+    """Use the original frozen verifier; never relax an old client's trust policy."""
+    archive = CArchiveReader(str(baseline))
+    name = next(name for name in archive.toc if name in ('PYZ.pyz', 'PYZ-00.pyz'))
+    verifier = types.ModuleType('release_baseline_updater')
+    exec(archive.open_embedded_archive(name).extract('updater'), verifier.__dict__)
+    try:
+        verifier.verify_manifest(manifest)
+    except ValueError:
+        return False
+    return True
+
+
+def migration_required(updater, old, manifest, accepted):
+    boundary = (manifest['product'] == updater.PRODUCT and
+                updater.parse_version(old) < (2, 38))
+    require(accepted != boundary, '冻结旧版验签行为不符合已发布的 2.38 手动迁移边界')
+    return boundary
+
+
+def exercise_manual(api, tree, data, target, manifest, source):
+    """A manually replaced exact release must load the existing profile normally."""
+    wait_for('手动升级后启动', lambda: api.request('/api/version').get('short') == 'v' + manifest['version'], tree, 60)
+    def loaded():
+        log = (data / 'nas-ssh-client.log').read_text(encoding='utf-8')
+        return '渲染环境：' in log and any(marker in log for marker in (
+            '已启用 Windows 原生窗口过渡与工作区最大化', '已安装任务栏最小化/还原钩子'))
+    wait_for('手动升级原生窗口加载', loaded, tree, 60)
+    require(api.request('/api/sessions') == [], '迁移测试会话应为空')
+    state = api.request('/api/update/status')
+    require(state['source'] == source and state['current'] == manifest['version'], '迁移后版本或源不符')
+    api.request('/api/update/check', {}, state['token'])
+    def current():
+        state = api.request('/api/update/status')
+        require(state.get('state') != 'error', '迁移后清单校验失败')
+        return state.get('state') == 'current' and not state.get('busy')
+    wait_for('迁移后同版不重复升级', current, tree)
+    require(sha(target) == manifest['sha256'], '手动迁移候选包发生变化')
+    return sha(target)
 
 
 def require_idle_client():
@@ -146,13 +189,17 @@ def use_utf8_locale(target, package):
     target.with_suffix('.exe.manifest').write_bytes(original.replace(anchor, setting + anchor))
 
 
-def run_case(updater, case, old, baseline, digest, package, manifest, rollback, utf8_locale):
+def run_case(updater, case, old, baseline, digest, package, manifest, rollback, utf8_locale, manual=False):
     require_idle_client()
     for directory in ('install', 'local', 'temp'):
         (case / directory).mkdir(parents=True)
     target = case / 'install' / baseline.name
     shutil.copyfile(baseline, target)
     require(sha(target) == digest, '旧版正式 EXE 哈希不符')
+    if manual:
+        require(not rollback, '手动迁移不能伪称自动失败回滚')
+        shutil.copyfile(package, target)
+        require(sha(target) == manifest['sha256'], '手动替换包哈希不符')
     if utf8_locale:
         use_utf8_locale(target, package)
     data = case / 'appdata' / 'UGREEN' / 'NAS-SSH-Client'
@@ -180,8 +227,10 @@ def run_case(updater, case, old, baseline, digest, package, manifest, rollback, 
                 raise
             api = API(data, tree, target, timeout=5)
             try:
-                installed = exercise(updater, api, tree, process, data, target, old, manifest, source, rollback)
-                require({p.split('?', 1)[0] for p in server.requests_seen} == set(server.payloads),
+                installed = (exercise_manual(api, tree, data, target, manifest, source) if manual else
+                             exercise(updater, api, tree, process, data, target, old, manifest, source, rollback))
+                expected = {'/ssh-client/latest.json'} if manual else set(server.payloads)
+                require({p.split('?', 1)[0] for p in server.requests_seen} == expected,
                         '未从本次更新源读取完整清单与安装包')
                 persisted = read_json(data / 'settings.json')
                 for key in ('auto_update_check', 'lan_update_source', 'scrollback', 'upgrade_test_unknown'):
@@ -242,14 +291,26 @@ def main():
         report.update(target_version=version, target_sha256=manifest['sha256'], previous_version=args.previous_version)
         args.scratch_dir.mkdir(parents=True, exist_ok=True)
         run = Path(tempfile.mkdtemp(prefix='up-', dir=args.scratch_dir.resolve()))
+        migrations = {}
+        for old in versions:
+            path = args.baselines_dir / f'NAS-SSH-Client-v{old}.exe'
+            require(sha(path) == pins[old], '正式基底哈希不符')
+            accepted = baseline_accepts_manifest(path, manifest)
+            migrations[old] = migration_required(updater, old, manifest, accepted)
+        cases = [(v, False) for v in versions]
+        if not migrations[args.previous_version]:
+            cases.append((args.previous_version, True))
+        report['automatic_rollback_baseline'] = (None if migrations[args.previous_version] else args.previous_version)
         # Serialize real GUIs, which share the product's system mutex.
-        for old, rollback in [(v, False) for v in versions] + [(args.previous_version, True)]:
-            mode = 'rollback' if rollback else 'upgrade'
+        for old, rollback in cases:
+            manual = migrations[old]
+            mode = 'manual-migration' if manual else ('rollback' if rollback else 'upgrade')
             case = {'from': old, 'mode': mode, 'baseline_sha256': pins[old], 'passed': False}
             report['cases'].append(case)
             print(f'RUN  {old} -> {version} ({mode})', flush=True)
             path = args.baselines_dir / f'NAS-SSH-Client-v{old}.exe'
-            installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback, args.utf8_locale)
+            case['old_verifier_accepts_target'] = not manual
+            installed = run_case(updater, run / f'{old}-{mode}', old, path, pins[old], args.target_exe, manifest, rollback, args.utf8_locale, manual)
             case.update(passed=True, installed_sha256=installed)
             print(f'PASS {old} -> {version} ({mode})', flush=True)
         report['status'] = 'passed'
