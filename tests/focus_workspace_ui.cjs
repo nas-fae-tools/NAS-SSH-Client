@@ -633,7 +633,11 @@ async function main() {
       await waitUntil(async () => (await scrollbackHeight(page)) > 12000, 'Fixture terminal must contain real scrollback lines');
       await page.waitForFunction(() => {
         const b = TermMgr.attach('fixture-a').term.buffer.active;
-        return b.getLine(b.length - 2)?.translateToString().includes('history line 999');
+        // The first fit can add blank rows below output that arrived before layout.
+        // The trailing CRLF puts the cursor immediately after the last history line.
+        const next = b.baseY + b.cursorY;
+        return next >= 1000 && b.getLine(next - 1000)?.translateToString(true).endsWith('history line 0') &&
+          b.getLine(next - 1)?.translateToString(true) === 'history line 999';
       });
       // xterm writes asynchronously; compare the completed buffer, not a partially painted viewport.
       const bufferLength = () => page.evaluate(() => TermMgr.attach('fixture-a').term.buffer.active.length);

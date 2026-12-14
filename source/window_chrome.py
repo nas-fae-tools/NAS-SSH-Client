@@ -10,6 +10,7 @@ import os
 
 
 WM_SIZE, WM_GETMINMAXINFO = 0x0005, 0x0024
+WM_WINDOWPOSCHANGED = 0x0047
 WM_NCCALCSIZE, WM_NCACTIVATE, WM_SYSCOMMAND = 0x0083, 0x0086, 0x0112
 SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE = 0xF020, 0xF030, 0xF120
 WS_OVERLAPPEDWINDOW = 0x00CF0000
@@ -34,8 +35,10 @@ _installed = []
 
 
 class NativeChrome:
-    def __init__(self, hwnd, post, on_state, on_action, log):
+    def __init__(self, hwnd, post, on_state, on_action, log, *, form=None):
         self.hwnd, self.post = int(hwnd), post
+        self.form = form
+        self.layout_suspended = False
         self.on_state, self.on_action, self.log = on_state, on_action, log
         self.enabled = False
         self.requested = None
@@ -145,6 +148,23 @@ class NativeChrome:
     def _wndproc(self, hwnd, message, wp, lp):
         try:
             if self.enabled:
+                # WinForms docks WebView2 to the icon-sized client area before
+                # WM_SIZE. Keep its bounds (including the scroll viewport) intact.
+                # Forward the message so Windows still handles placement/state.
+                if message == WM_WINDOWPOSCHANGED and self.form is not None:
+                    if self.user.IsIconic(hwnd):
+                        if not self.layout_suspended:
+                            self.form.SuspendLayout()
+                            self.layout_suspended = True
+                    elif self.layout_suspended:
+                        # The original handler can dispatch another position change.
+                        self.layout_suspended = False
+                        result = self.user.CallWindowProcW(self.old_proc, hwnd, message, wp, lp)
+                        try:
+                            self.form.ResumeLayout(True)
+                        except Exception as exc:
+                            self.log(f'窗口布局恢复失败：{exc!r}')
+                        return result
                 if message == WM_NCCALCSIZE and wp:
                     if lp:
                         self._client_frame(lp)

@@ -636,7 +636,9 @@ button, input, select, textarea { font-family: inherit; }
    全部改为绝对定位铺满同一区域：谁可见谁覆盖，即使显隐时序有偏差也只会完全重叠。 */
 #term-host > div { position: absolute !important; inset: 6px; height: auto !important; width: auto !important; margin: 0 !important; }
 .focus-workspace #term-host > div { inset: 5px 13px 10px; }
-.term-wrap .xterm { height: 100%; width: 100%; }
+/* The xterm screen owns the row height. Growing the scroll viewport before
+   the grid would clamp scrollTop and pull old output above the prompt. */
+.term-wrap .xterm { height: auto; width: 100%; }
 
 /* SFTP */
 /* 已保存连接 */
