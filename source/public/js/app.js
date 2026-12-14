@@ -88,13 +88,16 @@
     } catch (e) {}
   }
 
-  function applyUiSettings(opts) {
-    opts = opts || readUiSettings();
-    const px = pctToPixels(opts);
+  function applyPanelWidths(px) {
     const sidebar = document.querySelector(".sidebar");
     const sftpPane = document.getElementById("sftp-pane");
     if (sidebar) sidebar.style.width = px.sidebar + "px";
     if (sftpPane) sftpPane.style.width = px.sftp + "px";
+  }
+
+  function applyUiSettings(opts) {
+    const px = pctToPixels(opts || readUiSettings());
+    applyPanelWidths(px);
     try { TermMgr.setFontSize(px.font); } catch (e) {}
     const fontLabel = document.getElementById("terminal-font-label");
     if (fontLabel) fontLabel.textContent = px.font + " px";
@@ -359,7 +362,8 @@
     window.addEventListener("resize", () => {
       // Panel widths must follow the viewport immediately. Delaying them can wrap
       // sidebar headings in the middle of a drag and move the handle off the pointer.
-      try { applyUiSettings(); } catch (e) {}
+      // Resizing (including minimize/restore) must not reset Ctrl+wheel zoom.
+      try { applyPanelWidths(pctToPixels(readUiSettings())); } catch (e) {}
       // Keep terminal cells stable; only the expensive terminal reflow is deferred.
       clearTimeout(layoutTimer);
       layoutTimer = setTimeout(() => {

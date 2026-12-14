@@ -162,6 +162,22 @@ class NativeChromeTests(unittest.TestCase):
         self.assertIsNone(self.c.requested)
         self.assertEqual([c.args[1] for c in self.user.ShowWindow.call_args_list], [3,9])
 
+    def test_icon_sizing_keeps_webview_bounds_until_restored(self):
+        # Model WinForms docking its child to each new client rectangle.
+        calls = []
+        self.c.form = Mock()
+        self.c.form.SuspendLayout.side_effect = lambda: calls.append('hold')
+        self.c.form.ResumeLayout.side_effect = lambda perform: calls.append(('resume', perform))
+        def dispatch(old, hwnd, message, wp, lp):
+            calls.append(lp)
+            return 17
+        self.user.CallWindowProcW.side_effect = dispatch
+        for minimized, size in [(False, 'normal'), (True, 'icon'), (True, 'move'),
+                                (False, 'restored'), (False, 'drag')]:
+            self.user.IsIconic.return_value = minimized
+            self.assertEqual(self.c._wndproc(101, chrome.WM_WINDOWPOSCHANGED, 0, size), 17)
+        self.assertEqual(calls, ['normal', 'hold', 'icon', 'move', 'restored', ('resume', True), 'drag'])
+
     def test_minimize_does_not_overwrite_normal_placement_or_max_state(self):
         self.c._sync()
         saved = dict(self.c.normal)

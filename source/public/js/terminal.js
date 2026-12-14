@@ -145,13 +145,21 @@ const TermMgr = (() => {
 
   function fitAndResize(s) {
     // xterm.js 字体/容器尺寸变更后，先 fit 再主动通知后端 resize
-    if (!s) return;
+    if (!s || !s.div.isConnected) return;
+    // WebView2 can report a taskbar-sized window without setting document.hidden.
+    // Fitting a collapsed host to 2x1 reflows scrollback, loses the live cursor
+    // and asks the remote shell to redraw twice. Keep the last usable grid.
+    if (!canInteract(s) || document.hidden || !s.div.clientHeight || !s.div.clientWidth) {
+      sendResize(s); // Only a replacement socket needs the existing dimensions.
+      return;
+    }
     try {
       // FitAddon.fit clears the DOM renderer before resize. During native
       // sizing that paints a blank frame. The public resize API redraws cells
       // itself; measure with the addon and preserve the existing glyphs.
       const size = s.fit.proposeDimensions();
       if (size && Number.isFinite(size.cols) && Number.isFinite(size.rows)
+          && size.cols > 2 && size.rows > 1
           && (s.term.cols !== size.cols || s.term.rows !== size.rows)) {
         s.term.resize(size.cols, size.rows);
       }
@@ -228,6 +236,10 @@ const TermMgr = (() => {
 
     const term = new Terminal({
       cursorBlink: true,
+      // Grow below the prompt like Windows Terminal. The bundled xterm uses
+      // backend alone for this policy. Without a build number it keeps normal
+      // SSH line wrapping and does not enable legacy Windows line-feed fixes.
+      windowsPty: { backend: "conpty" },
       fontSize: 13,
       scrollback: TermMgr._scrollback,
       fontFamily: 'Consolas, "Courier New", monospace',
@@ -404,6 +416,11 @@ const TermMgr = (() => {
       if (s.div.style.display !== "none") fitAndResize(s);
     });
   }
+
+  // A hidden WebView can become visible without another window resize.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) requestAnimationFrame(refitAll);
+  });
 
   function stop(sid) {
     const s = sessions[sid];

@@ -65,6 +65,70 @@ const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir
     });
     assert.deepEqual(dimensions.actual,dimensions.expected);
     assert.equal(f.evidence.resizes.length-before,1,'Changed size reaches SSH exactly once');
+    // WebView2 on Windows can resize to the taskbar icon while document.hidden
+    // remains false. A 2x1 fit destroys scrollback and triggers remote redraws.
+    const terminalState = () => p.evaluate(() => {
+      const s = TermMgr.attach('fixture-a'), t = s.term, b = t.buffer.active;
+      const last = s.div.querySelector('.xterm-rows').lastElementChild;
+      return {rows:t.rows, cols:t.cols, top:b.viewportY, base:b.baseY,
+        first:b.getLine(b.viewportY)?.translateToString(true), last:last.textContent.trim(),
+        clipped:last.getBoundingClientRect().bottom > s.div.getBoundingClientRect().bottom + 0.5};
+    });
+    f.writeTerminal('fixture-a', '\r\n' + Array.from({length:160},(_,i)=>`log ${i}`).join('\r\n') + '\r\nREADY$ ');
+    await waitUntil(async()=> (await terminalState()).last==='READY$', 'Prompt visible before minimize');
+    const original = await terminalState(), sent = f.evidence.resizes.length, sockets = f.evidence.sockets.length;
+    assert.equal(original.top, original.base);
+    assert.equal(original.clipped, false);
+    const minimize = async () => {
+      await p.setViewportSize({width:160,height:28});
+      await p.waitForTimeout(180);
+    };
+    const restore = async () => {
+      await p.setViewportSize({width:1320,height:770});
+      await p.waitForTimeout(180);
+    };
+    await minimize();
+    const small = await terminalState();
+    assert.deepEqual([small.cols,small.rows],[original.cols,original.rows], 'Minimize must preserve the local grid');
+    await restore();
+    assert.deepEqual(await terminalState(),original,'Idle restore retains the prompt and scrollback');
+    await minimize();
+    f.writeTerminal('fixture-a','\r\nBACKGROUND\r\nRESTORED$ ');
+    await restore();
+    await waitUntil(async()=> (await terminalState()).last==='RESTORED$', 'Output received while minimized follows the live bottom');
+    f.writeTerminal('fixture-a','\r\nNEXT$ ');
+    await waitUntil(async()=> (await terminalState()).last==='NEXT$', 'Next prompt remains visible');
+    const live = await terminalState();
+    assert.equal(live.top,live.base);
+    assert.equal(live.clipped,false);
+    await p.evaluate(()=>TermMgr.attach('fixture-a').term.scrollLines(-12));
+    await waitUntil(async()=> (await terminalState()).last.startsWith('log '),'Scrolled to earlier output');
+    const reading = await terminalState();
+    await minimize();
+    await restore();
+    assert.deepEqual(await terminalState(),reading,'Restore preserves deliberate scrollback');
+    assert.equal(f.evidence.resizes.length,sent,'No PTY size change for a minimized window');
+    assert.equal(f.evidence.sockets.length,sockets,'No new shell on restore');
+    await p.evaluate(()=>TermMgr.attach('fixture-a').term.scrollToBottom());
+    // Growing a full page should reveal space below the prompt, without
+    // pulling older scrollback above it. Shrinking discards that space first.
+    const pageState = () => p.evaluate(() => {
+      const t = TermMgr.attach('fixture-a').term, b = t.buffer.active;
+      return {x:b.cursorX, y:b.cursorY, top:b.viewportY, base:b.baseY, rows:t.rows, cols:t.cols,
+        lines:Array.from({length:t.rows}, (_,i)=>b.getLine(b.viewportY+i)?.translateToString(true))};
+    });
+    await waitUntil(async()=> (await terminalState()).last==='NEXT$', 'Live view ready to grow');
+    const normal = await pageState();
+    assert(normal.top>0 && normal.y===normal.rows-1);
+    await p.setViewportSize({width:1650,height:980});
+    await waitUntil(async()=> (await pageState()).rows>normal.rows,'Expanded terminal has more rows');
+    const larger = await pageState();
+    assert(larger.cols>normal.cols);
+    assert.deepEqual([larger.x,larger.y,larger.top],[normal.x,normal.y,normal.top]);
+    assert.deepEqual(larger.lines.slice(0,normal.rows),normal.lines);
+    assert(larger.lines.slice(normal.rows).every(line=>line===''));
+    await restore();
+    assert.deepEqual(await pageState(),normal,'Returning from maximize restores the same page');
     // Continuous edge resizing keeps existing glyphs and output until settling.
     await p.evaluate(()=>{
       window.__fitCalls={};window.__rendererClears=0;
