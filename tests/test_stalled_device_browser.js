@@ -78,8 +78,11 @@ test('stalled device requests cannot exhaust browser connections or block sessio
       await page.evaluate(async () => {
         const response = await fetch('/api/sessions/fixed/stop', { method: 'POST' });
         if (!response.ok) throw new Error('Stop request failed');
-        DeviceInfo.setSessionStatus('closed');
+        // As in app.js, a status event belongs to a specific SSH session.
+        DeviceInfo.setSessionStatus('closed', 'other-device');
       });
+      assert.equal(pending.size, 1);
+      await page.evaluate(() => DeviceInfo.setSessionStatus('closed', 'stalled'));
       await waitUntil(() => pending.size === 0);
       assert.ok(requests.some(r => r.path === '/api/sessions/fixed/stop'));
     });
