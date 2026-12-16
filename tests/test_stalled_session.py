@@ -208,6 +208,20 @@ class RealHttpAndTerminalTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.005)
         await asyncio.wait_for(wait(), 2)
 
+    async def test_device_info_guards_connection_and_replaced_session(self):
+        self.session.tool_token = 'generation-a'
+        for suffix in ('', '&token=generation-b'):
+            response = await self.client.get('/api/device/info?sid=one' + suffix)
+            self.assertEqual(response.status, 409)
+        self.assertEqual(self.session.calls, 0)
+        task = asyncio.create_task(self.client.get('/api/device/info?sid=one&token=generation-a'))
+        await self.wait_until(lambda: self.session.started.is_set())
+        self.env['manager'].get = lambda sid: Session()
+        self.session.finish.set()
+        response = await task
+        self.assertEqual(response.status, 409)
+        self.assertNotIn('fixture-model', await response.text())
+
     async def test_stop_releases_pending_http_and_keeps_health_responsive(self):
         pending = self.pending = [asyncio.create_task(self.client.get('/api/device/info?sid=one')) for _ in range(8)]
         await self.wait_until(lambda: self.device_requests == 8 and self.session.started.is_set())

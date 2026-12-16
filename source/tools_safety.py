@@ -23,8 +23,24 @@ q = shlex.quote
 
 
 def _without_home_warning(value):
-    return "".join(line for line in (value or "").splitlines(keepends=True)
-        if not re.fullmatch(r"Could not chdir to home directory .+: No such file or directory", line.strip()))
+    """Strip only an SSH startup prefix and its matching bash diagnostics."""
+    text = value or ""
+    if not text.lstrip().startswith("Could not chdir to home directory "):
+        return text
+    lines = text.splitlines(keepends=True)
+    home = None
+    for i, line in enumerate(lines):
+        message = line.strip()
+        if not message:
+            continue
+        warning = re.fullmatch(r"Could not chdir to home directory (/[^\r\n]+): (?:No such file or directory|Permission denied)", message)
+        if warning:
+            home = warning[1].rstrip('/')
+            continue
+        if home and message in (f"bash: {home}/.bashrc: Permission denied", f"/bin/bash: {home}/.bashrc: Permission denied"):
+            continue
+        return ''.join(lines[i:])
+    return ''
 
 # These units keep remote access, NAS control and storage management available.
 # Keep them visible in scans, but never stop them to release a mounted volume.
@@ -111,7 +127,7 @@ class StorageTools:
         raw = _without_home_warning(result.stdout)
         errors = _without_home_warning(result.stderr).strip()
         if result.returncode not in (0, 1) or errors or (result.returncode == 1 and raw.strip()):
-            raise RuntimeError("无法查询 BTRFS 挂载点：" + (errors or raw)[-1000:])
+            raise RuntimeError("无法查询 BTRFS 挂载点：" + (errors or raw or f"findmnt 退出码 {result.returncode}")[-1000:])
         mounts = []
         def visit(rows):
             for row in rows:
@@ -154,7 +170,7 @@ class StorageTools:
         result = await self._sudo_run(command)
         check_connection(self)
         if result.returncode != 0:
-            raise RuntimeError(((result.stderr or "") + (result.stdout or ""))[-2000:] or "远程命令失败")
+            raise RuntimeError((_without_home_warning(result.stderr) + _without_home_warning(result.stdout))[-2000:] or f"远程命令失败（退出码 {result.returncode}）")
         if len(result.stdout or "") > 1048576:
             raise RuntimeError("远端输出超过 1MiB，本次结果不完整")
         return _without_home_warning(result.stdout)
@@ -527,7 +543,7 @@ class StorageTools:
 
     async def _balance_query(self, mount):
         res = await self._sudo_run("LC_ALL=C btrfs balance status " + q(mount))
-        return self._balance_state(res.returncode, (res.stdout or "") + (res.stderr or ""))
+        return self._balance_state(res.returncode, _without_home_warning(res.stdout) + _without_home_warning(res.stderr))
 
     @tool_operation(mutating=True)
     async def btrfs_balance_start(self, mount, dusage, musage=False, full=False):
@@ -639,22 +655,21 @@ class StorageTools:
             res = await self._sudo_run("if command -v exportfs >/dev/null; then LC_ALL=C exportfs -v; elif test -d /proc/fs/nfsd; then exit 2; fi")
             if res.returncode:
                 raise RuntimeError("无法查询内核 NFS 导出")
-            live = self._parse_exports(res.stdout or "")
+            live = self._parse_exports(_without_home_warning(res.stdout))
             selected = [e for e in live if any(e["path"] == a or e["path"].startswith(a.rstrip("/") + "/") for a in aliases)]
             nfs.update(entries=selected, exports=sorted(set(e["path"] for e in selected)), active=bool(selected))
         except Exception as exc:
             nfs["known"] = False; issues.append(str(exc))
         res = await self._sudo_run("cd / && LC_ALL=C fuser -m " + q(mount))
         # fuser puts PID list on stdout and the mount label/access flags on stderr.
-        # sshd can warn before the shell starts when this account has no home.
-        # Only this exact startup warning is harmless; retain rc and all real errors.
-        # Some SSH servers put startup diagnostics on stdout, and use CR/CRLF.
-        # Never interpret numbers in a missing home path as occupying PIDs.
+        # A startup warning may also be on stdout. Never interpret home path
+        # digits as PIDs. Only the selected mount's access flags are harmless.
         stdout = _without_home_warning(res.stdout)
-        stderr = _without_home_warning(res.stderr)
-        stderr = re.sub(re.escape(mount) + r":?", "", stderr).strip()
-        if res.returncode not in (0, 1) or (res.returncode == 1 and stdout.strip()) or not re.fullmatch(r"[\s\d]*", stdout) or re.search(r"error|denied|not found|cannot|failed|no such file", stderr, re.I):
-            raise RuntimeError("fuser 扫描失败：" + (res.stderr or res.stdout or "未知错误")[-1000:])
+        stderr = _without_home_warning(res.stderr).strip()
+        diagnostic = stderr and not re.fullmatch(re.escape(mount) + r":[\s.cefFrm]*", stderr)
+        if res.returncode not in (0, 1) or (res.returncode == 1 and stdout.strip()) or not re.fullmatch(r"[\s0-9]*", stdout) or diagnostic:
+            detail = stderr if diagnostic else f"fuser 退出码 {res.returncode}，进程列表未确认"
+            raise RuntimeError("fuser 扫描失败：" + detail[-1000:])
         pids = sorted(set(stdout.split()), key=int)
         truncated = len(pids) > 4096
         if truncated:

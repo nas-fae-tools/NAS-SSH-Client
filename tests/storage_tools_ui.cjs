@@ -243,7 +243,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
     const aValue=await f.page.locator(field).inputValue();
     await selectSession(f,'fixture-b');
     assert.equal(await f.page.locator('#tool-title').innerText(),'工具列表','Untouched B must open the tool homepage');
-    assert.equal(await f.page.locator('.tool-module-card').count(),5);
+    assert.equal(await f.page.locator('.tool-module-card').count(),6);
     assert.equal(await f.page.locator(loaded).count(),0,'A result must not appear on B homepage');
     await f.page.locator(`[data-module="${module}"]`).click();
     assert.equal(await f.page.locator(loaded).count(),0,'New session must not inherit the previous session DOM');

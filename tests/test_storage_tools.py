@@ -298,6 +298,37 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['total'], count)
             self.assertTrue(result['complete'])
 
+    async def test_denied_home_prefix_and_fuser_access_flags(self):
+        startup = ('Could not chdir to home directory /home/user120: Permission denied\r\n'
+                   'bash: /home/user120/.bashrc: Permission denied\r\n'
+                   '/bin/bash: /home/user120/.bashrc: Permission denied\r\n')
+        for channel in ('stdout','stderr'):
+            for count in (0, 33):
+                s = self.volume_fixture(count)
+                run = s._sudo_run.side_effect
+                async def wrapped(cmd):
+                    r = await run(cmd)
+                    if count and 'fuser -m' in cmd:
+                        r.stderr = '/volume1:           ecececcccceccccceeeecccecccecceeeee\n'
+                    setattr(r,channel,startup+getattr(r,channel))
+                    return r
+                s._sudo_run.side_effect = wrapped
+                result = await s.volume_occupants('/volume1')
+                self.assertTrue(result['ok'] and result['complete'],result)
+                self.assertEqual(result['inspected'],count)
+        for error in ('/bin/bash: /root/.bashrc: Permission denied','sudo: permission denied',
+                      'fuser: /volume1: Permission denied','/volume10: ece','fuser: Input/output error'):
+            s = self.volume_fixture(1)
+            original = s._sudo_run.side_effect
+            async def failed(cmd):
+                r = await original(cmd)
+                if 'fuser -m' in cmd:r.stderr = startup + error
+                return r
+            s._sudo_run.side_effect = failed
+            result=await s.volume_occupants('/volume1')
+            self.assertFalse(result['ok'],result)
+            self.assertIn(error,result['msg']);self.assertNotIn('Could not chdir',result['msg'])
+
     async def test_missing_home_warning_keeps_real_fuser_errors(self):
         for rc, error in [(1, 'fuser: Permission denied'), (2, ''), (1, 'fuser: cannot open /proc/1')]:
             s = self.volume_fixture(0)

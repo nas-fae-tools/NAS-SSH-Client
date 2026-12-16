@@ -84,6 +84,23 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         s._sudo_run = AsyncMock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps({'filesystems':[{'target':'/volume1','fstype':'btrfs'}]}), stderr=''))
         return s
 
+    async def test_home_denied_only_strips_matching_shell_startup(self):
+        startup = ('Could not chdir to home directory /home/test9: Permission denied\n'
+                   'bash: /home/test9/.bashrc: Permission denied\n'
+                   '/bin/bash: /home/test9/.bashrc: Permission denied\n')
+        for channel in ('stdout','stderr'):
+            s=self.session();r=s._sudo_run.return_value
+            setattr(r,channel,startup+getattr(r,channel))
+            self.assertEqual((await s.btdu_info())['mounts'],['/volume1'])
+        for rc,error in [(0,'findmnt: Permission denied'),(0,'bash: /root/.bashrc: Permission denied'),
+                         (1,'sudo: authentication failure'),(2,'')]:
+            s=self.session();r=s._sudo_run.return_value
+            r.returncode=rc;r.stderr=startup+error
+            if rc:r.stdout=''
+            result=await s.btdu_info()
+            self.assertFalse(result['ok']);self.assertNotIn('Could not chdir',result['msg'])
+            self.assertIn(error or '退出码 2',result['msg'])
+
     async def test_both_architectures_transfer_without_any_sftp_api(self):
         for arch in btdu_tool.ASSETS:
             s = self.session(arch)
