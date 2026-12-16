@@ -5,7 +5,7 @@ const h=new Module(harnessPath,module);h.filename=harnessPath;h.paths=Module._no
 h._compile(fs.readFileSync(harnessPath,'utf8').replace('main().catch(error => { console.error(error); process.exitCode = 1; });','module.exports={fixture,chromium,output,setBrowser:b=>browser=b};'),harnessPath);
 const {fixture,chromium,output,setBrowser}=h.exports;
 const report={passed:false,views:[],errors:[]};
-const darkThemes=new Set(['dark','carbonfox','kanagawa','rosepine','obsidian']);
+const surfaces=new Set();
 function luminance(rgb){const c=rgb.match(/[\d.]+/g).slice(0,3).map(Number).map(n=>{n/=255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4;});return .2126*c[0]+.7152*c[1]+.0722*c[2];}
 function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
 (async()=>{
@@ -20,6 +20,7 @@ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)
    else if(u.pathname==='/api/btrfs/scan')data={ok:true,volumes:[]};
    else if(u.pathname==='/api/volume/occupants')data={ok:true,mount:'/volume2',mounts:['/volume2'],total:0,services:[],sessions:[],loose:[],complete:true};
    else if(u.pathname==='/api/bcache/recovery')data={ok:true,items:[],jobs:[]};
+   else if(u.pathname==='/api/wake/info')data={ok:true,arch:'aarch64',supported:true,installed:true,running:false,total:9000,limit:1073741824,sizes:{plain:9000}};
    else if(u.pathname==='/api/btdu/info')data={ok:true,architecture:'x86_64',version:'0.7.2',path:'/root/btdu-static-x86_64',mounts:['/volume2'],installed:true};
    else return r.fallback();
    return r.fulfill({json:{ok:true,data}});
@@ -32,35 +33,75 @@ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)
   });}
   async function shot(name){await p.locator(':focus').evaluateAll(els=>els.forEach(e=>e.blur()));await p.mouse.move(0,0);const box=await p.locator('#sftp-pane').boundingBox();await p.screenshot({path:path.join(output,name+'.png'),clip:{x:box.x,y:box.y,width:box.width,height:Math.min(660,box.height)}});}
   for(const theme of ['dark','carbonfox','kanagawa','rosepine','obsidian','light','edge','porcelain','linen','mist','sage']){
-   await p.evaluate(t=>document.documentElement.dataset.theme=t,theme);
-   const dark=darkThemes.has(theme),expectedSurface=dark?'rgb(27, 30, 29)':'rgb(246, 250, 247)';
+   await p.selectOption('#theme-select', theme);
+   const palette=await p.evaluate(()=>{
+     const css=getComputedStyle(document.body);
+     const rgb=key=>{const el=document.createElement('span');el.style.color=css.getPropertyValue('--'+key);document.body.append(el);const value=getComputedStyle(el).color;el.remove();return value;};
+     return {surface:rgb('panel'),tab:rgb('sel-bg'),card:rgb('panel-2'),accent:rgb('tools-accent'),ink:rgb('tools-on-accent')};
+   });
+   surfaces.add(palette.surface);
+   for(const id of ['sftp','device','tool']) {
+     await p.locator('#tab-'+id).click();
+     assert.equal(await p.locator('#body-'+id).evaluate(el=>getComputedStyle(el).backgroundColor),palette.surface,theme+'/'+id);
+   }
    for(const width of [264,340]){
     await p.locator('#sftp-pane').evaluate((el,w)=>el.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
-    const home=await styles();assert.equal(home.pane,expectedSurface);assert.equal(home.body,home.pane);
+    const home=await styles();assert.equal(home.pane,palette.surface);assert.equal(home.body,home.pane);
     assert(contrast(home.title,home.body)>=4.5,`${theme}: title contrast`);
-    if(width===340&&['carbonfox','light'].includes(theme))await shot(`tools-home-${theme}`);
-    for(const [module,loaded,automatic] of [['snapshot','#snap-vg',false],['btrfs','#btrfs-health',false],['volscan','#volscan-mount',false],['recovery','.rc-card',true],['btdu','#btdu-mount',true]]){
+    if(width===340&&['rosepine','carbonfox','light','linen'].includes(theme))await shot(`tools-home-${theme}`);
+    for(const [module,loaded,automatic] of [['snapshot','#snap-vg',false],['btrfs','#btrfs-health',false],['volscan','#volscan-mount',false],['recovery','.rc-card',true],['btdu','#btdu-mount',true],['wake','#wake-start:enabled',true]]){
      await p.locator(`[data-module="${module}"]`).click();if(!automatic)await p.locator('#tool-detect').click();await p.locator(loaded).first().waitFor();
      const current=await styles();assert.deepEqual(current,home,`${theme}/${module}: opening a tool must not change panel style`);
+     const back=await p.locator('#tool-back').evaluate(el=>{
+       const r=el.getBoundingClientRect(),style=getComputedStyle(el),svg=el.querySelector('svg');
+       const title=document.querySelector('#tool-title').getBoundingClientRect();
+       return {label:el.textContent,left:r.left-title.left,gap:title.top-r.bottom,width:r.width,height:r.height,
+         overflow:el.scrollWidth>el.clientWidth+1,border:style.borderTopStyle,bg:style.backgroundColor,
+         text:style.color,icon:getComputedStyle(svg).color,arrow:svg.getBoundingClientRect().width};
+     });
+     assert.equal(back.label,'返回工具列表');
+     assert(back.left===0 && back.gap>=13 && back.height>=33 && back.width<width-32 && !back.overflow,JSON.stringify(back));
+     assert.equal(back.border,'solid');assert.equal(back.arrow,17);
+     assert.equal(back.bg,palette.tab);
+     assert(contrast(back.text,back.bg)>=4.5 && contrast(back.icon,back.bg)>=3);
      assert(await p.locator('#tool-body').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${theme}/${width}/${module}: overflow`);
+     if(module==='wake'){
+      const button=p.locator('#wake-info');
+      const pos=await button.evaluate(b=>{
+       const r=b.getBoundingClientRect(),t=document.querySelector('#tool-title').getBoundingClientRect(),
+         h=b.parentElement.getBoundingClientRect(),c=getComputedStyle(b);
+       return {gap:r.left-t.right,edge:h.right-r.right,dy:Math.abs((r.top+r.bottom-t.top-t.bottom)/2),
+          width:r.width,height:r.height,bg:c.backgroundColor,text:c.color,icon:getComputedStyle(b.querySelector('svg')).color};
+      });
+      assert(pos.gap>=7 && pos.edge<1 && pos.dy<1 && pos.width>=64 && pos.height>=32, JSON.stringify(pos));
+      assert(contrast(pos.text,pos.bg)>=4.5 && contrast(pos.icon,pos.bg)>=3);
+      if(width===340 && ['rosepine','carbonfox','light','linen'].includes(theme))await shot(`tools-wake-${theme}`);
+     }else assert.equal(await p.locator('#wake-info,.wake-heading').count(),0);
      if(module==='btdu'){
+      // A compact home row can leave the pointer on the copy button after navigation.
+      await p.mouse.move(0,0);
+      await p.locator('#btdu-copy').evaluate(async el=>{
+       getComputedStyle(el).backgroundColor;
+       await Promise.allSettled(el.getAnimations().map(animation=>animation.finished));
+      });
       const colors=await p.evaluate(()=>{
        const css=s=>getComputedStyle(document.querySelector(s));
        return{card:css('.btdu-volume-card').backgroundColor,button:css('#btdu-copy').backgroundColor,text:css('#btdu-copy').color,label:css('#btdu-copy span').color,note:css('#btdu-volume-note').color};
       });
-      assert.equal(colors.card,dark?'rgb(37, 44, 39)':'rgb(237, 244, 239)');
-      assert.equal(colors.button,dark?'rgb(97, 211, 150)':'rgb(35, 120, 78)');
-      assert.equal(colors.text,dark?'rgb(16, 34, 24)':'rgb(255, 255, 255)');assert.equal(colors.label,colors.text);
-      assert(contrast(colors.text,colors.button)>=4.5);assert(contrast(colors.note,colors.card)>=4.5);
+      assert.equal(colors.card,palette.card);
+      assert.equal(colors.button,palette.accent);
+      assert.equal(colors.text,palette.ink);assert.equal(colors.label,colors.text);
+      assert(contrast(colors.text,colors.button)>=4.5);assert(contrast(colors.note,colors.card)>=4.5,theme+' note '+JSON.stringify(colors));
       await p.locator('#btdu-install').focus();await p.keyboard.press('Tab');
       assert(await p.locator('#btdu-copy').evaluate(e=>e===document.activeElement));
       await p.waitForFunction(()=>getComputedStyle(document.querySelector('#btdu-copy')).outlineWidth==='2px');
-      if(width===340&&['carbonfox','light'].includes(theme))await shot(`tools-btdu-${theme}`);
+      if(width===340&&['rosepine','carbonfox','light','linen'].includes(theme))await shot(`tools-btdu-${theme}`);
      }
      report.views.push({theme,width,module});await p.locator('#tool-back').click();
+     assert.equal(await p.locator('#wake-info,.wake-heading').count(),0);
     }
    }
   }
-  assert.deepEqual(f.evidence.pageErrors,[]);report.passed=true;console.log(`PASS ${report.views.length} tool appearances, shared panel colors, reference palette, contrast and keyboard focus`);
+  assert.equal(surfaces.size,11,'Every theme must have its own panel surface');assert.deepEqual(f.evidence.pageErrors,[]);report.passed=true;console.log(`PASS ${report.views.length} tool appearances, shared panel colors, reference palette, contrast and keyboard focus`);
  }finally{if(f){report.errors=f.evidence.pageErrors;await f.close();}await browser.close();fs.writeFileSync(path.join(output,'tools-appearance-ui.json'),JSON.stringify(report,null,2));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

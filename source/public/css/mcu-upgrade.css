@@ -1,18 +1,15 @@
 .mcu-upgrade-card {
-  --mcu-accent: #a66b16;
-  --mcu-soft: #fff8eb;
-  --mcu-stroke: #efdab7;
-  --mcu-action-bg: #fffdf9;
+  --mcu-accent: var(--focus-warning);
+  --mcu-soft: var(--warn-bg, var(--panel-solid));
+  --mcu-stroke: var(--mcu-accent);
+  --mcu-action-bg: var(--panel-solid);
   display: flex; flex-direction: column; gap: 12px; min-width: 0; flex-shrink: 0;
   border: 1px solid var(--mcu-stroke); border-radius: 8px;
   background: var(--mcu-soft); padding: 12px; margin: 0 0 10px;
 }
 .focus-workspace .mcu-upgrade-card { margin: 0; }
-:is([data-theme="dark"], [data-theme="carbonfox"], [data-theme="kanagawa"], [data-theme="rosepine"], [data-theme="obsidian"]) .mcu-upgrade-card {
-  --mcu-accent: #e8bf7c;
-  --mcu-soft: #26221c;
-  --mcu-stroke: #514432;
-  --mcu-action-bg: #30291f;
+@supports (color: color-mix(in srgb, red, blue)) {
+  .mcu-upgrade-card { --mcu-stroke: color-mix(in srgb, var(--mcu-accent) 42%, var(--panel-solid)); }
 }
 .mcu-upgrade-heading { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .mcu-upgrade-icon {

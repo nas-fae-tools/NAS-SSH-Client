@@ -70,7 +70,7 @@ async function fixture(options = {}) {
       name: '额外终端会话 ' + (index + 1) });
   }
   const settings = { ui_pct: { sidebar: 18, sftp: options.previewDefaults ? 26 : 24, font: 108 }, confirm_delete: true,
-    sftp_auto_connect: true, auto_update_check: true };
+    sftp_auto_connect: true, auto_update_check: true, tool_order: options.toolOrder };
   let nextSession = 1;
   let failConnect = false;
   let deviceOverrides = {};
@@ -996,9 +996,9 @@ async function main() {
       }
       await page.locator('#tab-device').focus(); await page.keyboard.press('Enter'); await visible(page, '#body-device');
       await page.click('#tab-tool'); await visible(page, '#body-tool'); await hidden(page, '#body-device');
-      assert.equal(await page.locator('.tool-module-card').count(), 5);
+      assert.equal(await page.locator('.tool-module-card').count(), 6);
       await page.locator('.tool-module-card[data-module="snapshot"]').click(); await visible(page, '#tool-back');
-      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 5);
+      await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 6);
       await page.click('#tab-sftp');
       await page.click('#btn-services'); await visible(page, '#services-modal'); await page.click('#services-check');
       await page.waitForFunction(() => document.getElementById('services-summary').textContent.includes('未检测到'));
@@ -1126,6 +1126,76 @@ async function main() {
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, 'Workspace must fit the supported desktop width');
     });
 
+    await run('workspace-actions-follow-theme', async ({page}, scenario) => {
+      await page.setViewportSize({width: 1420, height: 880});
+      await selectSession(page);
+      await page.click('#tab-device');
+      await visible(page, '[data-key="cpu-usage"]');
+      const themes = await page.locator('#theme-select option').evaluateAll(options => options.map(o => o.value));
+      assert.equal(themes.length, 11);
+      const settle = () => page.evaluate(async () => {
+        getComputedStyle(document.querySelector('#btn-new')).color;
+        await Promise.allSettled(document.getAnimations().filter(a => a.effect.getComputedTiming().iterations !== Infinity).map(a => a.finished));
+      });
+      const contrast = (a,b) => {
+        const luminance = rgb => rgb.match(/[\d.]+/g).slice(0,3).reduce((sum, v, i) => {
+          const n = Number(v)/255;
+          return sum + [.2126,.7152,.0722][i] * (n <= .04045 ? n/12.92 : ((n+.055)/1.055)**2.4);
+        },0);
+        const l = [luminance(a),luminance(b)];
+        return (Math.max(...l)+.05)/(Math.min(...l)+.05);
+      };
+      scenario.palettes = {};
+      for (const theme of themes) {
+        await page.mouse.move(0,0);
+        await page.selectOption('#theme-select',theme);
+        await page.locator('#theme-select').blur();
+        await settle();
+        const result = await page.evaluate(() => {
+          const css = selector => getComputedStyle(document.querySelector(selector));
+          const color = value => {
+            const el = document.createElement('span'); el.style.color = value; document.body.append(el);
+            const c = getComputedStyle(el).color; el.remove(); return c;
+          };
+          const dark = document.documentElement.dataset.theme === 'dark';
+          const accent = color(dark ? '#85b9ff' : 'var(--primary)');
+          const ink = color(dark ? '#101c30' : 'var(--on-primary, #fff)');
+          const hover = color(dark ? '#a3cbff' : 'var(--primary-d)');
+          const buttons = [...document.querySelectorAll('.btn-primary:not(.btn-danger,.btn-warn)')].map(el => {
+            const s = getComputedStyle(el); return {id: el.id, bg:s.backgroundColor, fg:s.color, border:s.borderTopColor};
+          });
+          return {accent, ink, hover, buttons, sid:window.__currentSid,
+            accents:[css('.titlebar-logo').color, css('.side-tab.on').borderTopColor, css('#tabs .tab.active').borderBottomColor,
+              css('#tab-device').borderTopColor, css('#f-auto-sudo').accentColor],
+            cpu:css('[data-key="cpu-usage"]').color, ok:color('var(--focus-success)'), card:css('.dev-resources').backgroundColor};
+        });
+        const {accent,ink,hover,buttons} = result;
+        assert.equal(result.sid, 'fixture-a');
+        for (const id of ['btn-new','conn-submit','save-confirm','settings-confirm','services-check','smart-check'])
+          assert(buttons.some(b=>b.id===id), id);
+        for (const button of buttons) assert.deepEqual([button.bg,button.fg,button.border], [accent,ink,accent], `${theme}/${button.id}`);
+        for (const c of result.accents) assert.equal(c, accent, `${theme} workspace focus`);
+        assert.equal(result.cpu,result.ok);
+        assert(contrast(result.cpu,result.card)>=4.5,`${theme} CPU label ${result.cpu} on ${result.card}`);
+        assert(contrast(ink,accent)>=4.5 && contrast(ink,hover)>=4.5, `${theme} button contrast`);
+        scenario.palettes[theme] = {accent, ink, hover, buttons:buttons.length};
+        await page.screenshot({path:path.join(output,`actions-${theme}.png`),clip:{x:0,y:0,width:1420,height:165}});
+        await page.locator('#btn-new').hover(); await settle();
+        assert.equal(await page.locator('#btn-new').evaluate(el => getComputedStyle(el).backgroundColor), hover, theme);
+        await page.mouse.move(0,0);
+        await page.focus('#btn-toggle-sidebar'); await page.keyboard.press('Shift+Tab'); await settle();
+        assert.deepEqual(await page.locator('#btn-new').evaluate(el => [el.matches(':focus-visible'),getComputedStyle(el).outlineColor]), [true,accent]);
+        await page.keyboard.press('Enter'); await visible(page, '#conn-submit');
+        await page.fill('#f-name','测试连接'); await page.focus('#f-host'); await settle();
+        assert.equal(await page.locator('#f-host').evaluate(el => getComputedStyle(el).borderTopColor),accent);
+        if (['rosepine','light','sage'].includes(theme)) await page.locator('#conn-modal .modal').screenshot({path:path.join(output,`connect-${theme}.png`)});
+        await page.selectOption('#theme-select', theme === 'light' ? 'rosepine' : 'light', {force:true});
+        await settle();
+        assert.equal(await page.inputValue('#f-name'),'测试连接');
+        assert.notEqual(await page.locator('#conn-submit').evaluate(el=>getComputedStyle(el).backgroundColor),accent);
+        await page.click('#conn-cancel');
+      }
+    });
     await run('update-notice-and-manual-check', async f => {
       const { page, evidence } = f;
       await visible(page, '#update-notice-modal');

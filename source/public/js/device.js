@@ -5,10 +5,13 @@ const DeviceInfo = (() => {
   let refreshTimer = null;
   let refreshRequest = null;
   let refreshGeneration = 0;
-  const lastGoodData = {}; // sid -> 最后一次正常内容，断开后按会话保留
-  const lastGoodTime = {}; // sid -> 最后一次正常内容的时间戳（提示条展示用）
-  const failCount = {};    // sid -> 连续刷新失败次数（≥2 判定断连，防瞬时卡顿误报）
-  let bannerActive = false; // 当前视图是否处于断连提示状态
+  const scrollPositions = new Map();
+  let restoreScroll = false;
+  const panel = document.getElementById("body-device");
+  const meta = id => window.__toolSessionInfo?.(id);
+  const lastGoodData = Object.create(null); // sid -> 最后一次正常内容，断开后按会话保留
+  const lastGoodTime = Object.create(null); // sid -> 最后一次正常内容的时间戳（提示条展示用）
+  const failCount = Object.create(null);    // sid -> 连续刷新失败次数（≥2 判定断连，防瞬时卡顿误报）
   const box = document.getElementById("device-info");
   const AUTO_REFRESH_INTERVAL = 10000; // 每 10 秒自动刷新
 
@@ -29,9 +32,7 @@ const DeviceInfo = (() => {
     if (!b) {
       b = document.createElement("div");
       b.id = "dev-disconnect-banner";
-      b.style.cssText = "margin:0 0 10px;padding:8px 12px;border:1px solid #b45309;" +
-        "background:rgba(180,83,9,.16);color:#fbbf24;border-radius:8px;" +
-        "font-size:12.5px;line-height:1.5;";
+      b.className = "disconnect-banner";
       box.insertBefore(b, box.firstChild);
     }
     const t = sid && lastGoodTime[sid]
@@ -39,11 +40,9 @@ const DeviceInfo = (() => {
     b.textContent = "⚠ 数据暂未更新：以下为最后一次数据" + (t ? "（" + t + "）" : "") + "，请检查连接或重新刷新";
   }
   function showBanner() {
-    bannerActive = true;
     insertBannerDOM();
   }
   function hideBanner() {
-    bannerActive = false;
     const b = document.getElementById("dev-disconnect-banner");
     if (b) b.remove();
   }
@@ -118,7 +117,7 @@ const DeviceInfo = (() => {
     if (uglink) {
       html += '<div class="dev-row"><span class="k">uglink</span><span class="v"><a class="dev-link" id="uglink-jump"></a></span></div>';
     } else if (uglinkDisabled) {
-      html += '<div class="dev-row"><span class="k">uglink</span><span class="v" style="color:#ef4444" data-key="uglink-empty">请检查uglink功能是否开启</span></div>';
+      html += '<div class="dev-row"><span class="k">uglink</span><span class="v" style="color:var(--focus-error)" data-key="uglink-empty">请检查uglink功能是否开启</span></div>';
     } else {
       html += '<div class="dev-row"><span class="k">uglink</span><span class="v" data-key="uglink-empty">未获取到（日志中无 uglink 地址）</span></div>';
     }
@@ -172,7 +171,7 @@ const DeviceInfo = (() => {
     } else if (d.ups_connected) {
       const srcMap = { usb: "USB 直连", snmp: "SNMP 网络", network: "网络（NUT 主机）", nut: "NUT 服务" };
       const src = srcMap[d.ups_source] || d.ups_source || "";
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:#22c55e"></span></div>';
+      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:var(--focus-success)"></span></div>';
       html += '<div class="dev-row"><span class="k">连接方式</span><span class="v" data-key="ups-src"></span></div>';
       html += '<div class="dev-row"><span class="k">品牌</span><span class="v" data-key="ups-brand"></span></div>';
       html += '<div class="dev-row"><span class="k">型号</span><span class="v" data-key="ups-model"></span></div>';
@@ -184,11 +183,11 @@ const DeviceInfo = (() => {
       }
     } else if (d.ups_detected_not_enabled) {
       // v1.72: nut-scanner 兜底——UPS 物理在位但 UGOS「安全-UPS」未启用/状态未同步
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:#e8a33d"></span></div>';
+      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:var(--focus-warning)"></span></div>';
       html += '<div class="dev-row"><span class="k">品牌</span><span class="v" data-key="ups-brand"></span></div>';
       html += '<div class="dev-row"><span class="k">型号</span><span class="v" data-key="ups-model"></span></div>';
     } else {
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:#9aa4b2"></span></div>';
+      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:var(--muted)"></span></div>';
     }
     html += '</div>';
 
@@ -202,13 +201,13 @@ const DeviceInfo = (() => {
       html += '<div class="dev-card">' + renderMounts("系统盘", d.disk_system_mounts) + '</div>';
     }
 
-    box.innerHTML = html;
-    // v1.74：断连提示状态时 render 重写 innerHTML 会冲掉提示条，渲染完补回
-    if (bannerActive) insertBannerDOM();
-
+    // Build offscreen first. Keep unchanged cards, their selection and their
+    // click handlers in place; a changing CPU value need not rebuild the panel.
+    const content = document.createElement('div');
+    content.innerHTML = html;
     // 按 data-key 填充文本，彻底避免索引错位
     const set = (key, text) => {
-      const el = box.querySelector(`[data-key="${key}"]`);
+      const el = content.querySelector(`[data-key="${key}"]`);
       if (el) el.textContent = text;
     };
     set('sn', d.sn || '-');
@@ -217,24 +216,24 @@ const DeviceInfo = (() => {
     set('uname', d.uname || '-');
     set('fwver', d.fw_version || '-');
     if (hasMcu) {
-      const el = box.querySelector('[data-key="mcu"]');
+      const el = content.querySelector('[data-key="mcu"]');
       const version = Number.isInteger(d.mcu_version) ? d.mcu_version : null;
       el.textContent = version === null ? '未获取到本次启动的版本' : 'v' + version;
       el.style.color = version === 15 ? 'var(--ok)' : version === 13 ? 'var(--danger)' : 'var(--muted)';
       el.title = [d.mcu_source, d.mcu_observed_at].filter(Boolean).join(' · ');
       if (version === 13) {
-        box.querySelector('.mcu-upgrade-copy').addEventListener('click', copyMcuUpgradeCommand);
+        content.querySelector('.mcu-upgrade-copy').addEventListener('click', copyMcuUpgradeCommand);
       }
     }
     set('cpu', cpu);
     // v2.12: CPU 利用率着色（阈值与负载条一致：≥75% 预警、≥90% 危险）
-    const cuEl = box.querySelector('[data-key="cpu-usage"]');
+    const cuEl = content.querySelector('[data-key="cpu-usage"]');
     if (cuEl) {
       if (d.cpu_usage === "" || d.cpu_usage == null) {
         cuEl.textContent = "-";
       } else {
         cuEl.textContent = d.cpu_usage + " %";
-        cuEl.style.color = d.cpu_usage >= 90 ? "#ef4444" : (d.cpu_usage >= 75 ? "#e8a33d" : "#22c55e");
+        cuEl.style.color = d.cpu_usage >= 90 ? "var(--focus-error)" : (d.cpu_usage >= 75 ? "var(--focus-warning)" : "var(--focus-success)");
       }
     }
 
@@ -260,7 +259,7 @@ const DeviceInfo = (() => {
     }
 
     if (uglink) {
-      const link = box.querySelector("#uglink-jump");
+      const link = content.querySelector("#uglink-jump");
       if (link) {
         link.textContent = uglink;
         link.href = "#";
@@ -270,6 +269,16 @@ const DeviceInfo = (() => {
         });
       }
     }
+    const top = box.scrollTop;
+    const previous = Array.from(box.children).filter(el => el.id !== 'dev-disconnect-banner');
+    const cards = Array.from(content.children);
+    cards.forEach((card, index) => {
+      const old = previous[index];
+      if (!old) box.append(card);
+      else if (!old.isEqualNode(card)) old.replaceWith(card);
+    });
+    for (const extra of previous.slice(cards.length)) extra.remove();
+    if (box.scrollTop !== top) box.scrollTop = top;
   }
 
   // 双击设备信息任意值字段，复制其文本到剪贴板（SN / 型号 / CPU / uglink / 存储空间等）
@@ -293,7 +302,6 @@ const DeviceInfo = (() => {
     if (!tip) {
       tip = document.createElement("div");
       tip.id = "device-copy-tip";
-      tip.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);padding:8px 14px;background:rgba(15,20,26,.85);color:#fff;border-radius:6px;font-size:13px;z-index:9999;pointer-events:none;transition:opacity .2s;";
       document.body.appendChild(tip);
     }
     tip.textContent = `${label} 已复制`;
@@ -322,6 +330,10 @@ const DeviceInfo = (() => {
     showCopyTip(getFieldLabel(target));
   });
 
+  box.addEventListener('scroll', () => {
+    if (sid && !panel.hidden && lastGoodData[sid]) scrollPositions.set(sid, box.scrollTop);
+  }, {passive:true});
+
   function cancelRefresh(targetSid) {
     if (refreshRequest && (!targetSid || refreshRequest.sid === targetSid)) {
       refreshGeneration++;
@@ -342,33 +354,28 @@ const DeviceInfo = (() => {
     }
     // v1.38: 面板不可见（用户切到终端/SFTP标签）或窗口最小化时跳过本次刷新——
     // 每次刷新在后端是一次 SSH 采集，后台空转轮询白白占用链路与 NAS 负载
-    const panel = document.getElementById("body-device");
-    if (document.hidden || (panel && panel.hidden)) return;
+    if (document.hidden || panel.hidden || meta(sid)?.lightMode) return;
     if (refreshRequest) return;
     const requestSid = sid, generation = refreshGeneration;
+    const owner = meta(sid), token = owner?.toolToken || '';
+    const current = () => sid === requestSid && generation === refreshGeneration &&
+      owner === meta(requestSid) && token === (owner?.toolToken || '') && !owner?.stopRequested &&
+      !panel.hidden && !document.hidden;
     const controller = new AbortController();
     const request = { sid: requestSid, controller };
     refreshRequest = request;
     let timedOut = false;
     const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, 40000);
     try {
-      const r = await fetch("/api/device/info?sid=" + encodeURIComponent(requestSid), { signal: controller.signal });
+      const query = new URLSearchParams({sid: requestSid, token});
+      const r = await fetch('/api/device/info?' + query, { signal: controller.signal, cache: 'no-store' });
       const j = await r.json();
-      if (sid !== requestSid || generation !== refreshGeneration) return;
+      if (!current()) return;
+      if (timedOut) throw new Error('设备信息采集超时');
       if (!j.ok) throw new Error(j.message || "获取失败");
-      if (j.data && j.data.lightMode) {
-        hideBanner();
-        box.innerHTML = '<div class="device-empty">轻量连接仅提供终端，不采集设备信息。</div>';
-        stopAutoRefresh();
-        return;
-      }
-      lastGoodData[requestSid] = j.data || {};
-      lastGoodTime[requestSid] = Date.now();
-      failCount[requestSid] = 0;
-      hideBanner(); // v1.74：刷新恢复成功，撤掉断连提示
-      render(lastGoodData[requestSid]);
+      if (!applySnapshot(j.data)) throw new Error('设备信息不完整');
     } catch (e) {
-      if (sid !== requestSid || generation !== refreshGeneration || (controller.signal.aborted && !timedOut)) return;
+      if (!current() || (controller.signal.aborted && !timedOut)) return;
       // 获取失败时保留最后一次正常内容，不覆盖成错误提示
       // （多数失败发生在 SSH 刚断开时，用户希望看到之前的硬件信息）
       console.warn("[DeviceInfo] refresh failed:", e.message);
@@ -386,8 +393,6 @@ const DeviceInfo = (() => {
   function startAutoRefresh() {
     stopAutoRefresh();
     refreshTimer = setInterval(refresh, AUTO_REFRESH_INTERVAL);
-    // v1.38: 窗口从最小化恢复时立即刷一次（跳过期间可能错过了多轮刷新）
-    document.addEventListener("visibilitychange", onVisChange);
   }
 
   function stopAutoRefresh() {
@@ -395,77 +400,97 @@ const DeviceInfo = (() => {
       clearInterval(refreshTimer);
       refreshTimer = null;
     }
-    document.removeEventListener("visibilitychange", onVisChange);
   }
 
-  function onVisChange() {
-    if (!document.hidden && refreshTimer) refresh();
+  function usable(d) {
+    return d && typeof d === 'object' && !Array.isArray(d) &&
+      (d.lightMode || d.sn || d.model || d.name || d.uname || d.cpu_model || d.mem_total || d.fw_version);
   }
 
-  function setSid(s, status) {
-    if (sid !== s) {
-      cancelRefresh();
+  function clearCache(id) {
+    delete lastGoodData[id]; delete lastGoodTime[id]; delete failCount[id];
+    scrollPositions.delete(id);
+  }
+
+  function applySnapshot(d) {
+    if (!usable(d)) return false;
+    if (d.lightMode) {
+      clearCache(sid);
       hideBanner();
+      box.innerHTML = '<div class="device-empty">轻量连接仅提供终端，不采集设备信息。</div>';
+      stopAutoRefresh();
+      return true;
+    }
+    render(d);
+    lastGoodData[sid] = d;
+    lastGoodTime[sid] = Date.now();
+    failCount[sid] = 0;
+    hideBanner();
+    return true;
+  }
+
+  function disconnected() {
+    return sessionStatus && sessionStatus !== 'connected' && sessionStatus !== 'init';
+  }
+
+  // Keep a successful snapshot until its own visible refresh completes. A switch
+  // revokes the previous request even if we return to the same sid before it ends.
+  function setSid(s, status) {
+    const changed = sid !== s;
+    if (changed) {
+      if (sid && lastGoodData[sid] && !panel.hidden) scrollPositions.set(sid, box.scrollTop);
+      cancelRefresh(); stopAutoRefresh(); hideBanner();
+      document.getElementById('device-copy-tip')?.remove();
+      sid = s;
+      restoreScroll = true;
+    }
+    if (status !== undefined || changed) sessionStatus = status;
+    if (!sid) {
+      box.innerHTML = '<div class="device-empty">请先在左侧选择一个已连接的会话。</div>';
+      return;
+    }
+    if (meta(sid)?.lightMode) { applySnapshot({lightMode:true}); return; }
+    if (changed) {
+      if (lastGoodData[sid]) {
+        render(lastGoodData[sid]);
+        if (failCount[sid] >= 2 || disconnected()) showBanner();
+      } else {
+        box.innerHTML = '<div class="device-empty">正在读取设备信息…</div>';
+      }
+    }
+    // selectSession restores the destination's tab after binding the sid.
+    if (!meta(sid)?.detailTab || meta(sid).detailTab === 'device') onVisible();
+  }
+
+  function setSessionStatus(status, ownerSid) {
+    // TermMgr.attach can synchronously emit the next connection's status before
+    // setSid runs. Never add its disconnect banner to the outgoing panel.
+    if (!sid || sid !== ownerSid) return;
+    const wasOffline = disconnected();
+    sessionStatus = status;
+    if (wasOffline && !disconnected() && sid && !lastGoodData[sid]) {
       box.innerHTML = '<div class="device-empty">正在读取设备信息…</div>';
     }
-    sid = s;
-    if (status !== undefined) sessionStatus = status;
-    if (!document.getElementById("body-device").hidden) {
-      // 若当前会话已断开，保留该会话最后一次正常内容并停止自动刷新
-      if (sessionStatus && sessionStatus !== "connected" && sessionStatus !== "init") {
-        cancelRefresh();
-        if (sid && lastGoodData[sid]) {
-          render(lastGoodData[sid]);
-          showBanner(); // v1.74：切回断开会话时同步展示提示条
-        } else {
-          box.innerHTML = '<div class="device-empty">当前会话未连接，重新连接后可刷新设备信息。</div>';
-        }
-        stopAutoRefresh();
-        return;
-      }
-      refresh();
-      startAutoRefresh();
-    }
+    onVisible();
   }
 
-  function setSessionStatus(status) {
-    sessionStatus = status;
-    if (status !== "connected" && status !== "init") {
-      cancelRefresh();
-      // 断开时若已有正常数据，确保面板保留显示（而不是空白/错误提示）
-      if (sid && lastGoodData[sid] && !document.getElementById("body-device").hidden) {
-        render(lastGoodData[sid]);
-        showBanner(); // v1.74：明确告知数据已冻结
-      } else if (!lastGoodData[sid]) {
-        box.innerHTML = '<div class="device-empty">当前会话未连接，重新连接后可刷新设备信息。</div>';
-      }
-      stopAutoRefresh();
-    } else if (sid && !document.getElementById("body-device").hidden) {
-      failCount[sid] = 0;
-      hideBanner();
-      refresh();
-      startAutoRefresh();
-    }
-  }
-
-  // 切换标签时启停自动刷新
   function onVisible() {
-    if (sid && !document.getElementById("body-device").hidden) {
-      // 断开会话切换回设备信息标签，也不要清空/刷新，保留该会话最后内容
-      if (sessionStatus && sessionStatus !== "connected" && sessionStatus !== "init") {
-        if (lastGoodData[sid]) {
-          render(lastGoodData[sid]);
-          showBanner(); // v1.74：切回断开会话时同步展示提示条
-        }
-        stopAutoRefresh();
-        return;
-      }
-      refresh();
-      startAutoRefresh();
-    } else {
-      cancelRefresh();
-      stopAutoRefresh();
+    if (!sid || panel.hidden || document.hidden || meta(sid)?.lightMode) {
+      cancelRefresh(); stopAutoRefresh(); return;
     }
+    if (restoreScroll) {
+      box.scrollTop = scrollPositions.get(sid) || 0;
+      restoreScroll = false;
+    }
+    if (disconnected()) {
+      cancelRefresh(); stopAutoRefresh();
+      if (lastGoodData[sid]) showBanner();
+      else if (sessionStatus === 'connecting') box.innerHTML = '<div class="device-empty">正在读取设备信息…</div>';
+      else box.innerHTML = '<div class="device-empty">当前会话未连接，重新连接后可刷新设备信息。</div>';
+      return;
+    }
+    refresh();
+    if (!refreshTimer) startAutoRefresh();
   }
 
   document.getElementById("device-refresh").addEventListener("click", refresh);
@@ -481,21 +506,18 @@ const DeviceInfo = (() => {
   });
 
   // 供后端 WebSocket 推送的实时数据直接渲染（无需重新 fetch）
-  function renderData(pushSid, data) {
-    // 只渲染当前正在查看的会话，避免其他会话的推送覆盖面板
-    if (!sid || pushSid !== sid || (sessionStatus && sessionStatus !== "connected" && sessionStatus !== "init")) return;
-    const d = data || {};
-    lastGoodData[sid] = d;
-    lastGoodTime[sid] = Date.now();
-    failCount[sid] = 0;
-    hideBanner();
-    render(d);
+  function renderData(pushSid, data, token = '') {
+    if (!sid || pushSid !== sid || disconnected() || panel.hidden || document.hidden ||
+        token !== (meta(sid)?.toolToken || '') || meta(sid)?.lightMode || !usable(data)) return;
+    cancelRefresh(); // A pending older HTTP response cannot overwrite a fresh push.
+    applySnapshot(data);
   }
 
   function drop(s) {
-    delete lastGoodData[s]; delete lastGoodTime[s]; delete failCount[s];
+    clearCache(s);
     if (sid === s) {
       cancelRefresh(); stopAutoRefresh(); hideBanner();
+      sid = null;
       box.innerHTML = '<div class="device-empty">暂无设备信息</div>';
     }
   }

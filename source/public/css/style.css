@@ -1266,12 +1266,30 @@ select.theme-select { max-width: 100%; }
 
 /* 专注工作台：复用现有会话与面板，只调整信息层次及控件布局。 */
 body.focus-workspace {
-  --focus-accent: var(--ok);
+  /* Keep navigation, actions and form controls independent of success indicators. */
+  --focus-accent: var(--primary);
+  --focus-accent-hover: var(--primary-d);
+  --focus-on-accent: var(--on-primary, #fff);
+  --focus-warning: var(--warn);
+  --focus-success: var(--ok);
+  --focus-error: var(--danger);
   --focus-soft: var(--sel-bg);
   --focus-sidebar: var(--panel);
   --focus-line: var(--border);
   --focus-rule: var(--border);
   font-size: 13px;
+}
+/* Classic palettes need stronger contrast for small labels and filled buttons. */
+body.focus-workspace:where([data-theme=dark] > *) {
+  --focus-accent: #85b9ff;
+  --focus-accent-hover: #a3cbff;
+  --focus-on-accent: #101c30;
+  --focus-error: #ff879a;
+}
+body.focus-workspace:where([data-theme=light] > *) {
+  --focus-warning: #92400e;
+  --focus-success: #166534;
+  --focus-error: #b91c3b;
 }
 @supports (color: color-mix(in srgb, red, blue)) {
   body.focus-workspace {
@@ -1287,8 +1305,29 @@ body.focus-workspace {
 .focus-workspace .titlebar-ver { font-size: 11px; font-weight: 400; margin-left: 2px; background: transparent; }
 .focus-workspace .titlebar-badge { font-size: 11px; font-weight: 400; margin-left: 0; border-color: var(--border); color: var(--muted); background: transparent; }
 .focus-workspace .btn:not(:where(#update-download)) { border-radius: 6px; font-weight: 400; font-size: 12px; padding: 7px 10px; }
-.focus-workspace .btn-primary:not(:where(#update-download)) { background: #15803d; border-color: #15803d; color: #ffffff; }
-.focus-workspace .btn-primary:not(:where(#update-download)):hover { background: #166534; border-color: #166534; }
+.focus-workspace .btn-primary:not(:where(#update-download)):not(.btn-danger, .btn-warn) {
+  background: var(--focus-accent); border-color: var(--focus-accent); color: var(--focus-on-accent);
+}
+.focus-workspace .btn-primary:not(:where(#update-download)):not(.btn-danger, .btn-warn):enabled:hover {
+  background: var(--focus-accent-hover); border-color: var(--focus-accent-hover);
+}
+.focus-workspace .btn-primary:not(:where(#update-download)):not(.btn-danger, .btn-warn):disabled {
+  background: var(--focus-accent); border-color: var(--focus-accent); cursor: not-allowed; opacity: .55;
+}
+.focus-workspace :is(input, textarea, select, progress) { accent-color: var(--focus-accent); }
+.focus-workspace :is(.fld, .sftp-path, .snap-headbar, .snap-toolbar, .tool-row) :is(input, textarea, select):focus {
+  border-color: var(--focus-accent);
+}
+.focus-workspace :is(input, textarea, select):not(:where(.xterm-helper-textarea)):focus-visible { outline: 2px solid var(--focus-accent); outline-offset: 2px; }
+.focus-workspace .disconnect-banner {
+  margin: 0 0 10px; padding: 8px 12px; border: 1px solid currentColor; border-radius: 8px;
+  color: var(--focus-warning); background: var(--warn-bg, var(--panel-solid)); font-size: 12.5px; line-height: 1.5;
+}
+.focus-workspace #device-copy-tip {
+  position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 9999;
+  padding: 8px 14px; background: var(--panel-solid); color: var(--text); border: 1px solid var(--focus-accent);
+  border-radius: 6px; box-shadow: 0 4px 16px var(--shadow); font-size: 13px; pointer-events: none; transition: opacity .2s;
+}
 /* 清理按钮的选中态直接跟随确认框，取消或切换会话时不会残留。 */
 .focus-workspace #background-tasks-modal #bt-clear-finished:is(:hover, :focus):not(:disabled),
 .focus-workspace #background-tasks-modal:has(#bt-stop-confirm:not([hidden]) #bt-confirm-clear) #bt-clear-finished:not(:disabled) {
@@ -1296,7 +1335,7 @@ body.focus-workspace {
   box-shadow: inset 0 0 0 1px var(--focus-accent);
 }
 .focus-workspace #background-tasks-modal #bt-confirm-clear:hover:not(:disabled) {
-  background: #166534; border-color: var(--focus-accent);
+  background: var(--focus-accent-hover); border-color: var(--focus-accent);
   box-shadow: 0 0 0 1px var(--focus-accent);
 }
 /* 鼠标打开确认框后的程序焦点也要清晰可见。 */
@@ -1307,7 +1346,7 @@ body.focus-workspace {
   background: var(--hover); box-shadow: inset 0 0 0 2px var(--focus-accent);
 }
 .focus-workspace #background-tasks-modal #bt-confirm-clear:active:not(:disabled) {
-  background: #14532d; border-color: var(--focus-accent);
+  background: var(--focus-accent); border-color: var(--focus-accent);
   box-shadow: inset 0 2px 4px rgba(0, 0, 0, .35);
 }
 .focus-workspace .btn-quiet { border-color: transparent; background: transparent; color: var(--muted); }
@@ -1397,10 +1436,13 @@ body.focus-workspace {
 .focus-workspace .workspace-state { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 11px; margin-right: 7px; white-space: nowrap; }
 .focus-workspace .workspace-state .dot { width: 6px; height: 6px; }
 .focus-workspace .theme-select { font-size: 11px; padding: 5px 7px; max-width: 145px; min-width: 72px; height: 30px; background: var(--panel); }
+@media (min-width: 1180px) {
+  .focus-workspace .theme-select { max-width: 190px; }
+}
 .focus-workspace .terminal-tabbar { display: flex; align-items: center; flex-shrink: 0; min-width: 0; background: var(--panel); border-bottom: 1px solid var(--focus-line); }
 .focus-workspace .tabs { padding: 0 12px; gap: 5px; min-height: 40px; flex: 1; min-width: 0; border-bottom: 0; background: var(--panel); align-items: stretch; }
 .focus-workspace .tab { margin: 0; padding: 11px 10px 9px; font-size: 12px; font-weight: 400; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; font-family: inherit; }
-.focus-workspace .tab.active { background: transparent; border-bottom-color: var(--focus-accent); color: var(--text); }
+.focus-workspace .tabs .tab.active, .focus-workspace .tabs .tab.active:hover { background: transparent; border-bottom-color: var(--focus-accent); color: var(--text); }
 .focus-workspace .tab .tdot { width: 6px; height: 6px; margin-right: 7px; }
 .focus-workspace .terminal-pane { border: 0; background: var(--term-bg); }
 .focus-workspace .terminal-pane > .pane-head { background: var(--term-bg); color: var(--term-fg); border: 0; padding: 9px 14px; min-height: 34px; flex-wrap: nowrap; font-weight: 400; font-size: 11px; opacity: .78; }
@@ -1533,7 +1575,7 @@ body.focus-workspace {
 .ts-bar input#ts-q { flex: 0 0 200px; font-size: 12px; }
 .ts-ck { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text); cursor: pointer; user-select: none; }
 .ts-stat { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
-.ts-term { flex: 1; min-height: 0; position: relative; background: #0d1117; overflow: hidden; }
+.ts-term { flex: 1; min-height: 0; position: relative; background: var(--term-bg); overflow: hidden; }
 .ts-term .xterm { height: 100%; }
 .ts-status { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); background: var(--panel); }
 
@@ -1543,8 +1585,8 @@ body.focus-workspace {
 .side-tab { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; flex: 1 1 0; min-width: 0; min-height: 36px; border: 1px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 5px 3px; border-radius: 7px; cursor: pointer; text-align: center; }
 .side-tab-label { white-space: nowrap; }
 .side-tab:hover { color: var(--text); }
-.side-tab.on { background: var(--focus-soft, var(--sel-bg)); color: var(--text); border-color: var(--focus-accent, var(--ok)); font-weight: 500; }
-.side-tab:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.side-tab.on { background: var(--focus-soft, var(--sel-bg)); color: var(--text); border-color: var(--focus-accent, var(--primary)); font-weight: 500; }
+.side-tab:focus-visible { outline: 2px solid var(--focus-accent); outline-offset: 1px; }
 .side-tab-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; min-height: 20px; padding: 0 5px; border-radius: 5px; background: var(--panel-2); color: var(--text); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 20px; }
 .side-tab.on .side-tab-count { background: var(--panel-solid); color: var(--text); }
 .side-tab-count.is-stale { text-decoration: underline dotted; text-underline-offset: 3px; }
@@ -1556,7 +1598,7 @@ body.focus-workspace {
 .snap-dim { color: var(--muted); font-size: 11px; flex-shrink: 0; }
 .tab.snap-tab { color: var(--muted); }
 .tab.snap-tab.active { color: var(--text); }
-.tab.snap-tab .tdot.snap { background: #d29922; }
+.tab.snap-tab .tdot.snap { background: var(--focus-warning); }
 /* 快照激活：右侧文件/设备/工具面板整块隐藏，回放铺满工作区 */
 body.snap-active .sftp-pane, body.snap-active .pane-resizer { display: none !important; }
 body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
@@ -1612,16 +1654,12 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 .snap-toolbar input:focus { outline: none; border-color: var(--primary); }
 .snap-toolbar .snap-gear { flex-shrink: 0; min-width: 32px; min-height: 32px; }
 /* v2.22.1: 当前会话区快照卡片——沿用普通 session-item 块样式，仅橙色圆点 + 快照徽标区分 */
-.session-item .dot.snap-dot { background: #d29922; }
+.session-item .dot.snap-dot { background: var(--focus-warning); }
 /* v2.22.13: 段仍在写入 → 绿色圆点 + "记录中"小徽标（收尾完成由轮询自动移除） */
-.session-item .dot.snap-dot-live { background: #2ea043; animation: snap-live-pulse 1.6s ease-in-out infinite; }
+.session-item .dot.snap-dot-live { background: var(--focus-success); animation: snap-live-pulse 1.6s ease-in-out infinite; }
 @keyframes snap-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
-.session-item .snap-live { display: inline-block; font-size: 10px; line-height: 16px; color: #2ea043; border: 1px solid #2ea043; border-radius: 4px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
-.session-item .snap-badge { display: inline-block; font-size: 10px; line-height: 16px; color: #d29922; border: 1px solid #d29922; border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }
-:is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .snap-badge { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
-:is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .snap-live { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
-:is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .dot.snap-dot { background: var(--warn); }
-:is([data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .session-item .dot.snap-dot-live { background: var(--ok); }
+.session-item .snap-live { display: inline-block; font-size: 10px; line-height: 16px; color: var(--focus-success); border: 1px solid currentColor; background: var(--ok-bg, var(--panel)); border-radius: 4px; padding: 0 4px; margin-left: 6px; vertical-align: 1px; }
+.session-item .snap-badge { display: inline-block; font-size: 10px; line-height: 16px; color: var(--focus-warning); border: 1px solid currentColor; background: var(--warn-bg, var(--panel)); border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }
 
 /* Bcache recovery uses the same volume card throughout the workflow. */
 #body-tool.rc-view .tool-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }

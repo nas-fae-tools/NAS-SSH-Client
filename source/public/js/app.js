@@ -47,10 +47,17 @@
   function saveUiState(patch) {
     try {
       if (window.pywebview?.api?.save_ui_state) {
-        window.pywebview.api.save_ui_state(patch);
+        return window.pywebview.api.save_ui_state(patch);
       }
     } catch (e) {}
   }
+
+  // Serialize preference writes so rapid moves cannot persist an older order last.
+  let orderWrite = Promise.resolve();
+  Tool.initOrder(readAppSettings().tool_order, ids => {
+    orderWrite = orderWrite.then(() => saveUiState({tool_order: ids}))
+      .catch(error => console.warn('工具顺序保存失败', error));
+  });
 
   function readUiSettings() {
     // v1.81：内存缓存优先（拖拽/设置变更后即为真值），仅首次从注入的 data-settings 读
@@ -160,7 +167,7 @@
     sessions[sid].status = status;
     // 当前正在查看的会话断开时，通知设备信息面板停止刷新并保留最后内容
     if (sid === current) {
-      try { DeviceInfo.setSessionStatus(status); } catch (e) {}
+      try { DeviceInfo.setSessionStatus(status, sid); } catch (e) {}
       window.BackgroundTasks?.onSessionChange();
     }
     render();
@@ -175,7 +182,7 @@
     Tool.onReconnect(sid);
     if (sid === current) {
       window.BackgroundTasks?.onSessionChange();
-      try { DeviceInfo.setSessionStatus(session.status); } catch (e) {}
+      try { DeviceInfo.setSid(sid, session.status); } catch (e) {}
     }
     render();
   }
@@ -186,9 +193,9 @@
 
   // 后端在连接成功 / sudo 提权完成后主动推送的设备信息，立即渲染到面板
   window.addEventListener("devicedata", (ev) => {
-    const { sid, data } = ev.detail || {};
-    if (!sid) return;
-    try { DeviceInfo.renderData(sid, data); } catch (e) {}
+    const { sid, data, token } = ev.detail || {};
+    if (!sid || current !== sid || !sessions[sid] || sessions[sid].stopRequested) return;
+    try { DeviceInfo.renderData(sid, data, token); } catch (e) {}
   });
   function statusText(s) {
     return { connected: "已连接", error: "连接失败", connecting: "连接中…", init: "初始化", closed: "已停止", stopped: "已停止" }[s] || s;
@@ -1252,7 +1259,7 @@
     Tool.pause(sid);
     if (current === sid) { SFTP.setSid(null); resetChecks(); }
     try { DeviceInfo.cancelRefresh(sid); } catch (e) {}
-    if (sid === current) { try { DeviceInfo.setSessionStatus("closed"); } catch (e) {} }
+    if (sid === current) { try { DeviceInfo.setSessionStatus("closed", sid); } catch (e) {} }
     render();
     return s;
   }
@@ -1264,7 +1271,7 @@
     try {
       await sessionActionRequest("/api/sessions/" + encodeURIComponent(sid) + "/stop", "POST");
       if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
-      if (sid === current) { try { DeviceInfo.setSessionStatus("closed"); } catch (e) {} }
+      if (sid === current) { try { DeviceInfo.setSessionStatus("closed", sid); } catch (e) {} }
       Status.toast("已停止", `${sessions[sid].name} 连接已停止`, "ok");
     } catch (e) {
       Status.toast("停止失败", e.message, "err");
@@ -1291,7 +1298,7 @@
       TermMgr.reconnect(sid);
       // v1.48：轻量连接不触发文件面板；v1.70：关闭默认连接的会话重连后仍为未连接态；root 直登默认普通 SFTP 视图
       bindFiles(sid);
-      if (sid === current) { try { DeviceInfo.setSessionStatus(j.data.status); } catch (e) {} }
+      if (sid === current) { try { DeviceInfo.setSessionStatus(j.data.status, sid); } catch (e) {} }
       render();
       Status.toast("已重连", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
     } catch (e) {
@@ -2326,9 +2333,7 @@
   // v1.74：断连提示条（服务监控 / 硬盘健康弹窗共用）——检测失败时置顶提示，
   // 并保留该会话最后一次成功的数据（短话术，一行放得下）
   function srvBannerHtml() {
-    return '<div class="srv-disconnect-banner" style="margin:0 0 10px;padding:8px 12px;' +
-      'border:1px solid #b45309;background:rgba(180,83,9,.16);color:#fbbf24;' +
-      'border-radius:8px;font-size:12.5px;line-height:1.5;">' +
+    return '<div class="srv-disconnect-banner disconnect-banner">' +
       '⚠ 连接异常：以下为最后一次数据，请重新连接会话</div>';
   }
   const servicesModal = document.getElementById("services-modal");

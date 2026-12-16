@@ -26,12 +26,17 @@ if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--update-he
     from updater import run_helper
     raise SystemExit(run_helper(sys.argv[2]))
 
+from window_chrome import NativeChrome, enable_monitor_dpi
+
+# Select DPI awareness before importing the GUI or creating any WinForms HWND.
+if __name__ == "__main__" and os.name == "nt":
+    enable_monitor_dpi()
+
 from update_runtime import UpdateRuntime
 from updater import UpdateError, pe_version, write_health
 import term_snapshot  # v2.22 终端快照：持续记录终端输出供回看
 
 import webview  # pywebview：把网页 UI 装载进原生独立窗口
-from window_chrome import NativeChrome
 from aiohttp import web, WSMsgType
 from remote_decoder import RemoteDecoder, EncryptedTokenStore
 
@@ -407,7 +412,7 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.41" if UI_PREVIEW else "NAS-SSH-Client"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.42" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -1178,6 +1183,27 @@ class WindowApi:
         except Exception as e:  # noqa: BLE001
             print(f"[pick_directory error] {e}", file=sys.stderr)
         return None
+
+
+def _pick_wake_zip(filename: str) -> str | None:
+    """Only the native save dialog can select the archive destination."""
+    window = webview.windows[0]
+    files = None
+
+    def show():
+        nonlocal files
+        files = window.create_file_dialog(
+            dialog_type=webview.FileDialog.SAVE, save_filename=filename,
+            file_types=('ZIP 压缩文件 (*.zip)',),
+        )
+
+    # WinForms common dialogs need the window's STA thread, not an asyncio worker.
+    if sys.platform == 'win32' and window.native.InvokeRequired:
+        from System import Action
+        window.native.Invoke(Action(show))
+    else:
+        show()
+    return files[0] if files else None
 
 
 def _pick_save_path(default_filename: str, title: str = "保存文件") -> str | None:
@@ -1982,8 +2008,13 @@ async def api_device_info(request: web.Request) -> web.Response:
     """采集指定会话所连 NAS 的设备信息：SN / 型号 / CPU / 内存 / 存储 / uglineid。"""
     sid = request.query.get("sid", "")
     session = get_session(sid)
+    connection = getattr(session, 'tool_token', '')
+    if request.query.get('token', '') != connection:
+        return json_err('设备连接已变更，请刷新设备信息', code=409)
     try:
         result = await _get_device_info(session)
+        if manager.get(sid) is not session or getattr(session, 'tool_token', '') != connection:
+            return json_err('设备连接已变更，请刷新设备信息', code=409)
     except asyncio.CancelledError:
         return json_err("设备信息采集已停止", code=409)
     except Exception as e:  # noqa: BLE001
@@ -2914,7 +2945,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.41",
+                "auto_check_enabled": False, "current_version": "2.42",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -2924,6 +2955,8 @@ async def _preview_update_guard(request, handler):
 def build_app() -> web.Application:
     global _update_runtime, _shutdown_controller
     app = web.Application(middlewares=[_no_store_page, _preview_update_guard] if UI_PREVIEW else [_no_store_page])
+    import wake_tool
+    wake_tool.install(app, get_session, _pick_wake_zip)
     remote_decoder.install(app)
     background_tasks.install(app, get_session)
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,

@@ -11,6 +11,7 @@ import os
 
 WM_SIZE, WM_GETMINMAXINFO = 0x0005, 0x0024
 WM_WINDOWPOSCHANGED = 0x0047
+WM_DPICHANGED = 0x02E0
 WM_NCCALCSIZE, WM_NCACTIVATE, WM_SYSCOMMAND = 0x0083, 0x0086, 0x0112
 SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE = 0xF020, 0xF030, 0xF120
 WS_OVERLAPPEDWINDOW = 0x00CF0000
@@ -18,6 +19,18 @@ GWL_STYLE, GWL_WNDPROC = -16, -4
 SW_RESTORE, SW_MAXIMIZE, SW_MINIMIZE = 9, 3, 6
 RESIZE_HIT = {'w': 10, 'e': 11, 'n': 12, 'nw': 13, 'ne': 14,
               's': 15, 'sw': 16, 'se': 17}
+
+
+def enable_monitor_dpi():
+    """Render the WebView at the screen's physical resolution on supported Windows."""
+    try:
+        setter = ctypes.WinDLL('user32', use_last_error=True).SetProcessDpiAwarenessContext
+        setter.argtypes = [ctypes.c_void_p]
+        setter.restype = w.BOOL
+        return bool(setter(ctypes.c_void_p(-4)))  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+    except (AttributeError, OSError):
+        # Older Windows builds retain the host's normal DPI handling.
+        return False
 
 
 class MinMaxInfo(ctypes.Structure):
@@ -44,6 +57,7 @@ class NativeChrome:
         self.requested = None
         self.pending = 0
         self.resize_pending = False
+        self.dpi_serial = 0
         self.state = None
         self.normal = None
         self.old_proc = None
@@ -112,6 +126,13 @@ class NativeChrome:
         limits.max_position.y = info.work.top - info.monitor.top
         limits.max_size.x = info.work.right - info.work.left
         limits.max_size.y = info.work.bottom - info.work.top
+        # WinForms on this host keeps its 900x600 MinimumSize in physical
+        # pixels. Scale the tracking floor without changing the form mid-drag.
+        if self.form is not None and hasattr(self.user, 'GetDpiForWindow'):
+            dpi = self.user.GetDpiForWindow(self.hwnd) or 96
+            for axis, logical in [('x', 900), ('y', 600)]:
+                floor = max(getattr(limits.min_track, axis), (logical * dpi + 48) // 96)
+                setattr(limits.min_track, axis, min(floor, getattr(limits.max_size, axis)))
 
     def _sync(self):
         if not self.enabled or self.user.IsIconic(self.hwnd):
@@ -145,6 +166,29 @@ class NativeChrome:
         rect.top += y
         rect.bottom -= y
 
+    def _dpi_bounds(self, bounds, dpi, serial):
+        # WinForms on .NET Framework can leave physical dimensions unchanged.
+        # Apply the OS suggestion only if the host hasn't handled it already.
+        if (serial != self.dpi_serial or not self.enabled or not self.valid() or self.user.IsIconic(self.hwnd) or
+                self.user.IsZoomed(self.hwnd) or self.user.GetDpiForWindow(self.hwnd) != dpi):
+            return
+        left, top, width, height = bounds
+        current = w.RECT()
+        if width <= 0 or height <= 0 or not self.user.GetWindowRect(self.hwnd, ctypes.byref(current)):
+            return
+        info = MonitorInfo()
+        info.size = ctypes.sizeof(info)
+        monitor = self.user.MonitorFromWindow(self.hwnd, 2)
+        if monitor and self.user.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            work = info.work
+            width = min(width, work.right - work.left)
+            height = min(height, work.bottom - work.top)
+            left = min(max(left, work.left), work.right - width)
+            top = min(max(top, work.top), work.bottom - height)
+        if (current.right-current.left, current.bottom-current.top) == (width, height):
+            return
+        self.user.SetWindowPos(self.hwnd, 0, left, top, width, height, 0x0014)  # NOACTIVATE | NOZORDER
+
     def _wndproc(self, hwnd, message, wp, lp):
         try:
             if self.enabled:
@@ -165,6 +209,16 @@ class NativeChrome:
                         except Exception as exc:
                             self.log(f'窗口布局恢复失败：{exc!r}')
                         return result
+                if message == WM_DPICHANGED and lp:
+                    # The pointer is valid only for this message. Let WinForms and
+                    # its WebView finish the DPI transition before resizing once.
+                    rect = ctypes.cast(lp, ctypes.POINTER(w.RECT)).contents
+                    bounds = rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+                    dpi = wp & 0xffff
+                    self.dpi_serial += 1
+                    serial = self.dpi_serial
+                    if not self.user.IsIconic(hwnd) and not self.user.IsZoomed(hwnd):
+                        self.post(lambda: self._dpi_bounds(bounds, dpi, serial))
                 if message == WM_NCCALCSIZE and wp:
                     if lp:
                         self._client_frame(lp)

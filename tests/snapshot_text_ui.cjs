@@ -269,11 +269,11 @@ async function main() {
     await check('five storage modules open and back returns; legacy bcache routes stay unused', async () => {
       await p.locator('.session-item[data-sid="fixture-a"] .name').click();
       await p.locator('#tab-tool').click();
-      assert.deepEqual(await p.locator('#tool-body .tool-module-card').evaluateAll(es=>es.map(e=>e.dataset.module)),['snapshot','btrfs','recovery','volscan','btdu']);
+      assert.deepEqual(await p.locator('#tool-body .tool-module-card').evaluateAll(es=>es.map(e=>e.dataset.module)),['snapshot','btrfs','recovery','volscan','btdu','wake']);
       for(const module of ['snapshot','btrfs','recovery','volscan','btdu']) {
         await p.locator(`[data-module="${module}"]`).click();
         assert(await p.locator('#tool-back').isVisible()); await p.locator('#tool-back').click();
-        assert.equal(await p.locator('#tool-body .tool-module-card').count(),5);
+        assert.equal(await p.locator('#tool-body .tool-module-card').count(),6);
       }
       assert(!requests.some(s=>/\/api\/bcache\/(?!recovery(?:\?|$))/.test(s)));
     });

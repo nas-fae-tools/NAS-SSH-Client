@@ -122,6 +122,45 @@ class NativeChromeTests(unittest.TestCase):
         self.assertEqual((m.max_position.x,m.max_position.y,m.max_size.x,m.max_size.y), (80,40,1840,1040))
         self.assertEqual((m.min_track.x,m.min_track.y), (900,600))
 
+    def test_dpi_change_copies_rect_and_preserves_default_dispatch(self):
+        r = w.RECT(-1800,100,-450,1000)
+        self.assertEqual(self.c._wndproc(101,chrome.WM_DPICHANGED,144 | (144<<16),ctypes.addressof(r)),17)
+        r.left = 0
+        self.user.SetWindowPos.assert_not_called()
+        self.posted.pop()()
+        self.user.SetWindowPos.assert_called_once_with(101,0,-1800,100,1350,900,0x14)
+
+    def test_dpi_stale_or_duplicate_resize_is_ignored(self):
+        r = w.RECT(-1800,100,-450,1000)
+        def queue():
+            self.c._wndproc(101,chrome.WM_DPICHANGED,144,ctypes.addressof(r))
+            return self.posted.pop()
+        old = queue()
+        new = queue()
+        old()
+        self.user.GetDpiForWindow.return_value = 96
+        new()
+        self.user.GetDpiForWindow.return_value = 144
+        for api in ('IsIconic','IsZoomed','IsWindow'):
+            fn = queue()
+            method = getattr(self.user,api)
+            method.return_value = api != 'IsWindow'
+            fn()
+            method.return_value = api == 'IsWindow'
+        r = w.RECT(-1400,100,-220,860)
+        queue()()
+        self.user.SetWindowPos.assert_not_called()
+
+    def test_dpi_minimum_and_clamp_to_workarea(self):
+        self.c.form = Mock()
+        m = chrome.MinMaxInfo()
+        self.c._limits(ctypes.addressof(m))
+        self.assertEqual((m.min_track.x,m.min_track.y),(1350,900))
+        r = w.RECT(-2000,-100,90,1400)
+        self.c._wndproc(101,chrome.WM_DPICHANGED,144,ctypes.addressof(r))
+        self.posted.pop()()
+        self.user.SetWindowPos.assert_called_once_with(101,0,-1840,40,1840,1040,0x14)
+
     def test_maximized_client_excludes_dpi_scaled_invisible_frame(self):
         self.user.IsZoomed.return_value = True
         r = w.RECT(-12,-12,1932,1044)

@@ -16,10 +16,12 @@ const Tool = (() => {
   const VOLSCAN_EMPTY = '<div class="tool-empty">尚未扫描存储卷</div>';
   const BTDU_EMPTY = '<div class="tool-empty" role="status">正在检测存储卷…</div>';
   const BTDU_ICONS = {
+    wake: '<path d="M20 14a9 9 0 0 1-10-11 9 9 0 1 0 10 11Z"/><path d="M14 6h5l-5 5h5"/>',
+    refresh: '<path d="M20 4v6h-6M4 20v-6h6"/><path d="M4.4 9a8.1 8.1 0 0 1 13.3-3L20 9M4 15l2.3 3a8.1 8.1 0 0 0 13.3-3"/>',
     drive: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 14h18M7 18h.01M11 18h.01M8 7h8"/>',
     inject: '<path d="M12 15V3m-4 4 4-4 4 4M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/>',
     copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
-    back: '<path d="m14 6-6 6 6 6"/>',
+    back: '<path d="M20 12H4m7-7-7 7 7 7"/>',
     down: '<path d="m6 9 6 6 6-6"/>',
     snapshot: '<rect x="3" y="3" width="14" height="14" rx="3"/><path d="M8 8h4M8 12h4M8 21h10a3 3 0 0 0 3-3V8"/>',
     balance: '<path d="M12 3v18M5 21h14M4 7h16M5 7l-3 7h6L5 7Zm14 0-3 7h6l-3-7Z"/>',
@@ -44,13 +46,16 @@ const Tool = (() => {
     // Include the generation in read keys too: a new probe must not reuse an
     // in-flight request started before reconnecting.
     if (!u.searchParams.has("token")) u.searchParams.set("token", token);
-    const key = u.toString();
+    const href = u.toString();
+    // Only coalesce wake probes within the same view. Opening a report retires
+    // the previous probe, even when its response is still in flight.
+    const key = u.pathname === '/api/wake/info' ? `${href}#view=${state?.wake?.view}` : href;
     if (!options.method && requests.has(key)) return requests.get(key);
     const run = (async () => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), options.method === "POST" ? 190000 : 125000);
       try {
-        const r = await window.fetch(key, {...options, signal: ctrl.signal});
+        const r = await window.fetch(href, {...options, signal: ctrl.signal});
         const j = await r.json();
         if (stateBySid.get(s) !== state || (meta(s).toolToken || "") !== token) throw new Error("连接已改变，请重新探测");
         j.ok = j.ok !== false && j.data?.ok !== false && r.ok;
@@ -121,6 +126,7 @@ const Tool = (() => {
         btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10 },
         recovery: {html:"", checked:{}, openDetails:new Set(), unmountErrors:new Map(), pollErrors:new Map()},
         volscan: { html: VOLSCAN_EMPTY, cache: null },
+        wake: { html: "", data: null, busy: "", notice: "", timer: null, view: 0 },
         btdu: { html: BTDU_EMPTY, cache: null },
       });
     }
@@ -131,12 +137,14 @@ const Tool = (() => {
     if (st.module === "recovery") return st.recovery;
     if (st.module === "btrfs") return st.btrfs;
     if (st.module === "volscan") return st.volscan;
+    if (st.module === "wake") return st.wake;
     if (st.module === "btdu") return st.btdu;
     return st.snap;
   }
 
   // 切换会话时调用：恢复该会话之前保留的模块与视图（不销毁、不清理）
   function show(s) {
+    if (renderedSid !== s) leaveWake(renderedState);
     persist();
     const st = ensureState(s);
     renderCurrent(s);
@@ -167,6 +175,7 @@ const Tool = (() => {
   }
 
   function renderCurrent(s) {
+    cancelToolDrag?.();
     const st = ensureState(s);
     if (!st.module) {
       renderModuleList(s);
@@ -174,7 +183,10 @@ const Tool = (() => {
       renderedSid = s; renderedState = st;
       const slot = slotOf(st);
       renderedModule = st.module;
-      if (st.module === "recovery") {
+      if (st.module === "wake") {
+        paintWake(s,st);
+        if (meta(s).status==='connected' && !st.needsProbe) wakeAction('info');
+      } else if (st.module === "recovery") {
         paintRecovery(slot); recoveryRequest(s);
       } else if (slot.renderCached) {
         slot.renderCached = false;
@@ -200,11 +212,14 @@ const Tool = (() => {
 
   // 会话被停止/移除时清理（可选，避免内存无限增长）
   function drop(s) {
+    stateBySid.get(s)?.wake.exportJob?.controller?.abort();
+    leaveWake(stateBySid.get(s));
     clearTimeout(stateBySid.get(s)?.recovery?.timer);
     btrfsStopPoller(s); // v1.79：同时清理 BTRFS balance 轮询器
     btrfsStopOverviewPoller(s); // v1.81：清理总览轮询器
     stateBySid.delete(s);
     if (renderedSid === s) {
+      cancelToolDrag?.();
       renderedSid = ''; renderedModule = null; renderedState = null;
       body.replaceChildren();
       headTitle.textContent = '工具列表'; headSubtitle.textContent = '未选择已连接的会话';
@@ -246,9 +261,7 @@ const Tool = (() => {
     if (!msg) return;
     const div = document.createElement("div");
     div.id = "tool-disconnect-banner";
-    div.style.cssText = "margin:0 0 10px;padding:8px 12px;border:1px solid #b45309;" +
-      "background:rgba(180,83,9,.16);color:#fbbf24;border-radius:8px;" +
-      "font-size:12.5px;line-height:1.5;";
+    div.className = "disconnect-banner";
     div.textContent = msg;
     body.insertBefore(div, body.firstChild);
   }
@@ -278,7 +291,7 @@ const Tool = (() => {
   // 渲染后把当前 html 缓存进当前 sid 当前模块的状态
   function persist() {
     const st=stateBySid.get(renderedSid);
-    if(!st || st !== renderedState || !renderedModule)return;
+    if(!st || st !== renderedState || !renderedModule || renderedModule==="wake")return;
     const slot=renderedModule==="snapshot"?st.snap:st[renderedModule];
     saveForm(slot);
     slot.html=body.innerHTML.replace(/ data-bound="1"/g, "");
@@ -291,6 +304,7 @@ const Tool = (() => {
       snapshot: { title: "LVM 快照", description: "创建、查看与恢复逻辑卷快照", action: "🔍 探测 LVM" },
       btrfs: { title: "BTRFS 平衡", description: "检查卷空间分配，按需执行平衡", action: "🔍 扫描存储卷" },
       volscan: { title: "卷占用扫描", description: "查看占用挂载点的进程与服务", action: "🔍 扫描卷占用" },
+      wake: { title: "休眠监测", description: "", action: "刷新状态" },
       btdu: { title: "BTRFS 使用分析", description: "", action: "" },
     }[st.module];
     const recovery = st.module === 'recovery';
@@ -304,68 +318,157 @@ const Tool = (() => {
       else headDetect.removeAttribute('aria-label');
     }
     if (headTitle) headTitle.textContent = module ? module.title : "工具列表";
-    if (headSubtitle) headSubtitle.textContent = module ? module.description : "选择需要使用的工具";
-    if (headSubtitle) headSubtitle.hidden = btdu;
+    if (headSubtitle) headSubtitle.textContent = module ? module.description : "拖动左侧手柄排序，所有会话同步";
+    if (headSubtitle) headSubtitle.hidden = btdu || st.module === "wake";
     if (headDetect) {
       headDetect.textContent = module ? module.action : "🔍 探测 LVM";
     }
-    if (probeBar) probeBar.hidden = !module || recovery || btdu;
+    if (probeBar) probeBar.hidden = !module || recovery || btdu || st.module === "wake";
     if (headBack) {
       headBack.hidden = !module;
       headBack.innerHTML = btduIcon('back') + '<span>返回工具列表</span>';
     }
   }
 
-  // ---------- 模块入口列表 ----------
+  // 全局偏好只保存入口 ID。工具选择、表单和任务仍然由 stateBySid 管理。
+  const modules = {
+    snapshot: ['snapshot', '自动打快照（LVM）', '创建、还原和删除快照', '为目标逻辑卷创建快照镜像，清理前核对资源归属'],
+    btrfs: ['balance', 'BTRFS 平衡', '回收已分配的空闲空间', '回收 Data/Metadata 分配虚高容量，渐进步进需保持连接'],
+    recovery: ['recovery', 'Bcache 脏数据恢复', '回写缓存、查看数据与卸载'],
+    volscan: ['scan', '卷占用扫描', '查找占用卷的进程和服务', '通过 fuser 和 /proc 扫描占用，支持停用和启动服务'],
+    btdu: ['drive', 'BTRFS 使用分析（btdu）', '分析文件和目录占用', '自动识别 x86 / ARM，注入分析工具并复制运行命令'],
+    wake: ['wake', '休眠监测', '追踪硬盘休眠与唤醒原因', '查看唤醒硬盘的服务、原因和用户'],
+  };
+  let toolOrder = Object.keys(modules), saveOrder, cancelToolDrag;
+  function initOrder(saved, save) {
+    const ids = Object.keys(modules);
+    const known = Array.isArray(saved) ? saved.filter(id => ids.includes(id)) : [];
+    toolOrder = [...new Set([...known, ...ids])];
+    saveOrder = save;
+  }
+
+  function bindToolOrder(list, current) {
+    function commit() {
+      const next = Array.from(list.querySelectorAll('.tool-module-card'), card => card.dataset.module);
+      if (!current() || next.every((id, i) => id === toolOrder[i])) return;
+      toolOrder = next;
+      saveOrder?.(next);
+    }
+    list.addEventListener('keydown', e => {
+      const grip = e.target.closest('.tm-grip');
+      if (!grip || !current() || cancelToolDrag || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      const row = grip.parentElement, up = e.key === 'ArrowUp';
+      const neighbor = up ? row.previousElementSibling : row.nextElementSibling;
+      if (!neighbor) return;
+      list.insertBefore(row, up ? neighbor : neighbor.nextElementSibling);
+      grip.focus({preventScroll: true});
+      row.scrollIntoView({block: 'nearest'});
+      commit();
+    });
+    list.addEventListener('pointerdown', e => {
+      const grip = e.target.closest('.tm-grip');
+      if (!grip || !current() || cancelToolDrag || !e.isPrimary || e.button !== 0) return;
+      e.preventDefault();
+      const row = grip.parentElement, originalNext = row.nextElementSibling;
+      const id = e.pointerId, offset = e.clientY - row.getBoundingClientRect().top;
+      const events = new AbortController(), options = {signal: events.signal};
+      let y = e.clientY, dragging = false, frame = 0;
+      // Capture on the stable list so moving a row cannot drop capture or open a tool.
+      list.setPointerCapture(id);
+      function position() {
+        frame = 0;
+        if (!current()) return finish(false);
+        const viewport = body.getBoundingClientRect();
+        const scroll = y < viewport.top + 24 ? -7 : y > viewport.bottom - 24 ? 7 : 0;
+        if (scroll) {
+          const before = body.scrollTop;
+          body.scrollTop += scroll;
+          if (body.scrollTop !== before) frame = requestAnimationFrame(position);
+        }
+        row.style.transform = '';
+        const bounds = list.getBoundingClientRect(), height = row.getBoundingClientRect().height;
+        const top = Math.max(bounds.top, Math.min(bounds.bottom - height, y - offset));
+        const rows = Array.from(list.children);
+        const target = rows.findIndex(el => {
+          const rect = el.getBoundingClientRect();
+          return top < rect.top + rect.height / 2;
+        });
+        const index = rows.indexOf(row);
+        if (target !== index && target >= 0) list.insertBefore(row, rows[target + (target > index ? 1 : 0)] || null);
+        row.style.transform = `translateY(${top - row.getBoundingClientRect().top}px)`;
+      }
+      function finish(accept) {
+        events.abort();
+        cancelAnimationFrame(frame);
+        cancelToolDrag = null;
+        if (list.hasPointerCapture(id)) list.releasePointerCapture(id);
+        row.style.transform = '';
+        row.classList.remove('tm-moving');
+        if (accept && dragging && current()) commit();
+        else if (row.nextElementSibling !== originalNext) list.insertBefore(row, originalNext);
+      }
+      cancelToolDrag = () => finish(false);
+      list.addEventListener('pointermove', move => {
+        if (move.pointerId !== id) return;
+        y = move.clientY;
+        if (!dragging && Math.abs(y - e.clientY) < 4) return;
+        dragging = true;
+        row.classList.add('tm-moving');
+        if (!frame) frame = requestAnimationFrame(position);
+      }, options);
+      list.addEventListener('pointerup', up => {
+        if (up.pointerId !== id) return;
+        if (dragging && current()) {
+          cancelAnimationFrame(frame);
+          y = up.clientY;
+          position();
+        }
+        finish(true);
+      }, options);
+      for (const type of ['pointercancel', 'lostpointercapture']) {
+        list.addEventListener(type, ev => { if (ev.pointerId === id) finish(false); }, options);
+      }
+      window.addEventListener('blur', cancelToolDrag, options);
+      window.addEventListener('keydown', key => {
+        if (key.key === 'Escape') { key.preventDefault(); finish(false); }
+      }, options);
+    });
+  }
+
   function renderModuleList(s) {
+    cancelToolDrag?.();
+    leaveWake(renderedState);
     persist();
     renderedSid=s; renderedModule=null;
     const st = ensureState(s);
     renderedState=st;
     st.module = null;
-    body.innerHTML = `
-      <div class="tool-modules">
-        <button type="button" class="tool-module-card" data-module="snapshot">
-          <div class="tm-icon">${btduIcon('snapshot')}</div>
-          <div class="tm-info">
-            <div class="tm-name">自动打快照（LVM）</div>
-            <div class="tm-desc">为目标逻辑卷创建快照镜像，支持还原与删除，清理前核对资源归属</div>
-          </div>
-          <div class="tm-arrow">›</div>
+    body.innerHTML = `<div class="tool-modules">${toolOrder.map(id => {
+      const [icon, name, desc, detail = desc] = modules[id];
+      return `<div class="tool-module-row">
+        <button type="button" class="tm-grip" title="拖动排序，也可使用 ↑ ↓ 键" aria-label="调整${name}顺序，按上下方向键移动">
+          <svg viewBox="0 0 16 20" aria-hidden="true"><path d="M5 4h0m6 0h0M5 10h0m6 0h0M5 16h0m6 0h0"/></svg>
         </button>
-        <button type="button" class="tool-module-card" data-module="btrfs">
-          <div class="tm-icon">${btduIcon('balance')}</div>
-          <div class="tm-info">
-            <div class="tm-name">BTRFS 平衡</div>
-            <div class="tm-desc">回收 Data/Metadata 分配虚高容量，单轮后台运行，渐进步进需保持连接</div>
-          </div>
-          <div class="tm-arrow">›</div>
-        </button>
-        <button type="button" class="tool-module-card" data-module="recovery"><div class="tm-icon">${btduIcon('recovery')}</div><div class="tm-info"><div class="tm-name">Bcache 脏数据恢复</div><div class="tm-desc">回写缓存、查看数据与卸载</div></div><div class="tm-arrow">›</div></button>
-        <button type="button" class="tool-module-card" data-module="volscan">
-          <div class="tm-icon">${btduIcon('scan')}</div>
-          <div class="tm-info">
-            <div class="tm-name">卷占用扫描</div>
-            <div class="tm-desc">扫描占用卷的服务（fuser + /proc），可停用/启动，便于生产环境 umount</div>
-          </div>
-          <div class="tm-arrow">›</div>
-        </button>
-        <button type="button" class="tool-module-card" data-module="btdu">
-          <div class="tm-icon">${btduIcon('drive')}</div><div class="tm-info"><div class="tm-name">BTRFS 使用分析（btdu）</div>
-          <div class="tm-desc">自动识别 x86 / ARM，注入分析工具并复制运行命令，支持关闭 SFTP</div></div><div class="tm-arrow">›</div>
+        <button type="button" class="tool-module-card" data-module="${id}" title="${detail}">
+          <span class="tm-icon">${btduIcon(icon)}</span>
+          <span class="tm-info"><span class="tm-name">${name}</span><span class="tm-desc">${desc}</span></span>
+          <span class="tm-arrow" aria-hidden="true">›</span>
         </button>
       </div>`;
+    }).join('')}</div>`;
     updateHead(s);
-    body.querySelectorAll(".tool-module-card").forEach((card) => {
-      if (card.dataset.bound) return;
-      card.dataset.bound = "1";
-      card.addEventListener("click", () => {
-        const st2 = ensureState(sid());
-        st2.module = card.dataset.module;
-        renderCurrent(sid());
-        if (st2.module === 'btdu') btduDetect();
-        persist();
-      });
+    const list = body.querySelector('.tool-modules');
+    const current = () => list.isConnected && !body.parentElement.hidden && sid() === s &&
+      renderedState === st && stateBySid.get(s) === st && !st.module && st.token === (meta(s).toolToken || '');
+    bindToolOrder(list, current);
+    list.addEventListener('click', e => {
+      const card = e.target.closest('.tool-module-card');
+      if (!card || !current() || cancelToolDrag) return;
+      st.module = card.dataset.module;
+      renderCurrent(s);
+      if (st.module === 'btdu') btduDetect();
+      persist();
     });
   }
 
@@ -375,6 +478,7 @@ const Tool = (() => {
     if (st.module === "recovery") return recoveryRequest(sid());
     if (st.module === "btrfs") return btrfsDetect();
     if (st.module === "volscan") return volscanDetect();
+    if (st.module === "wake") return wakeAction("info");
     if (st.module === "btdu") return btduDetect();
     return snapshotDetect();
   }
@@ -719,6 +823,526 @@ const Tool = (() => {
     const base = unit.includes("@") && unit.endsWith(".service") ? unit.split("@")[0] + ".service" : unit;
     return VOLUME_PROTECTED_SERVICES[base] || "";
   }
+  // Wake operations belong to their original session, transport and view.
+  function leaveWake(st) {
+    if (!st?.wake) return;
+    const w = st.wake;
+    clearTimeout(w.timer); w.view++; w.pending=null; w.poll=null;
+    // A fresh view can refresh immediately. Keep mutating actions locked until completion.
+    if (w.busy==='info') w.busy='';
+    w.dialog?.close(); w.dialog?.remove(); w.dialog = null;
+    if (w.refresh) {
+      w.refresh.parentElement?.classList.remove('wake-heading');
+      w.refresh.remove(); w.refresh = null;
+    }
+  }
+  function wakeVisible(s, st) {
+    return st && stateBySid.get(s) === st && sid() === s && st.module === 'wake' &&
+      renderedState === st && renderedModule === 'wake' && (meta(s).toolToken || '') === st.token;
+  }
+  function wakeSize(size) {
+    if (size < 1024) return `${size || 0} B`;
+    return size < 1048576 ? `${(size/1024).toFixed(1)} KiB` : `${(size/1048576).toFixed(1)} MiB`;
+  }
+  function wakeElapsed(seconds) {
+    const n=Math.max(0,Number(seconds)||0);
+    return n<60?`${n} 秒`:`${Math.floor(n/3600)} 小时 ${Math.floor(n%3600/60)} 分钟`;
+  }
+  const wakePowerLabel=state=>({sleep:'休眠',awake:'唤醒',unknown:'未知'})[state]||'未知';
+  const wakeDrives=d=>(d?.power||[]).filter(x=>/^sd[a-z]{1,3}$/.test(x.name));
+  const sleepable=d=>!d?.supported||d.run==='unknown'?[]:wakeDrives(d).filter(x=>
+    x.can_sleep===true && !x.reason && ['awake','unknown'].includes(x.state) && /^[a-f0-9]{64}$/.test(x.key));
+  const sleepLabel=x=>x.state==='unknown' && x.can_sleep===true?'尝试休眠':'休眠';
+  // Both timestamps are from the NAS. Keep the fallback on the accepted
+  // session snapshot, never on the DOM, a shared disk name or a second timer.
+  function acceptWakeData(w,data) {
+    const previous=new Map(wakeDrives(w.data).map(x=>[x.name,x]));
+    for (const x of wakeDrives(data)) {
+      const now=x.sample_ms, old=previous.get(x.name);
+      if (x.state!=='sleep' || !x.key || !Number.isSafeInteger(now)) continue;
+      const prev=old?.key===x.key && old.sample_ms<=now ? old : null;
+      const lastAwake=prev?.state==='awake'?prev.sample_ms:prev?.clock?.after||0;
+      const after=Math.max(lastAwake,x.last_wake_ms||0);
+      // Don't count a long gap without a valid log as continuous sleep.
+      const observed=prev?.clock && prev.clock.observed>=after && now-prev.sample_ms<=35000
+        ?prev.clock.observed:now;
+      const logged=Number.isSafeInteger(x.sleep_ms) && x.sleep_ms>after && x.sleep_ms<=now;
+      x.clock={after,observed,since:logged?x.sleep_ms:observed,logged};
+    }
+    w.data=data;
+  }
+  function updateSleepTime(row,x) {
+    const el=row.querySelector('.wake-duration');
+    let text='—', title='';
+    if (x.state==='sleep' && x.clock) {
+      const seconds=Math.floor((x.sample_ms-x.clock.since)/1000);
+      const digits=n=>String(n).padStart(2,'0');
+      const duration=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(digits).join(':');
+      text=(x.clock.logged?'':'≈')+duration;
+      title=x.clock.logged?`进入休眠时间（NAS） ${x.sleep_at}`:'从本次连续检测到休眠时开始估算，实际休眠可能更早';
+    }
+    if (el.textContent!==text) el.textContent=text;
+    if (el.title!==title) el.title=title;
+  }
+  function updateWakeDrives(d) {
+    const eligible=sleepable(d);
+    for (const x of wakeDrives(d)) {
+      const row=body.querySelector(`[data-drive="${x.name}"]`);
+      if(!row)continue;
+      const tag=row.querySelector('.wake-power'), label=wakePowerLabel(x.state);
+      if (tag.textContent!==label) {tag.textContent=label;tag.dataset.power=x.state;}
+      updateSleepTime(row,x);
+      const btn=row.querySelector('button'), disabled=!eligible.includes(x);
+      if(btn.disabled!==disabled) btn.disabled=disabled;
+      if(btn.textContent!==sleepLabel(x)) btn.textContent=sleepLabel(x);
+      const reason=row.querySelector('small');
+      if(reason.textContent!==(x.reason||''))reason.textContent=x.reason||'';
+    }
+    const all=body.querySelector('#wake-sleep-all');
+    if (all && all.disabled!==!eligible.length) all.disabled=!eligible.length;
+  }
+  // The heading is shared by tools. Keep its button owned by the visible wake session.
+  function paintWakeRefresh(s, st) {
+    const w = st.wake;
+    if (!w.refresh) {
+      const btn = document.createElement('button');
+      btn.id = 'wake-info'; btn.type = 'button'; btn.className = 'btn';
+      btn.title = '刷新状态'; btn.setAttribute('aria-label', '刷新状态');
+      btn.innerHTML = btduIcon('refresh') + '<span>刷新</span>';
+      btn.onclick = () => {
+        if (w.refresh === btn && btn.isConnected && !btn.disabled && wakeVisible(s, st) && !w.pending && !w.dialog?.open) wakeAction('info');
+      };
+      w.refresh = btn;
+      headTitle.parentElement.classList.add('wake-heading');
+      headTitle.parentElement.append(btn);
+    }
+    w.refresh.disabled = !!w.busy || !!w.pending || meta(s).status !== 'connected';
+  }
+  function paintWakeExport(s, st) {
+    if (!wakeVisible(s, st)) return;
+    const w = st.wake, job = w.exportJob;
+    const btn = body.querySelector('#wake-export');
+    if (!btn) return;
+    btn.disabled = !!(job?.active || w.busy || w.pending) || !w.data?.total || meta(s).status !== 'connected';
+    btn.querySelector('span').textContent = job?.active ? '正在导出…' : '导出休眠唤醒日志';
+    const status = body.querySelector('#wake-export-status');
+    status.hidden = !job;
+    if (!job) return;
+    const meter = status.querySelector('progress');
+    status.classList.toggle('wake-error', !!job.error);
+    const percent = job.complete ? 100 : job.total ? Math.min(99, Math.floor(100 * job.done / job.total)) : 0;
+    meter.hidden = !!job.error;
+    if (job.total) meter.value = percent;
+    else meter.removeAttribute('value');
+    status.querySelector('strong').textContent = job.total && !job.error ? percent+'%' : '';
+    status.querySelector('.wake-export-detail').textContent = job.message || `${wakeSize(job.done)} / ${wakeSize(job.total)}`;
+    status.title = job.name || '';
+  }
+
+  async function exportWakeLogs(s, st) {
+    const w = st.wake, token = st.token;
+    if (!token || !wakeVisible(s, st) || meta(s).status !== 'connected' || !w.data?.total ||
+        w.busy || w.pending || w.exportJob?.active) return;
+    const controller = new AbortController();
+    const job = w.exportJob = {active:true, controller, message:'请选择保存位置…'};
+    const valid = () => stateBySid.get(s) === st && st.token === token && meta(s).toolToken === token &&
+      meta(s).status === 'connected' && w.exportJob === job;
+    paintWakeExport(s,st);
+    try {
+      const query = new URLSearchParams({sid:s,token});
+      const res = await window.fetch(`/api/wake/export?${query}`, {
+        method:'POST', headers:{'X-Wake-Export':'1'}, signal:controller.signal, cache:'no-store'
+      });
+      if (!res.ok) throw new Error((await res.json().catch(()=>null))?.message || '导出失败，请刷新后重试');
+      const reader = res.body.getReader(), decoder = new TextDecoder();
+      let buffer = '';
+      while (valid()) {
+        const {value,done} = await reader.read();
+        if (!valid()) return;
+        if (done) throw new Error('导出中断，请检查连接后重试');
+        const lines = (buffer + decoder.decode(value,{stream:true})).split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          const part = JSON.parse(line);
+          if (part.cancelled) { w.exportJob = null; paintWakeExport(s,st); return; }
+          if (part.ok === false) throw new Error(part.message || '导出失败，请重试');
+          if (part.ok) {
+            Object.assign(job,{complete:true, total:part.total, name:part.name, message:`已导出 ${part.count} 份日志`});
+            return;
+          }
+          if (part.preparing) job.message = '正在读取日志…';
+          else Object.assign(job,{done:part.done,total:part.total,message:part.done===part.total?'正在保存压缩包…':''});
+          paintWakeExport(s,st);
+        }
+      }
+    } catch (error) {
+      if (valid()) { job.error = true; job.message = error.message; }
+    } finally {
+      controller.abort();
+      job.active = false;
+      delete job.controller;
+      if (valid()) paintWakeExport(s,st);
+    }
+  }
+  function paintWake(s, st) {
+    if (!wakeVisible(s, st)) return;
+    paintWakeRefresh(s, st);
+    const w=st.wake, d=w.data, busy=!!w.busy, connected=meta(s).status==='connected';
+    const manual=!!d?.standalone, older=d?.state==='older'&&!manual;
+    const pending=d&&w.pending?.data===d?w.pending.action:'';
+    const manualFiles=d?.manual_files||[], disk=manualFiles.find(f=>f.name===d.standalone);
+    const noTool=d?.supported && !d.running && d.state==='missing' && manualFiles.length===0;
+    const idle=d?.state==='missing' && !d.running ? d.idle_file : null;
+    const versionsDiffer=manual&&d.replaced&&disk?.build!==d.active_build;
+    const stateText={unknown:'文件未识别',newer:'NAS 版本较新',newer_hint:'可能是更高版本'};
+    const label=!connected?'未连接':!d?(busy?'正在检测…':'待检测'):d.running?(manual?'独立版监测中':'监测中'):
+      !d.supported?'不支持注入':stateText[d.state]||(d.installed||older?'已停止':manualFiles.length?'独立版已停止':d.total?'仅有历史日志':'待注入');
+    const issue=d?.state==='newer_hint'?'版本标记较新，哈希未经验证。保留原程序，请使用匹配的客户端。':
+      d?.state==='newer'?'NAS 版本较新，已禁止降级。':d?.conflict?'文件校验未通过，已禁止执行和覆盖。':
+      d?.running&&!d.owned&&!manual?'无法核实进程归属。请核对运行路径、输出目录和文件权限。':
+      d?.total>=d?.limit?'日志已达上限，请先备份并移走旧日志。':
+      older&&d.running&&!d.can_upgrade?'无法安全续跑，请先核对启动参数、时限和容量。':
+      manualFiles.some(f=>f.state==='unknown')?'独立文件的权限或校验值异常，已禁止执行该文件。':
+      !d?.running&&manualFiles.length&&d.state==='missing'&&!idle?.state?'独立文件版本未核实，已保留原程序。':'';
+    const button=(id,title,can,cls='')=>`<button type="button" id="wake-${id==='report'?'view-report':id}" class="btn ${cls}" data-wake="${id}"${!can||busy||!connected?' disabled':''}>${title}</button>`;
+    const pair=(name,val,key='')=>`<div class="wake-flex"><span>${escapeHtml(name)}</span><strong${key?` data-meter="${key}"`:''}>${escapeHtml(val)}</strong></div>`;
+    const upgradeText='更新';
+    const switchText=d?.migrate_resume?(d.active_build===d.bundled?'切换到客户端管理':'切换到新版监测'):'停止并注入';
+    const confirmTitle=pending==='standby'?'休眠':pending==='stop_manual'?'停止独立版':pending==='migrate'?switchText:(d?.running?'停止并升级':'升级工具');
+    const migrationNote=d?.migrate_resume?'短暂停止后按剩余时长续跑，累计最长 48 小时，日志合计上限 1 GiB。':'启动参数、剩余时长或容量不满足续跑条件。注入后保持停止。';
+    const drives=wakeDrives(d), eligible=sleepable(d);
+    const uncertain=pending==='standby'?w.pending.targets.filter(x=>x.state==='unknown').map(x=>x.name):[];
+    const drivePanel=drives.length?`<div class="wake-box wake-drives" role="group" aria-label="硬盘状态">
+      <div class="wake-drive-head"><strong>硬盘</strong><strong>状态</strong><strong>休眠时长</strong>${button('sleep-all','全部休眠',!!eligible.length,'wake-mini')}</div>
+      ${drives.map(x=>`<div class="wake-drive" data-drive="${x.name}"><strong>${x.name}</strong>
+        <span class="wake-power" data-power="${escapeHtml(x.state)}">${wakePowerLabel(x.state)}</span>
+        <span class="wake-duration"></span>
+        ${button('sleep-'+x.name,sleepLabel(x),eligible.includes(x),'wake-mini')}
+        <small class="wake-note">${escapeHtml(x.reason||'')}</small></div>`).join('')}</div>`:
+        (d?.power?'<div class="wake-note">未检测到机械硬盘</div>':'');
+    body.innerHTML=`<section class="wake-panel">
+      <div class="wake-box"><div class="wake-flex"><strong class="wake-state ${d?.running?'on':''}">${label}</strong><span class="wake-chip">${escapeHtml(d?.arch||'自动识别架构')}</span></div>
+      <div class="wake-host">${escapeHtml(meta(s).name||meta(s).host||s)}</div>
+      ${d?.running?`<div class="wake-versions">${pair('运行版本',d.active_build||'未识别')}${pair('已运行',wakeElapsed(d.elapsed),'elapsed')}</div>`:''}
+      ${pair('日志占用',wakeSize(d?.total)+' / 1 GiB','size')}
+      <progress max="1073741824" value="${Number(d?.total)||0}"></progress>
+      <button type="button" id="wake-export" class="btn" title="将 wake.log 和 evidence.jsonl 保存为 ZIP" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>导出休眠唤醒日志</span>
+      </button>
+      <div id="wake-export-status" class="wake-note" role="status" hidden>
+        <div class="wake-flex"><span class="wake-export-detail"></span><strong></strong></div>
+        <progress aria-label="导出进度" max="100"></progress>
+      </div>
+      </div>
+      ${pending?'':drivePanel}
+      ${pending?`<div class="wake-confirm" role="group" aria-label="确认监测操作"><strong>确认${confirmTitle}？</strong>
+        <div>${escapeHtml(meta(s).name||meta(s).host||s)} · ${escapeHtml(d.arch)}</div>
+        ${pending==='standby'?`<div class="wake-targets">${escapeHtml(w.pending.targets.map(x=>x.name).join('、'))}</div>
+          ${uncertain.length?`<div class="wake-uncertain">${escapeHtml(uncertain.join('、'))} 的电源状态未知。将尝试休眠，可能无法确认结果。</div>`:''}
+          <div>将执行 hdparm -y。请先暂停读写，后续访问可能再次唤醒硬盘。</div>`:`
+          <div>${escapeHtml(manual?d.active_build:idle?.build||d.build)}${pending==='stop_manual'?'':' → '+escapeHtml(d.bundled)}</div>
+          ${pending==='update_manual'?'<div>保留原独立文件和日志，安装新版后保持停止。</div>':manual?`<div>${pending==='migrate'?migrationNote:'停止当前进程，保留独立版和历史日志。'}</div>`:'<div>保留历史日志，运行中的监测按剩余时间恢复。</div>'}`}
+        ${button('confirm','确认'+confirmTitle,true,'btn-primary')}${button('cancel','取消',true)}</div>`:`
+      ${manual?`${d.can_migrate?button('migrate',w.busy==='migrate'?'正在校验并切换…':d.active_build!==d.bundled?'更新':switchText,true,'btn-primary'):''}
+        ${button('stop_manual',w.busy==='stop_manual'?'正在停止…':'停止独立版',true)}`:`
+      ${older?button('upgrade',w.busy==='upgrade'?'正在校验并升级…':upgradeText,d.can_upgrade,'btn-primary'):
+         idle?.state==='older'?button('update_manual',w.busy==='update_manual'?'正在更新…':'更新',true,'btn-primary'):
+         noTool?button('install',w.busy==='install'?'正在注入…':'注入',true,'btn-primary'):''}
+      ${idle?.state==='current'?button('start_manual',w.busy==='start_manual'?'正在启动…':'开始运行',d.total<d.limit,'btn-primary'):!older&&d?.installed&&!d?.running?button('start',w.busy==='start'?'正在启动…':'开始运行',d?.installed&&!d.running&&d.total<d.limit,'btn-primary'):''}
+      ${d?.running?button('stop',w.busy==='stop'?'正在停止…':'停止运行',d.owned):''}`}
+      ${button('report','查看报告',d?.total>0)}`}
+      <div role="status" class="wake-note ${w.failed?'wake-error':''}">${escapeHtml(w.busy==='standby'?'正在休眠并复查硬盘状态…':w.notice||issue||(versionsDiffer?'独立文件已替换，原进程仍在运行。':d?.running?'断开 SSH 继续监测 · 48 小时或 1 GiB 自动停止':'日志保存在 NAS 的 /root 目录。'))}</div>
+    </section>`;
+    paintWakeExport(s,st);
+    const exportButton = body.querySelector('#wake-export');
+    exportButton.onclick = () => { if (exportButton.isConnected && !exportButton.disabled) exportWakeLogs(s,st); };
+    if (!pending) for (const x of drives) updateSleepTime(body.querySelector(`[data-drive="${x.name}"]`),x);
+    body.querySelectorAll('[data-wake]').forEach(btn=>btn.onclick=()=>{
+      if (!btn.disabled && wakeVisible(s,st) && btn.isConnected) wakeAction(btn.dataset.wake);
+    });
+  }
+  // Timer probes never own the action lock. Invalidate them when switching
+  // views or starting a foreground action, including an upgrade confirmation.
+  function scheduleWakePoll(s,st) {
+    const w=st.wake, view=w.view;
+    clearTimeout(w.timer);
+    if ((!w.data?.running && !w.data?.power?.length) || w.busy || w.pending) return;
+    w.timer=setTimeout(async()=>{
+      if (!wakeVisible(s,st)||view!==w.view||w.pending||w.busy||meta(s).status!=='connected') return;
+      if (body.closest('[hidden]')||w.dialog?.open) return scheduleWakePoll(s,st);
+      const prev=w.data, token=st.token, request={}; w.poll=request;
+      const current=()=>w.poll===request && view===w.view && wakeVisible(s,st) &&
+        meta(s).status==='connected' && st.token===token && !w.pending && !w.busy;
+      const layout=({sizes,elapsed,total,power,power_result,resumed,ok,msg,...rest})=>
+        JSON.stringify([Object.keys(rest).sort().map(k=>[k,rest[k]]),power?.map(x=>x.name),total>0,total>=rest.limit]);
+      try {
+        const q=new URLSearchParams({sid:s,token});
+        const j=await (await fetch('/api/wake/info?'+q,{cache:'no-store'})).json();
+        if (!current() || w.data!==prev) return;
+        if (!j.ok || !j.data) throw new Error('probe');
+        acceptWakeData(w,j.data);
+        if (layout(prev)!==layout(w.data)) {
+          w.notice='';w.failed=false;paintWake(s,st);
+        } else {
+          const update=(key,value)=>{
+            const el=body.querySelector(`[data-meter="${key}"]`);
+            if(el && el.textContent!==value) el.textContent=value;
+          };
+          updateWakeDrives(w.data);
+          update('elapsed',wakeElapsed(w.data.elapsed));
+          update('size',wakeSize(w.data.total)+' / 1 GiB');
+          const meter=body.querySelector('.wake-panel progress');
+          if (meter && meter.value!==w.data.total) meter.value=w.data.total;
+          body.querySelector('.wake-poll-error')?.remove();
+        }
+      } catch {
+        if(current()&&!body.querySelector('.wake-poll-error')){
+          const error=document.createElement('div');error.className='wake-note wake-error wake-poll-error';
+          error.textContent='自动刷新失败，显示上次状态。将自动重试。';
+          body.querySelector('.wake-panel')?.append(error);
+        }
+      } finally {
+        if(current()){w.poll=null;scheduleWakePoll(s,st);}
+      }
+    },w.data.power?.length?10000:30000);
+  }
+  async function wakeAction(action) {
+    const s=sid(), st=stateBySid.get(s);
+    if (!wakeVisible(s,st)||meta(s).status!=='connected'||st.wake.busy) return;
+    const w=st.wake, d=w.data, token=st.token;
+    if (action==='report') {clearTimeout(w.timer);w.poll=null;return openWakeReport(s,st);}
+    w.poll=null;
+    let targets=[];
+    if (action.startsWith('sleep-')) {
+      const disk=action.slice(6);
+      targets=sleepable(d).filter(x=>disk==='all'||x.name===disk);
+      if (!targets.length || targets.length>32 || !token || !d.supported) return;
+      clearTimeout(w.timer);w.pending={data:d,action:'standby',targets};w.notice='';paintWake(s,st);
+      body.querySelector('#wake-cancel')?.focus();return;
+    }
+    const confirmable={update_manual:d?.idle_file?.state==='older',standby:!!w.pending?.targets?.length,upgrade:d?.can_upgrade, migrate:d?.can_migrate, stop_manual:!!d?.standalone};
+    if(action==='standby')return;
+    if (Object.hasOwn(confirmable,action)) {
+      if (!confirmable[action]||!token) return;
+      clearTimeout(w.timer);w.pending={data:d,action};w.notice='';paintWake(s,st);
+      body.querySelector('#wake-cancel')?.focus();return;
+    }
+    if (action==='confirm') {
+      if (!d||w.pending?.data!==d||!confirmable[w.pending.action]||!token) return;
+      action=w.pending.action;
+      if(action==='standby') {
+        targets=w.pending.targets;
+        if(!targets.every(x=>sleepable(d).includes(x))) return;
+      }
+    }
+    if (action==='cancel') action='info';
+    w.pending=null;
+    const view=w.view;
+    const ownsRequest=()=>action!=='info' || view===w.view;
+    const valid=()=>ownsRequest() && stateBySid.get(s)===st && (meta(s).toolToken||'')===token && meta(s).status==='connected';
+    clearTimeout(w.timer); w.busy=action; w.failed=false; w.notice=''; paintWake(s,st);
+    const q=new URLSearchParams({sid:s,token});
+    if (action!=='info') {q.set('arch',d.arch);q.set('run',d.run||'');}
+    if (action==='standby') q.set('targets',targets.map(x=>x.name+':'+x.key+(x.state==='unknown'?':unknown':'')).join(','));
+    if (action==='start_manual'||action==='update_manual'){q.set('filename',d.idle_file.name);q.set('expected',d.idle_file.sha);}
+    if (action==='upgrade') q.set('expected',d.digest);
+    if (action==='stop_manual'||action==='migrate') {
+      q.set('expected',d.standalone_sha);q.set('expected_disk',d.disk_sha);
+      if (action==='migrate') q.set('resume',d.migrate_resume?'1':'0');
+    }
+    try {
+      const j=await (await fetch(`/api/wake/${action}?${q}`,action==='info'?{cache:'no-store'}:{method:'POST'})).json();
+      if (!valid()) return;
+      if (!j.ok) throw new Error(j.message||'操作未确认，请刷新状态');
+      acceptWakeData(w,j.data);
+      w.notice=({start_manual:'已启动现有独立版。',update_manual:'更新完成，原独立文件和历史日志已保留。',standby:j.data.power_result,install:'已校验监控程序，可以开始运行。',start:'已在 NAS 后台启动，断开 SSH 后继续运行。',stop:'监测已停止，历史日志已保留。',
+        stop_manual:'独立版已停止，原程序和历史日志已保留。',
+        migrate:j.data.resumed?'已切换到客户端管理，继续按剩余时长监测。':'已注入并保留独立版，当前未启动监测。',
+        upgrade:j.data.resumed?'升级完成，已按原剩余时长继续监测。':'升级完成，已保留历史日志。'})[action]||'';
+    } catch (e) {
+      if(valid()){w.data=null;w.failed=true;w.notice=e.message;}
+    } finally {
+      if (ownsRequest()) w.busy='';
+      if(valid() && wakeVisible(s,st)) {
+        paintWake(s,st);
+        scheduleWakePoll(s,st);
+      }
+    }
+  }
+  function openWakeReport(s,st) {
+    const w=st.wake, view=++w.view, d=w.data;
+    const dialog=document.createElement('dialog');w.dialog=dialog;
+    dialog.id='wake-report'; dialog.setAttribute('aria-labelledby','wake-report-title');
+    dialog.innerHTML=`<header><div><h2 id="wake-report-title">休眠监测报告</h2><div class="wake-note" id="wake-device"></div></div><div class="wake-head-actions"><select id="wake-group" aria-label="记录显示方式"><option value="group">合并同轮</option><option value="disk">逐盘显示</option></select>
+        <button class="btn" id="wake-review" title="只读复核本页旧证据，不改原日志">复核本页</button><button class="btn" id="wake-close">关闭</button></div></header>
+      <div class="wake-controls"><select id="wake-source" aria-label="日志来源">${d.sizes.evidence?'<option value="evidence">证据日志</option>':''}${d.sizes.plain?'<option value="plain">明文日志</option>':''}</select>
+      <select id="wake-filter" aria-label="事件类型" title="服务和应用启停只显示 systemctl 命令记录和应用中心操作日志"><option value="">全部事件</option><option value="wake">确认唤醒</option><option value="sleep">待机</option><option value="clue">相关线索</option><option value="service">服务启停命令</option><option value="app">应用中心操作</option><option value="run">监测启停</option></select>
+      <input type="search" id="wake-search" placeholder="搜索本页硬盘、服务、UID 或用户名" aria-label="搜索本页"><button class="btn" id="wake-reload">刷新</button></div>
+      <div class="wake-stats"></div><section class="wake-list" tabindex="0"></section>
+      <footer><span class="wake-note" id="wake-count" role="status"></span>
+        <nav class="wake-pages" aria-label="报告分页" hidden>
+          <button class="btn" id="wake-first">首页</button><button class="btn" id="wake-newer">上一页</button>
+          <strong id="wake-position"></strong>
+          <button class="btn" id="wake-older">下一页</button><button class="btn" id="wake-last">末页</button>
+          <form id="wake-jump"><input id="wake-page" type="number" aria-label="跳到第几页" min="1" step="1" required><button class="btn" type="submit">跳转</button></form>
+        </nav></footer>`;
+    document.getElementById('sftp-pane').append(dialog);
+    const $=sel=>dialog.querySelector(sel), source=$('#wake-source'), list=$('.wake-list'), filter=$('#wake-filter'), search=$('#wake-search');
+    $('#wake-device').textContent=`${meta(s).name||meta(s).host||s} · ${d.arch} · ${wakeSize(d.total)}`;
+    const current=()=>w.dialog===dialog&&dialog.open&&view===w.view&&wakeVisible(s,st)&&meta(s).status==='connected';
+    const labels={sleep:'待机',wake:'确认唤醒',clue:'相关线索',service:'服务启停',app:'应用中心',run:'监测启停'};
+    const text=(node,tag,cls,value)=>{const el=document.createElement(tag);el.className=cls;el.textContent=value;node.append(el);return el;};
+    const review=$('#wake-review'), grouping=$('#wake-group');
+    const pager=$('.wake-pages'), input=$('#wake-page'), status=$('#wake-count');
+    let page=null, seq=0, index=0, snapshot=null, jumpSeq=0, loading=false, shown=0;
+    function controls(){
+      const {total,offsets,more,skipped}=snapshot;
+      const pages=offsets.length;
+      pager.hidden=pages<=1;
+      review.hidden=grouping.hidden=source.value!=='evidence';
+      review.disabled=loading||!d.can_review||!page?.rows.some(r=>r.kind==='wake');
+      review.title=d.can_review?'只读复核本页旧证据，不改原日志':'请先注入或升级监测程序，再复核旧证据';
+      const matched=page&&shown!==page.rows.length?` · 本页匹配 ${shown} 条`:'';
+      status.textContent=loading?'正在读取 NAS 日志…':
+        (more?`已统计 ${total} 条 · 统计中…`:`共 ${total} 条 · 每页 100 条`)+matched+(skipped?` · 跳过 ${skipped} 条异常记录`:'');
+      $('#wake-position').textContent=`第 ${index+1} / ${pages}${more?'+':''} 页`;
+      $('#wake-first').disabled=$('#wake-newer').disabled=loading||index===0;
+      $('#wake-older').disabled=loading||index+1>=pages;
+      $('#wake-last').disabled=loading||!!more||index+1>=pages;
+      input.max=pages;input.disabled=$('#wake-jump button').disabled=loading;
+    }
+    function draw(){
+      if(!page||!current())return;
+      const rows=page.rows, q=search.value.trim().toLowerCase();
+      const groups=[], byBurst=new Map();
+      for(const r of rows){
+        const key=source.value==='evidence'&&grouping.value==='group'&&r.kind==='wake'&&r.burst&&[r.burst,r.user||'',r.target||'',r.control?r.text:''].join('|');
+        let group=key&&byBurst.get(key);
+        if(!group||group.some(other=>other.disk===r.disk)){
+          group=[];groups.push(group);if(key)byBurst.set(key,group);
+        }
+        group.push(r);
+      }
+      const visible=groups.filter(group=>(!filter.value||group[0].kind===filter.value)&&group.some(r=>
+        [r.time,r.disk,r.text,r.user,r.target,r.control,r.first,r.event,r.lead,r.later,...(r.nearby||[]),...(r.storage||[]),...(r.detail||[]).flatMap(a=>[a.unit,...a.processes])].join(' ').toLowerCase().includes(q)));
+      list.replaceChildren();list.scrollTop=0;
+      const stats=$('.wake-stats');stats.replaceChildren();
+      for(const [title,value] of [['本页记录',rows.length],[groups.length<rows.length?'唤醒组数':'确认唤醒',groups.filter(g=>g[0].kind==='wake').length],['待机',rows.filter(r=>r.kind==='sleep').length],['涉及硬盘',new Set(rows.map(r=>r.disk).filter(Boolean)).size]]){
+        const box=text(stats,'div','','');text(box,'span','wake-note',title);text(box,'strong','',value);
+      }
+      for(const group of visible){
+        const r=group[0];
+        const row=text(list,'article','wake-row','');text(row,'time','',r.time);
+        text(row,'span','wake-badge '+r.kind,labels[r.kind]||'记录');const cell=text(row,'div','wake-desc','');
+        if(r.disk)text(cell,'b','wake-disk',group.map(it=>it.disk).sort().join(' · '));
+        const same=group.every(it=>it.text===r.text);
+        text(cell,'span','wake-title',same?r.text:'同轮唤醒，展开查看各盘记录');
+        if(r.user)text(cell,'strong','wake-user',[r.user,r.target].filter(Boolean).join('  →  '));
+        const ctl=group.find(it=>it.control?.includes('PID'))?.control||r.control;
+        if(ctl)text(cell,'div','wake-note',`触发服务  ${ctl} · ModifyUser`);
+        for(const value of [r.lead,r.later])if(value)text(cell,'div','wake-note',value);
+        const details=group.flatMap(it=>it.detail||[]);
+        const firstBytes=new Map();
+        for(const a of details){
+          if(a.role!=='首轮'||!a.exact)continue;
+          firstBytes.set(a.unit,(firstBytes.get(a.unit)||0)+Number(a.read)+Number(a.write));
+        }
+        if(firstBytes.size>1){
+          const sorted=[...firstBytes].sort((a,b)=>b[1]-a[1]);
+          if(sorted[0][1]>sorted[1][1])text(cell,'div','wake-note',`首轮读写量最大  ${sorted[0][0]} · ${wakeSize(sorted[0][1])}`);
+        }
+        for(const role of ['首轮','后续','会话线索']){
+          const lines=[...new Set(details.filter(a=>a.role===role).flatMap(a=>a.exact&&a.processes.length?a.processes:[a.unit]))];
+          if(lines.length)text(cell,'div','wake-io-phase',`${role}  ${lines.slice(0,4).join('、')}${lines.length>4?' 等':''}`);
+        }
+        const nearby=[...new Set(group.flatMap(it=>it.nearby||[]))];
+        if(nearby.length){
+          const changes=text(cell,'details','wake-nearby','');
+          text(changes,'summary','',`首笔前 60 秒内的启停操作（${nearby.length}）`);
+          text(changes,'div','wake-note','按时间接近程度排列，仅供排查，不能单凭这些记录确定唤醒原因。');
+          for(const value of nearby)text(changes,'div','wake-io-phase',value);
+        }
+        if(details.length||group.length>1||r.timeline?.length||r.storage?.length){
+          const more=text(cell,'details','','');text(more,'summary','',group.length>1?`查看 ${group.length} 块硬盘的读写证据`:'查看读写证据');
+          if(r.timeline?.length)text(more,'div','wake-note',r.timeline.join(' · '));
+          const shared=(r.storage||[]).filter(value=>group.every(it=>it.storage?.includes(value)));
+          if(shared.length)text(more,'strong','wake-io-phase','存储层证据');
+          for(const value of shared)text(more,'div','wake-note',value);
+          for(const it of group){
+            if(it.event)text(more,'div','wake-evidence-ID',`${it.disk} · ${it.event} · 首笔 ${it.first} · 确认 ${it.time.slice(11)}`);
+            if(!same)text(more,'div','wake-note',it.text);
+            for(const value of it.storage||[])if(!shared.includes(value))text(more,'div','wake-note',value);
+            for(const a of it.detail||[])text(more,'div','wake-note',`${a.first}  ${a.unit}  ${a.exact?'首次采样':'窗口合计'}读 ${wakeSize(Number(a.read))}  写 ${wakeSize(Number(a.write))}  ${a.processes.join('、')}`);
+          }
+        }
+      }
+      if(!visible.length)text(list,'p','wake-note',rows.length?'本页没有匹配的记录。':'本段没有可显示的事件，可查看更早记录或切换日志。');
+      shown=visible.reduce((n,g)=>n+g.length,0);controls();
+    }
+    async function request(mode,cursor,count,identity,recheck=false){
+      const q=new URLSearchParams({sid:s,token:st.token,source:source.value,mode,cursor,count,identity,review:recheck?'1':'0'});
+      const j=await (await fetch('/api/wake/report?'+q,{cache:'no-store'})).json();
+      if(!j.ok)throw new Error(j.message||'报告读取失败');
+      return j.data;
+    }
+    function fail(e){
+      ++seq; ++jumpSeq; page=null; pager.hidden=true;list.replaceChildren();$('.wake-stats').replaceChildren();
+      status.textContent=e.message||'读取失败，请刷新报告';
+    }
+    async function refresh(){
+      if(!current())return;
+      const id=++seq; ++jumpSeq; index=0; loading=true; page=null; input.value='';
+      snapshot={identity:'',total:0,offsets:[],more:0,skipped:0};
+      const first=[];
+      list.replaceChildren();$('.wake-stats').replaceChildren();controls();
+      try{
+        do {
+          const part=await request('index',snapshot.more,snapshot.total,snapshot.identity);
+          if(!current()||id!==seq)return;
+          snapshot.identity=part.identity; snapshot.total=part.total;
+          snapshot.more=part.more; snapshot.skipped+=part.skipped;
+          snapshot.offsets.push(...part.offsets);
+          if(!page){
+            first.push(...part.rows);
+            if(first.length===100||!part.more){page={rows:first};loading=false;draw();}
+          }
+          controls();
+        }while(snapshot.more&&current()&&id===seq);
+      }catch(e){if(current()&&id===seq)fail(e);}
+    }
+    async function load(target,recheck=false){
+      if(!current()||loading||!Number.isInteger(target)||target<0||target>=snapshot.offsets.length)return;
+      const id=++jumpSeq, rows=[]; let cursor=snapshot.offsets[target];
+      loading=true;controls();input.value='';
+      if(recheck)status.textContent='正在复核存储层、首轮进程、业务日志和服务启停…';
+      try{
+        do {
+          const part=await request('page',cursor,rows.length,snapshot.identity,recheck);
+          if(!current()||id!==jumpSeq)return;
+          rows.push(...part.rows);cursor=part.more;
+        }while(cursor);
+        loading=false;index=target;page={rows};draw();
+        if(recheck){
+          const count=rows.filter(r=>r.reviewed).length;
+          status.textContent=count?`已复核 ${count} 条分盘记录 · 原日志未修改`:'本页没有可复核的旧唤醒证据';
+        }
+      }catch(e){if(current()&&id===jumpSeq){loading=false;controls();status.textContent=e.message;}}
+    }
+    dialog.onclose=()=>{
+      dialog.remove();
+      if(w.dialog!==dialog||w.view!==view||!wakeVisible(s,st))return;
+      w.dialog=null;
+      // Only the originating view can resume its 10 s / 30 s status loop.
+      if(meta(s).status==='connected')scheduleWakePoll(s,st);
+    };
+    $('#wake-close').onclick=()=>dialog.close();$('#wake-older').onclick=()=>load(index+1);$('#wake-newer').onclick=()=>load(index-1);
+    $('#wake-first').onclick=()=>load(0);$('#wake-last').onclick=()=>load(snapshot.offsets.length-1);
+    $('#wake-jump').onsubmit=e=>{e.preventDefault();load(input.valueAsNumber-1);};
+    review.onclick=()=>load(index,true);grouping.onchange=draw;
+    $('#wake-reload').onclick=source.onchange=refresh;search.oninput=filter.onchange=draw;
+    dialog.showModal();refresh();
+  }
+
   async function btduDetect() {
     const s = sid(); if (!s) return;
     const st = ensureState(s), slot = st.btdu;
@@ -1372,7 +1996,7 @@ const Tool = (() => {
     if (p && p.active && typeof p.end === "number") {
       div.innerHTML = `
         <div class="bf-sec-title">渐进平衡（区间步进）</div>
-        <div class="bf-prog-desc" style="color:#22c55e">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
+        <div class="bf-prog-desc" style="color:var(--focus-success)">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
         <div class="bf-prog-desc">每轮完成后自动 +${p.step}。关闭客户端或断线将停止后续步进，当前轮仍在 NAS 继续。</div>
         <div class="tool-actions"><button class="btn btn-sm btn-warn" id="btrfs-prog-stop">⏹ 停止自动步进</button></div>`;
     } else {
@@ -1888,5 +2512,5 @@ const Tool = (() => {
     if(!btn || btn.disabled || !sid()) return;
     recoveryRequest(sid(),btn.dataset.bc,btn.dataset.key);
   });
-  return { detect, renderForm, show, drop, pause, onReconnect, renderModuleList };
+  return { detect, renderForm, show, drop, pause, onReconnect, renderModuleList, initOrder };
 })();

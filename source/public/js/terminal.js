@@ -69,6 +69,7 @@ const TermMgr = (() => {
   function connectWs(s, sid) {
     invalidateRetry(s);
     s.pasteAppearance.clear();
+    const connectionToken = window.__toolSessionInfo?.(sid)?.toolToken || '';
     const ws = new WebSocket(`/ws/terminal?sid=${encodeURIComponent(sid)}`);
     ws.binaryType = "arraybuffer";
     s.ws = ws;
@@ -102,7 +103,7 @@ const TermMgr = (() => {
           } else if (obj.type === "device_info") {
             // 后端在连接成功 / sudo 提权完成后主动推送的设备信息，立即渲染到面板
             window.dispatchEvent(new CustomEvent("devicedata", {
-              detail: { sid, data: obj.data || {} },
+              detail: { sid, data: obj.data || {}, token: connectionToken },
             }));
           }
           // type === "closed" 由后端在 shell 退出/异常时下发，重连逻辑统一由 onclose 处理
