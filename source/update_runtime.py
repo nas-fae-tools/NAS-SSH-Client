@@ -432,7 +432,10 @@ class UpdateRuntime:
         except Exception as exc:
             if not self._committed:
                 self._recover(f'无法安全更新：{exc}')
-            _LOG.warning('更新交接未完成：%s', exc)
+            try:
+                boot_log(f'更新交接未完成：{exc}')
+            except Exception:
+                _LOG.warning('更新交接未完成：%s', exc)
 
     async def _exit(self):
         await asyncio.sleep(self.exit_delay)

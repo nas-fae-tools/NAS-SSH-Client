@@ -61,6 +61,13 @@ class _MissingPath(UpdateError):
     """本次路径检查时尚未出现，不依赖后续 exists() 推断该次结果。"""
 
 
+class _ProcessError(UpdateError):
+    """Keep the native error before any cleanup/snapshot overwrites GetLastError."""
+    def __init__(self, operation, pid, winerror):
+        self.pid, self.winerror = pid, winerror
+        super().__init__(f'{operation}：{pid}（Windows 错误码 {winerror}）')
+
+
 class UpdateCancelled(UpdateError):
     """用户取消更新。"""
 
@@ -682,20 +689,20 @@ class _Windows:
     def open(self, pid):
         handle = self.k.OpenProcess(0x100000 | 0x1000, False, pid)
         if not handle:
-            raise UpdateError(f'无法捕获进程句柄：{pid}')
+            raise _ProcessError('无法捕获进程句柄', pid, ctypes.get_last_error())
         return handle
 
     def identity(self, handle):
         creation, exit_time, kernel, user = (wintypes.FILETIME() for _ in range(4))
         if not self.k.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(exit_time),
                                       ctypes.byref(kernel), ctypes.byref(user)):
-            raise UpdateError('无法读取进程创建时间')
+            raise UpdateError(f'无法读取进程创建时间（Windows 错误码 {ctypes.get_last_error()}）')
         return (creation.dwHighDateTime << 32) | creation.dwLowDateTime
 
     def image(self, handle):
         buffer, length = ctypes.create_unicode_buffer(32768), wintypes.DWORD(32768)
         if not self.k.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)):
-            raise UpdateError('无法核对进程映像路径')
+            raise UpdateError(f'无法核对进程映像路径（Windows 错误码 {ctypes.get_last_error()}）')
         return Path(os.path.abspath(buffer.value))
 
     def exited(self, handle):
@@ -728,25 +735,77 @@ class _Windows:
             while success:
                 result[entry.th32ProcessID] = entry.th32ParentProcessID
                 success = self.k.Process32NextW(snapshot, ctypes.byref(entry))
+            error = ctypes.get_last_error()
+            if error != 18:  # ERROR_NO_MORE_FILES; partial snapshots cannot prove absence.
+                raise UpdateError(f'进程快照不完整（Windows 错误码 {error}）')
         finally:
             self.close(snapshot)
         return result
 
-    def capture_current(self, target):
-        parents = self.parents()
-        records, pid, seen = [], os.getpid(), set()
-        while pid and pid not in seen:
-            seen.add(pid)
-            handle = self.open(pid)
+    def _parent_record(self, child, parents):
+        """Only optional outer ancestors may be absent; required records never use this."""
+        pid = child['pid']
+        if pid not in parents:
+            raise UpdateError(f'父进程快照缺少客户端：PID {pid}')
+        parent = parents[pid]
+        if not parent:
+            return None
+        context = f'外层父进程检查（子 PID {pid}，父 PID {parent}）'
+        try:
             try:
-                if self.image(handle) != target:
-                    if not records:
-                        raise UpdateError('交接只能针对当前运行的客户端 EXE')
-                    break
-                records.append({'pid': pid, 'created': self.identity(handle)})
+                handle = self.open(parent)
+            except _ProcessError as exc:
+                if exc.winerror != 87:  # ERROR_INVALID_PARAMETER for a vanished PID.
+                    raise
+                fresh = self.parents()
+                if pid in fresh and fresh[pid] == parent and parent not in fresh:
+                    return None
+                raise
+            try:
+                if self.exited(handle):
+                    return None
+                created = self.identity(handle)
+                # A newer process using the former parent's PID cannot be this ancestor.
+                if created > child['created']:
+                    return None
+                try:
+                    image = self.image(handle)
+                except UpdateError:
+                    if self.exited(handle):
+                        return None
+                    raise
+                if self.exited(handle):
+                    return None
+                return {'pid': parent, 'created': created}, image
             finally:
                 self.close(handle)
-            pid = parents.get(pid, 0)
+        except UpdateError as exc:
+            raise UpdateError(f'{context}：{exc}') from exc
+
+    def capture_current(self, target):
+        parents = self.parents()
+        pid = os.getpid()
+        handle = self.open(pid)
+        try:
+            if self.exited(handle) or self.image(handle) != target:
+                raise UpdateError('交接只能针对当前运行的客户端 EXE')
+            records = [{'pid': pid, 'created': self.identity(handle)}]
+        finally:
+            self.close(handle)
+        seen = {pid}
+        while True:
+            candidate = self._parent_record(records[-1], parents)
+            if candidate is None:
+                break
+            record, image = candidate
+            if record['pid'] in seen:
+                raise UpdateError('客户端父进程链循环')
+            if image != target:
+                break
+            seen.add(record['pid'])
+            records.append(record)
+            if len(records) > 8:
+                raise UpdateError('客户端父进程链过长')
         return records
 
     def capture_old(self, records, target):
@@ -774,19 +833,19 @@ class _Windows:
             for index, record in enumerate(records):
                 handle = self.open(record['pid'])
                 handles.append(handle)
-                if self.identity(handle) != record['created'] or self.image(handle) != target:
+                if (self.exited(handle) or self.identity(handle) != record['created']
+                        or self.image(handle) != target):
                     raise UpdateError('旧进程身份已变化，拒绝更新')
-                parent = parents.get(record['pid'], 0)
+                if record['pid'] not in parents:
+                    raise UpdateError('父进程快照缺少旧客户端')
+                parent = parents[record['pid']]
                 if index + 1 < len(records):
                     if parent != records[index + 1]['pid']:
                         raise UpdateError('旧客户端父进程链不匹配')
-                elif parent:
-                    parent_handle = self.open(parent)
-                    try:
-                        if self.image(parent_handle) == target:
-                            raise UpdateError('遗漏同文件旧父进程')
-                    finally:
-                        self.close(parent_handle)
+                else:
+                    candidate = self._parent_record(record, parents)
+                    if candidate is not None and candidate[1] == target:
+                        raise UpdateError('遗漏同文件旧父进程')
             return handles
         except BaseException:
             for handle in handles:
