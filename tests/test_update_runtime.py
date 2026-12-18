@@ -468,6 +468,21 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(self.session.conn, self.connection)
             self.assertNotIn('commit', self.events)
 
+    async def test_process_capture_failure_is_logged_and_retry_keeps_connection(self):
+        error = runtime.updater._ProcessError('无法捕获进程句柄', 36932, 5)
+        with mock.patch.object(runtime.updater, 'prepare_handoff', side_effect=error):
+            await self.apply()
+            await self.finish_apply()
+        self.assertEqual(self.manager.close_calls, 0)
+        self.assertIs(self.session.conn, self.connection)
+        self.assertFalse(self.rt.preparing)
+        self.assertFalse(self.rt._committed)
+        self.logs.assert_called_with('更新交接未完成：' + str(error))
+        self.assertIn('Windows 错误码 5', self.rt.status()['message'])
+        await self.apply()
+        await self.finish_apply()
+        self.assertTrue(self.rt._committed)
+
     async def test_flush_failure_never_commit(self):
         self.rt.flush_callback = mock.Mock(side_effect=RuntimeError('保存失败'))
         await self.apply()
