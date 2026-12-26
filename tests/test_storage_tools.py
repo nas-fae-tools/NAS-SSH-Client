@@ -68,6 +68,21 @@ class ParsingTests(unittest.TestCase):
     def test_exports_unknown_format_fails(self):
         with self.assertRaises(RuntimeError): StorageTools._parse_exports("ERROR: cannot read exports")
 
+    def test_active_balance_nonzero_exit_is_not_failure(self):
+        running = "Balance on '/volume1' is running\n0 out of about 861 chunks balanced (4597 considered), 100% left"
+        for rc in (0, 1):
+            result = StorageTools._balance_state(rc, running)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["state"], "running")
+            self.assertEqual(result["progress"], {"done": 0, "total": 861, "pct": 0})
+        paused = StorageTools._balance_state(1, running.replace("running", "paused").replace("100%", "58%"))
+        self.assertEqual((paused["state"], paused["progress"]["pct"]), ("paused", 42))
+        empty = StorageTools._balance_state(1, "Balance on '/volume1' is running\n0 out of about 0 chunks balanced (0 considered), -nan% left")
+        self.assertTrue(empty["ok"])
+        self.assertIsNone(empty["progress"])
+        for code, text in [(2, running), (1, "ERROR: read failed\n" + running), (1, running + "\npermission denied")]:
+            self.assertFalse(StorageTools._balance_state(code, text)["ok"])
+
     def test_no_balance_is_exact(self):
         self.assertEqual(StorageTools._balance_state(1, "No balance found on '/volume1'")["state"], "none")
         self.assertFalse(StorageTools._balance_state(1, "sudo: permission denied")["ok"])
@@ -120,6 +135,46 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(c.startswith("fallocate -l ") for c in commands))
         self.assertIn("lvcreate -s -n data-snap -L 9G vg/data /dev/loop7",commands)
         self.assertTrue(any("snap-uuid" in c and "pv-uuid" in c for c in commands))
+
+    async def test_snapshot_space_reserves_metadata_and_system_headroom(self):
+        s = session()
+        for free in (0, 1, 2 * 1024**3, 8_900_000_000, 11 * 1024**3):
+            s._sudo_run = AsyncMock(return_value=response(f"Available\n{free}\n"))
+            info = await s.snapshot_space()
+            self.assertEqual(info["overlay_limit_bytes"], max(0, free - 2 * 1024**3))
+        s._sudo_run = AsyncMock(return_value=response("Avail\n8.9G"))
+        self.assertFalse((await s.snapshot_space())["ok"])
+
+    async def test_missing_overlay_does_not_hide_lvm_topology(self):
+        s = session()
+        s._sudo_capture_rc = AsyncMock(return_value=(0, "vg|80G|20G"))
+        s._sudo_capture = AsyncMock(return_value="")
+        s._sudo_run = AsyncMock(side_effect=[response("vg|data|60G||-wi-a-----|"), response("", 1, "no such directory")])
+        info = await s.get_lvm_info()
+        self.assertTrue(info["ok"])
+        self.assertIsNone(info["overlay_limit_bytes"])
+        self.assertEqual(info["vgs"][0]["lvs"][0]["name"], "data")
+
+    async def test_create_rechecks_resolved_path_without_writing_if_space_shrank(self):
+        s = self.create_fixture()
+        previous = s._tool_run.side_effect
+        async def run(command):
+            if command.startswith("df "):
+                self.assertIn("/overlay", command)
+                return "Avail\n" + str(11 * 1024**3 - 1)
+            return await previous(command)
+        s._tool_run.side_effect = run
+        result = await s.snapshot_create("vg", "data", "9G", "/alias/snap.img")
+        self.assertFalse(result["ok"])
+        self.assertIn("系统盘空间不足", result["msg"])
+        s._sudo_run.assert_not_awaited()
+
+    async def test_running_balance_prevents_duplicate_start(self):
+        s = session()
+        s._sudo_run = AsyncMock(return_value=response("Balance on '/volume1' is running", 1))
+        result = await s.btrfs_balance_start("/volume1", 1)
+        self.assertIn("已有 balance", result["msg"])
+        self.assertEqual(s._sudo_run.await_count, 1)
 
     async def test_create_capacity_precheck_no_mutation(self):
         s=self.create_fixture(low_space=True);r=await s.snapshot_create("vg","data","9G")

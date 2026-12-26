@@ -35,13 +35,13 @@ const {fixture,chromium,output,setBrowser}=h.exports;
   assert.deepEqual(await p.evaluate(()=>held.slice(2).map(x=>[x.token,x.signal.aborted])),[['A1',true],['B1',true],['A1',false]]);
   await resolve(2,'stale-a');await resolve(3,'stale-b');assert.match(await read(),/alpha/);
   await p.evaluate(()=>{window.oldModel=document.querySelector('[data-key=model]');window.oldUPS=document.querySelector('.dev-ups');});
-  await resolve(4,'alpha',79);assert.match(await read(),/79 %/);
+  await resolve(4,'alpha',79);assert.match(await read(),/79%/);
   assert(await p.evaluate(()=>oldModel===document.querySelector('[data-key=model]')&&oldUPS===document.querySelector('.dev-ups')));
   assert.equal(await p.locator('#device-info').evaluate(el=>el.scrollTop),130);
   assert.match(await select('b'),/beta/);await resolve(5,false);assert.match(await read(),/beta/);
-  assert.match(await select('a'),/79 %/);await resolve(6,null);assert.match(await read(),/alpha/);
+  assert.match(await select('a'),/79%/);await resolve(6,null);assert.match(await read(),/alpha/);
   assert.match(await select('b'),/beta/);await resolve(7,false);assert.match(await read(),/数据暂未更新/);
-  assert.match(await select('a'),/79 %/);assert.doesNotMatch(await read(),/数据暂未更新/);
+  assert.match(await select('a'),/79%/);assert.doesNotMatch(await read(),/数据暂未更新/);
   assert.deepEqual(await p.evaluate(()=>touched),[]);
   await p.evaluate(()=>window.dispatchEvent(new CustomEvent('devicedata',{detail:{sid:'fixture-a',token:'A1',data:{sn:'pushed'}}})));
   await resolve(8,'older-than-push');assert.match(await read(),/pushed/);
@@ -54,8 +54,83 @@ const {fixture,chromium,output,setBrowser}=h.exports;
   await p.locator('.session-item[data-sid="fixture-a"]').waitFor({state:'detached'});await resolve(12,'removed');
   assert.match(await read(),/beta/);assert.doesNotMatch(await read(),/removed|new-connect/);
   await resolve(13,'beta-fresh');assert.match(await read(),/beta-fresh/);assert.doesNotMatch(await read(),/数据暂未更新/);
+  const push=data=>p.evaluate(data=>window.dispatchEvent(new CustomEvent('devicedata',{
+    detail:{sid:'fixture-b',token:'B1',data:{sn:'usage',...data}}
+  })),data);
+  const ups={ups_available:true,ups_connected:true,ups_source:'nut',ups_brand:'fixture-brand',ups_model:'US7000',ups_runtime_min:51};
+  for(const [reading,expected] of [[100,null],['9.9 %','9.9%'],['10%',null],[0,'0%'],[null,null],['0％','0%'],['',null],['unknown',null],[-1,null],['9','9%'],[10,null]]){
+    await push({...ups,ups_battery:reading});
+    assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),
+      ['连接状态已连接','型号US7000',...(expected ? ['电池电量'+expected] : [])],String(reading));
+  }
+  await push({...ups,ups_connected:false,ups_battery:'2',cpu_usage:'',mem_total:0});
+  assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),['连接状态未连接']);
+  assert.deepEqual(await p.locator('.dev-resources .dev-pct').allTextContents(),['—','—']);
+  assert.equal(await p.locator('.dev-cpu-spec').count(),0);
+  assert.equal(await p.locator('.dev-memory-sizes').textContent(),'— / —');
+  await push({cpu_usage:0,mem_total:1024,mem_used:0});
+  assert.deepEqual(await p.locator('.dev-resources .dev-pct').allTextContents(),['0%','0%']);
+  assert.equal(await p.locator('.dev-resources .dev-arc').count(),0);assert.match(await read(),/0 B/);
+  await push({cpu_usage:4.9,mem_total:100,mem_used:77});
+  assert.deepEqual(await p.locator('.dev-resources .dev-pct').allTextContents(),['4.9%','77%']);
+  assert.equal(await p.locator('[data-key="mem-usage"].warn').count(),1);
+  const processor={cpu_model:'Intel(R) Core(TM) Ultra 7 255H',cpu_cores:16,cpu_threads:16};
+  await push({...processor,cpu_usage:3.6,mem_used:48.20*1024**3,mem_total:62.34*1024**3});
+  assert.equal(await p.locator('[data-key="cpu"]').textContent(),'Intel Core Ultra 7 255H');
+  assert.equal(await p.locator('.dev-cpu-spec').textContent(),'16 核');
+  // Display names are compact, but the existing double-click still copies the full values.
+  await p.evaluate(()=>{window.copied=[];Object.defineProperty(navigator.clipboard,'writeText',{value:async text=>copied.push(text)});});
+  await p.locator('[data-key="cpu"]').dblclick();await p.locator('.dev-memory-sizes strong').dblclick();
+  assert.deepEqual(await p.evaluate(()=>copied),[processor.cpu_model+' 16 核','48.20 GB / 62.34 GB']);
+  await push({...ups,...processor,ups_battery:9,cpu_usage:99.9,mem_total:1024,mem_used:1024,disk_storage_mounts:[
+      ...[0,1,9,750,1000].map((used,i)=>({mount:'/volume'+i,total:1000,used})),
+      {mount:'/mnt/@ugvault',used:501,total:1000},{mount:'/mnt/@ugvault/private',used:501,total:1000}
+    ],disk_system_mounts:[{mount:'/tmp',fstype:'tmpfs',used:57.2*1024**2,total:31.17*1024**3}]});
+  assert.deepEqual(await p.locator('.dev-pct').allTextContents(),['99.9%','100%','0%','<1%','<1%','75%','100%','<1%']);
+  await p.locator('.dev-mount .ms strong').last().dblclick();
+  assert.equal(await p.evaluate(()=>copied.at(-1)),'57.2 MB / 31.17 GB');
+  assert.equal(await p.locator('.dev-resources .dev-ring.crit').count(),2);
+  for(const theme of ['dark','carbonfox','kanagawa','rosepine','obsidian','light','edge','porcelain','linen','mist','sage']){
+    await p.selectOption('#theme-select',theme);
+    for(const width of [264,340]){
+      const stats=await p.evaluate(width=>{
+        document.getElementById('sftp-pane').style.cssText=`width:${width}px;max-width:${width}px;min-width:0;flex:0 0 ${width}px`;
+        const box=document.getElementById('device-info');
+        const rings=[...box.querySelectorAll('.dev-ring')];
+        const rail=el=>getComputedStyle(el.querySelector('circle')).stroke;
+        const [cpu,mem]=rings.map(el=>el.getBoundingClientRect());
+        const model=box.querySelector('[data-key="cpu"]').getBoundingClientRect();
+        const sizes=box.querySelector('.dev-memory-sizes').getBoundingClientRect();
+        const aligned=rings.every(r=>{
+          const rect=r.getBoundingClientRect(),row=r.parentElement;
+          return rect.right===cpu.right && rect.right===row.getBoundingClientRect().right &&
+            row.firstElementChild.getBoundingClientRect().right<=rect.left;
+        });
+        return {fits:box.scrollWidth<=box.clientWidth+1 && rings.every(r=>r.offsetWidth===r.offsetHeight && r.offsetWidth===36 &&
+            r.querySelector('.dev-pct').offsetWidth<=r.offsetWidth-7),
+          stacked:aligned && cpu.bottom<mem.top && model.right<=cpu.left && model.bottom<mem.top && sizes.right<=mem.left,
+          distinct:rings.every(r=>rail(r)!==getComputedStyle(r.closest('.dev-card')).backgroundColor),
+          hiddenVault:!box.textContent.includes('@ugvault'),
+          arcs:rings.slice(2).map(r=>r.querySelector('.dev-arc')?.getAttribute('stroke-dasharray')??(r.querySelector('.dev-arc')?'full':'empty'))};
+      },width);
+      assert(stats.fits && stats.stacked && stats.distinct && stats.hiddenVault,theme+' '+width+' '+JSON.stringify(stats));
+      assert.equal(stats.arcs[0],'empty');assert.equal(stats.arcs[4],'full');
+      assert.deepEqual(stats.arcs.slice(1,4).map(s=>Math.round(parseFloat(s)*10)),[1,9,750]);
+    }
+  }
+  await push({cpu_model:'Processor'.repeat(12),cpu_cores:64,cpu_threads:128,mem_total:1024**4,mem_used:999*1024**3,
+    disk_storage_mounts:[{mount:'/volume123456',fstype:'btrfs',used:12345.67*1024**3,total:42123.45*1024**3}]});
+  assert(await p.evaluate(()=>{
+    const box=document.getElementById('device-info');
+    document.getElementById('sftp-pane').style.cssText='width:264px;min-width:0;flex:0 0 264px';
+    const model=box.querySelector('[data-key="cpu"]').getBoundingClientRect();
+    const cpu=box.querySelector('[data-key="cpu-usage"]').getBoundingClientRect();
+    const disk=box.querySelector('.dev-mount .dev-ring').getBoundingClientRect();
+    return box.scrollWidth<=box.clientWidth+1 && model.height>18 && model.right<=cpu.left && cpu.left===disk.left &&
+      [...box.querySelectorAll('.dev-capacity > *')].every(el=>el.getBoundingClientRect().right<=cpu.left);
+  }));
   assert.deepEqual(f.evidence.pageErrors,[]);
-  console.log('PASS: cold open, immediate A-B-A cache, slow/aborted refresh, unchanged nodes, scroll, partial and failed samples, hidden tab, push race, reconnect, deletion and recovery');
+  console.log('PASS: compact CPU/memory and storage rings, UPS threshold, cold open, immediate A-B-A cache, slow/aborted refresh, unchanged nodes, scroll, partial and failed samples, hidden tab, push race, reconnect, deletion and recovery');
  }catch(e){if(f){console.error(await f.page.evaluate(()=>[held.map(x=>[x.sid,x.token,x.signal.aborted]),document.getElementById('device-info').innerText.slice(0,160)]));}throw e;}
  finally{if(f)await f.close();await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1;});

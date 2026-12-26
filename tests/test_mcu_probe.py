@@ -45,12 +45,12 @@ class McuTests(unittest.TestCase):
 
 
 class DeviceMcuTests(unittest.IsolatedAsyncioTestCase):
-    async def device(self, model):
+    async def device(self, model, mounts="", ups=""):
         from unittest.mock import AsyncMock
         from types import SimpleNamespace
         s = Session('fixture', 'NAS', 'offline-nas', 22, 'tester', 'fixture', None, None)
         s.conn = SimpleNamespace(is_closed=lambda: False)
-        sections = {0:'Linux 6.1.0',1:'FIXTURE-SN',5:model,12:'nas',14:'Model name: Fixture CPU',26:'OS_VERSION=1.22.1'}
+        sections = {0:'Linux 6.1.0',1:'FIXTURE-SN',5:model,12:'nas',14:'Model name: Fixture CPU',17:mounts,23:ups,26:'OS_VERSION=1.22.1'}
         raw = ''.join('__NSSH38_%d__\n%s\n' % (i, sections.get(i, '')) for i in range(29))
         async def capture(cmd, timeout=25):
             if '__NSSH38_0__' in cmd:
@@ -60,6 +60,29 @@ class DeviceMcuTests(unittest.IsolatedAsyncioTestCase):
             return ''
         s._sudo_capture = AsyncMock(side_effect=capture)
         return await s.get_device_info(), s
+
+    async def test_vault_views_do_not_duplicate_storage_totals(self):
+        mounts = """Filesystem Type Size Used Avail Use% Mounted on
+/dev/data btrfs 1000 600 400 60% /volume1
+/dev/data btrfs 1000 600 400 60% /mnt/@ugvault
+/dev/data btrfs 1000 600 400 60% /mnt/@ugvault/hidden folder
+/dev/usb ext4 500 25 475 5% /mnt/@usb
+/dev/ext ext4 100 30 70 30% /mnt/@ugvault-backup
+/dev/sys ext4 300 20 280 7% /overlay"""
+        data, _ = await self.device('fixture', mounts)
+        self.assertEqual([m['mount'] for m in data['disk_storage_mounts']],
+                         ['/volume1', '/mnt/@usb', '/mnt/@ugvault-backup'])
+        self.assertEqual((data['disk_storage_total'], data['disk_storage_used']), (1600, 655))
+        self.assertEqual(data['disk_system_total'], 300)
+
+    async def test_ups_zero_is_distinct_from_missing_or_null(self):
+        import json
+        for battery, expected in [(0, '0'), (None, ''), (9.5, '9.5'), ('10 %', '10 %')]:
+            with self.subTest(battery=battery):
+                ups = json.dumps({'usb_ups_connected': True, 'ups_info': {'battery_capacity': battery}})
+                data, _ = await self.device('fixture', ups=ups)
+                self.assertTrue(data['ups_connected'])
+                self.assertEqual(data['ups_battery'], expected)
 
     async def test_only_target_model_probes_mcu(self):
         data, s = await self.device('DH4300Plus')

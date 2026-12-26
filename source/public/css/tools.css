@@ -27,7 +27,67 @@ body {
   font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 }
 #sftp-pane .sftp-row.selected { background: var(--tools-tab); color: var(--tools-tab-ink); }
-#sftp-pane .dev-card { background: var(--tools-card); border-color: var(--tools-card-line); }
+#sftp-pane :is(#snap-entry-space, #snap-space-hint) {
+  color: var(--focus-warning);
+  background: var(--warn-bg, var(--tools-card));
+  border-color: currentColor;
+  border-color: color-mix(in srgb, currentColor 48%, var(--tools-card));
+}
+#sftp-pane .dev-card {
+  background: var(--tools-card);
+  border-color: var(--tools-card-line);
+  border-color: color-mix(in srgb, var(--tools-card-line) 77%, var(--tools-text));
+}
+/* Resource and disk gauges share a compact diameter and visible empty track. */
+#sftp-pane .dev-card { --dev-track: var(--tools-card-line); --dev-diameter: 36px; }
+@supports (color: color-mix(in srgb, red, blue)) {
+  #sftp-pane .dev-card { --dev-track: color-mix(in srgb, var(--tools-text) 23%, var(--tools-card)); }
+}
+/* One fixed right column keeps every gauge aligned as labels wrap. */
+#sftp-pane :is(.dev-metric, .dev-mount) {
+  display: grid; grid-template-columns: minmax(0, 1fr) var(--dev-diameter); column-gap: 8px;
+  align-items: center; font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.dev-metric + .dev-metric { border-top: 1px solid var(--tools-card-line); margin-top: 7px; padding-top: 7px; }
+#sftp-pane .dev-card .dev-sub-title {
+  display: flex; align-items: center; gap: 4px 7px; flex-wrap: wrap; margin: 0 0 4px;
+  font-size: 13px; font-weight: 600; line-height: 18px;
+}
+#sftp-pane .dev-resources .dev-sub-title { margin: 0 0 1px; }
+#sftp-pane .dev-disks .dev-sub-title { margin-bottom: 3px; }
+.dev-icon {
+  width: 16px; height: 16px; flex: none; stroke: var(--tools-accent); stroke-width: 1.7;
+  fill: none; stroke-linecap: round; stroke-linejoin: round;
+}
+.mcu-upgrade-icon .dev-icon { stroke: currentColor; }
+.dev-cpu-spec {
+  padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 17px; font-weight: 500;
+  color: var(--focus-ui-blue); background: color-mix(in srgb, var(--focus-ui-blue) 13%, transparent);
+}
+.dev-memory-spec { font-size: 11px; font-weight: 400; color: var(--tools-muted); }
+.dev-metric [data-key="cpu"] { font-weight: 500; line-height: 18px; overflow-wrap: anywhere; }
+.dev-metric [data-copy-label] { cursor: text; user-select: text; }
+.dev-capacity { color: var(--tools-muted); line-height: 17px; }
+.dev-capacity > * { white-space: nowrap; }
+.dev-capacity strong { font-weight: 600; color: var(--tools-text); }
+#sftp-pane .dev-ups .k { width: 50px; }
+#sftp-pane :is(.dev-identity, .dev-ups) .dev-row { padding: 2px 0; }
+.dev-ups .online { color: var(--focus-success); }
+.dev-ups .inactive { color: var(--focus-warning); }
+#sftp-pane .dev-ups [data-key="ups-batt"] { color: var(--focus-error); font-weight: 600; }
+#sftp-pane .dev-mount { padding: 5px 0; }
+#sftp-pane .dev-mount + .dev-mount { border-top: 1px solid var(--tools-card-line); }
+#sftp-pane .dev-mount:last-child { padding-bottom: 0; }
+#sftp-pane .dev-mount .mp { margin-bottom: 1px; font-weight: 600; }
+#sftp-pane .dev-mount .fs { background: var(--tools-tab); color: var(--tools-text); padding: 1px 5px; max-width: calc(100% - 6px); }
+.dev-ring { position: relative; display: grid; place-items: center; width: var(--dev-diameter); height: var(--dev-diameter); flex: none; }
+.dev-ring[data-key="cpu-usage"] { color: var(--focus-success); }
+.dev-ring[data-key="cpu-usage"] .dev-arc { stroke: currentColor; }
+.dev-ring svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke: var(--dev-track); stroke-width: 4; }
+.dev-arc { stroke: var(--tools-accent); stroke-linecap: round; }
+.dev-ring.warn .dev-arc { stroke: var(--warn); }
+.dev-ring.crit .dev-arc { stroke: var(--danger); }
+.dev-pct { color: var(--tools-text); font: 600 10.5px "Segoe UI", sans-serif; font-variant-numeric: tabular-nums; white-space: nowrap; }
 #sftp-pane .btn:not(:where(.btn-primary,.btn-danger,.btn-warn,.ibtn)) { background: var(--tools-button); border-color: var(--tools-button-line); color: var(--tools-text); }
 #sftp-pane .btn:not(:where(.btn-primary,.btn-danger,.btn-warn,.ibtn)):hover:not(:disabled) { background: var(--tools-hover); border-color: var(--tools-field-line); }
 #sftp-pane .btn-primary { color: var(--tools-on-accent); background: var(--tools-accent); border-color: var(--tools-accent); }
@@ -42,6 +102,46 @@ body {
 #sftp-pane .tool-module-card:hover { background: var(--tools-hover); border-color: var(--tools-field-line); }
 #sftp-pane .tm-icon { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex-shrink: 0; border: 1px solid var(--tools-icon-line); border-radius: 7px; background: var(--tools-icon); color: var(--tools-icon-ink); }
 #sftp-pane .tm-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#sftp-pane [data-module="snapshot"], #btrfs-info-btn, #sftp-up, #device-refresh, #tool-detect { --tone: var(--focus-ui-blue); }
+#sftp-pane [data-module="btrfs"], #btrfs-start, #sftp-down, #btdu-install { --tone: var(--focus-ui-jade); }
+#sftp-pane [data-module="volscan"], #btrfs-prog, #sftp-mkdir { --tone: var(--focus-ui-violet); }
+#sftp-pane [data-module="recovery"], #btrfs-cancel, #sftp-stop { --tone: var(--focus-ui-copper); }
+#sftp-pane [data-module="btdu"], #btrfs-status-btn, #sftp-refresh { --tone: var(--tools-accent); }
+#sftp-pane [data-module="wake"] { --tone: var(--focus-success); }
+#btrfs-full { --tone: var(--focus-warning); }
+#sftp-pane .tm-icon, #sftp-pane .btdu-volume-icon {
+  color: var(--tone, var(--tools-accent));
+  background: color-mix(in srgb, currentColor 12%, var(--tools-card));
+  border-color: color-mix(in srgb, currentColor 33%, var(--tools-card));
+}
+#sftp-pane .tm-arrow { color: var(--tone); }
+#sftp-pane .tool-module-card:hover { border-color: var(--tone); background: color-mix(in srgb, var(--tone) 7%, var(--tools-card)); }
+#sftp-pane :is(.bf-actions .ibtn, #tool-detect, #device-refresh, .sftp-tools .btn, #btdu-install):not(.btn-danger) {
+  color: var(--tone, var(--tools-text)); background: var(--tools-button);
+  background: color-mix(in srgb, currentColor 9%, var(--tools-button));
+  border-color: color-mix(in srgb, currentColor 38%, var(--tools-button));
+}
+#sftp-pane :is(.bf-actions .ibtn, #tool-detect, #device-refresh, .sftp-tools .btn, #btdu-install):enabled:hover:not(.btn-danger) {
+  background: var(--tools-hover); background: color-mix(in srgb, currentColor 16%, var(--tools-button)); border-color: currentColor;
+}
+#sftp-pane .bf-layout { margin-top: 12px; }
+#sftp-pane .bf-badge { display: inline-flex; align-items: center; gap: 3px; border-color: color-mix(in srgb, currentColor 46%, transparent); }
+#sftp-pane .bf-badge svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#sftp-pane .bf-badge.ok, #sftp-pane .bf-prog-txt.ok { color: var(--focus-success); }
+#sftp-pane .bf-badge.advise { color: var(--focus-warning); }
+#sftp-pane .bf-badge.urgent, #sftp-pane .bf-prog-txt.err { color: var(--focus-error); }
+#sftp-pane .bf-actions .ibtn { padding: 0; }
+#sftp-pane .bf-actions svg, #tool-detect svg {
+  width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round;
+  stroke-linejoin: round; fill: none; pointer-events: none;
+}
+#tool-detect svg { vertical-align: middle; margin-right: 6px; }
+#sftp-pane .bf-prog-box { background: var(--tools-card); border-color: var(--tools-card-line); }
+#sftp-pane .bf-prog-bar { background: var(--tools-card-line); background: color-mix(in srgb, var(--tools-text) 21%, var(--tools-card)); }
+#sftp-pane .bf-prog-fill { background: var(--focus-ui-jade); }
+#sftp-pane .bf-prog-txt { font-variant-numeric: tabular-nums; }
+#sftp-pane .bf-vol-card.sel { background: var(--tools-tab); border-color: var(--tools-accent); box-shadow: none; }
+#sftp-pane :is(#btrfs-result, #btrfs-volume-info):empty { display: none; }
 #sftp-pane .tm-info > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #sftp-pane .tm-name { line-height: 18px; margin-bottom: 2px; }
 #sftp-pane .tm-desc { line-height: 17px; }
