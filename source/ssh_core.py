@@ -1035,6 +1035,9 @@ class Session(StorageTools, FileTransfers):
                 if mount in SYSTEM_SET:
                     system_mounts.append(item)
                     system_total += t; system_used += u
+                elif mount == "/mnt/@ugvault" or mount.startswith("/mnt/@ugvault/"):
+                    # 保险箱是已有卷的另一视图，不能重复显示或计入总量。
+                    continue
                 elif mount.startswith("/mnt/@remote"):
                     # 远程挂载（云盘 fuse.ugvmnt 等）：不显示、不计入存储统计
                     continue
@@ -1208,7 +1211,9 @@ class Session(StorageTools, FileTransfers):
                 ui = parsed.get("ups_info") or {}
                 info["ups_brand"] = str(ui.get("supplier") or "").strip()
                 info["ups_model"] = str(ui.get("product_mode") or "").strip()
-                info["ups_battery"] = str(ui.get("battery_capacity") or "").strip()
+                # A numeric zero is a valid (empty) battery, not a missing sample.
+                battery = ui.get("battery_capacity")
+                info["ups_battery"] = "" if battery is None else str(battery).strip()
                 try:
                     est = int(ui.get("estimate_supply_time") or 0)
                 except (TypeError, ValueError):
@@ -1908,12 +1913,12 @@ class Session(StorageTools, FileTransfers):
                     free_loops.append(tok)
 
             # --- /overlay 剩余空间（镜像文件存放处）---
-            overlay_free = ""
             try:
-                ov = await self._sudo_capture("df -h /overlay 2>/dev/null | awk 'NR==2{print $4}'")
-                overlay_free = ov.strip()
-            except Exception:  # noqa: BLE001
-                pass
+                space = await self.snapshot_space()
+            except (RuntimeError, asyncio.TimeoutError):
+                # A missing /overlay should not hide existing snapshots or
+                # prevent creating images on another independent filesystem.
+                space = {"overlay_free": "未知", "overlay_free_bytes": None, "overlay_limit_bytes": None}
 
             return {
                 "ok": True,
@@ -1921,7 +1926,7 @@ class Session(StorageTools, FileTransfers):
                 "snaps": snaps,
                 "used_loops": used_loops,
                 "free_loops": free_loops,
-                "overlay_free": overlay_free,
+                **space,
                 "msg": "",
             }
         except asyncio.TimeoutError:

@@ -7,7 +7,7 @@ const h=new Module(harnessPath,module);h.filename=harnessPath;h.paths=Module._no
 h._compile(fs.readFileSync(harnessPath,'utf8').replace('main().catch(error => { console.error(error); process.exitCode = 1; });','module.exports={fixture,chromium,output,setBrowser:b=>browser=b};'),harnessPath);
 const {fixture,chromium,output,setBrowser}=h.exports;
 const report={scope:'Production frontend regression; all NAS/native requests intercepted offline',cases:[]};
-const lvm=(vg='vg_a')=>({ok:true,vgs:[{name:vg,free:'100G',lvs:[{name:'data',size:'1T'}]}],snaps:[{vg,name:'older-snap',origin:'other',size:'9G',origin_mounted:false}],free_loops:['/dev/loop9'],overlay_free:'100G'});
+const lvm=(vg='vg_a')=>({ok:true,vgs:[{name:vg,free:'100G',lvs:[{name:'data',size:'1T'}]}],snaps:[{vg,name:'older-snap',origin:'other',size:'9G',origin_mounted:false}],free_loops:['/dev/loop9'],overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
 const volumes=[{num:'1',mount:'/volume1',short:'volume1',health:'ok',data:{pct:40},unalloc_h:'20G',used:'40G',size:'100G',use_pct:'40%',balance:{state:'none'}}];
 const vol=(services=['alpha.service','beta.service'])=>({ok:true,complete:true,scan_id:'scan-a',scanned_at:Date.now()/1000,mount:'/volume1',mounts:['/volume1','/volume2'],total:services.length,services:services.map(unit=>({unit,count:1})),sessions:[],loose:[],containers:[],nfs:{exports:[],active:false}});
 const json=(route,data)=>route.fulfill({json:{ok:true,data}});
@@ -19,6 +19,7 @@ async function setup(){
   if(!/^\/api\/(lvm|snapshot|btrfs|volume)\//.test(p))return r.fallback();
   const entry={method:r.request().method(),path:p,query:Object.fromEntries(u.searchParams)};f.calls.push(entry);
   if(f.handlers[p])return f.handlers[p](r,u,entry);
+  if(p==='/api/lvm/space')return json(r,{ok:true,overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
   if(p==='/api/lvm/info')return json(r,lvm(u.searchParams.get('sid')==='fixture-b'?'vg_b':'vg_a'));
   const {sid,unit,action}=entry.query;
   if(p==='/api/volume/occupants')return json(r,{...vol(),device:'253:1',recovery:[...(recovery.get(sid)||[])]});
@@ -48,6 +49,128 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
 (async()=>{
  fs.mkdirSync(output,{recursive:true});const browser=await chromium.launch({headless:true,executablePath:process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});setBrowser(browser);
  try{
+  const low = {ok:true,overlay_free:'8.90 GiB',overlay_limit_bytes:Math.floor(6.9*1024**3)};
+  await test('Snapshot entry warns early and fits the available system space',async f=>{
+   const p=f.page;
+   f.handlers['/api/lvm/space']=r=>json(r,low);
+   f.handlers['/api/lvm/info']=r=>json(r,{...lvm(),...low});
+   await p.locator('[data-module=snapshot]').click();await p.locator('#snap-entry-space').waitFor();
+   assert.match(await p.innerText('#snap-entry-space'),/系统盘空间不足.*6G/);
+   await p.click('#tool-detect');await p.selectOption('#snap-vg','vg_a');await p.selectOption('#snap-lv','data');
+   assert.equal(await p.inputValue('#snap-size'),'6G');assert(await p.isEnabled('#snap-create'));
+   await screenshot(f,'low-overlay');
+   await p.fill('#snap-size','7G');assert(await p.isDisabled('#snap-create'));
+   await p.fill('#snap-img','/volume2/snap.img');assert(await p.isEnabled('#snap-create'));
+   assert.equal(await p.inputValue('#snap-size'),'7G');assert(await p.isHidden('#snap-space-hint'));
+   await p.fill('#snap-img','/overlay/snap.img');assert(await p.isDisabled('#snap-create'));
+   await selectSession(f,'fixture-b');assert.equal(await p.locator('#snap-space-hint').count(),0);
+   await selectSession(f,'fixture-a');assert(await p.isDisabled('#snap-create'));
+   assert.equal(await p.inputValue('#snap-size'),'7G');await p.fill('#snap-size','6G');assert(await p.isEnabled('#snap-create'));
+  });
+  await test('A full overlay cannot create a snapshot but an alternate path is allowed',async f=>{
+   f.handlers['/api/lvm/info']=r=>json(r,{...lvm(),overlay_free:'0 GiB',overlay_limit_bytes:0});
+   await prepareCreate(f);const p=f.page;
+   assert.equal(await p.inputValue('#snap-size'),'');assert(await p.isDisabled('#snap-create'));
+   await p.fill('#snap-img','/volume2/snap.img');assert.equal(await p.inputValue('#snap-size'),'9G');assert(await p.isEnabled('#snap-create'));
+   await p.fill('#snap-img','/overlay/snap.img');assert(await p.isDisabled('#snap-create'));
+   assert(!f.calls.some(x=>x.path==='/api/snapshot/create'));
+  });
+  await test('Late opening space reply cannot overwrite a newer probe',async f=>{
+   const gate=deferred(),seen=deferred();
+   f.handlers['/api/lvm/space']=async r=>{seen.resolve();await gate.promise;return json(r,low);};
+   await prepareCreate(f);await seen.promise;await f.page.fill('#snap-size','17G');
+   gate.resolve();await f.page.waitForTimeout(150);
+   assert.equal(await f.page.inputValue('#snap-size'),'17G');assert(await f.page.isHidden('#snap-space-hint'));
+  });
+  await test('Space check follows the visible session and refreshes defaults only',async f=>{
+   const p=f.page,seen=deferred(),gate=deferred();let count=0;
+   f.handlers['/api/lvm/space']=async(r,u)=>{
+    if(u.searchParams.get('sid')==='fixture-b') return json(r,{ok:false,msg:'missing overlay'});
+    if(++count===1){seen.resolve();await gate.promise;}
+    return json(r,low);
+   };
+   await p.locator('[data-module=snapshot]').click();await seen.promise;
+   await selectSession(f,'fixture-b');await p.locator('[data-module=snapshot]').click();
+   await p.getByText(/无法读取 \/overlay/).waitFor();gate.resolve();await p.waitForTimeout(100);
+   assert.doesNotMatch(await p.innerText('#tool-body'),/8.90 GiB/);
+   await selectSession(f,'fixture-a');await p.getByText(/8.90 GiB/).waitFor();
+   await p.click('#tool-detect');await p.selectOption('#snap-vg','vg_a');await p.selectOption('#snap-lv','data');
+   assert.equal(await p.inputValue('#snap-size'),'9G');
+   await p.click('#tool-back');await p.locator('[data-module=snapshot]').click();
+   await p.waitForFunction(()=>document.querySelector('#snap-size')?.value==='6G');
+   assert.equal(await p.innerText('#snap-free'),'8.90 GiB');assert.equal(await p.inputValue('#snap-lv'),'data');
+   await p.fill('#snap-size','4G');await p.click('#tool-back');await p.locator('[data-module=snapshot]').click();
+   await p.waitForTimeout(100);assert.equal(await p.inputValue('#snap-size'),'4G');
+  });
+  await test('Unreadable space blocks the default path; sub-GiB limits round down',async f=>{
+   const p=f.page;
+   f.handlers['/api/lvm/info']=r=>json(r,{...lvm(),overlay_free:'未知',overlay_limit_bytes:null});
+   await prepareCreate(f);await p.fill('#snap-size','1G');assert(await p.isDisabled('#snap-create'));
+   await p.fill('#snap-img','/other/snap.img');assert(await p.isEnabled('#snap-create'));
+   const gate=deferred(),seen=deferred();
+   f.handlers['/api/lvm/info']=async r=>{seen.resolve();await gate.promise;return json(r,{...lvm(),overlay_free:'2.89 GiB',overlay_limit_bytes:Math.floor(.89*1024**3)});};
+   await p.click('#tool-detect');await seen.promise;
+   assert(await p.isDisabled('#snap-create'));assert(await p.isDisabled('#snap-vg'));gate.resolve();
+   await p.selectOption('#snap-vg','vg_a');await p.selectOption('#snap-lv','data');
+   assert.equal(await p.inputValue('#snap-size'),'0.8G');assert(await p.isEnabled('#snap-create'));
+   await p.fill('#snap-size','0.9G');assert(await p.isDisabled('#snap-create'));
+  });
+  await test('Delayed overview cannot rewind a newer balance status or lose other volumes',async f=>{
+   const p=f.page,gate=deferred(),seen=deferred();await enter(f,'btrfs');
+   f.handlers['/api/btrfs/overview']=async r=>{seen.resolve();await gate.promise;return json(r,{ok:true,volumes:[volumes[0],{...volumes[0],mount:'/volume2',num:'2'}]});};
+   await p.click('#tool-detect');await seen.promise;
+   await p.click('#btrfs-status-btn');await p.locator('.bf-prog-txt').filter({hasText:'20%'}).waitFor();
+   gate.resolve();await p.locator('.bf-vol-card[data-mount="/volume2"]').waitFor();
+   assert.match(await p.innerText('#btrfs-progress'),/平衡中 20%/);
+   assert.equal(await p.locator('.bf-prog-row').count(),2);
+   f.handlers['/api/btrfs/overview']=r=>json(r,{ok:true,volumes:[{...volumes[0],mount:'/volume2',num:'2'}]});
+   await p.click('#tool-detect');await p.locator('.bf-vol-card[data-mount="/volume1"]').waitFor({state:'detached'});
+   assert.equal(await p.locator('#btrfs-start').count(),0,'A disappeared mount cannot stay selected');
+   await p.click('.bf-vol-card[data-mount="/volume2"]');await p.locator('#btrfs-start').waitFor();
+   return {freshStatus:true,otherVolume:true,retiredTarget:true};
+  });
+  for(const mode of ['switch','reconnect','remove'])await test(`Balance completion in flight: ${mode}`,async f=>{
+   const p=f.page,gate=deferred(),seen=deferred();await enter(f,'btrfs');
+   f.handlers['/api/btrfs/balance/status']=async r=>{seen.resolve();await gate.promise;return json(r,{ok:true,state:'done',relocated:37,chunks:49});};
+   const response=p.waitForResponse(r=>r.url().includes('/api/btrfs/balance/status?'));
+   await p.click('#btrfs-status-btn');await seen.promise;
+   if(mode==='reconnect'){
+    await p.evaluate(()=>window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{sid:'fixture-a',status:'connected',toolToken:'fresh-balance'}}})));
+    await p.locator('.bf-prog-txt').filter({hasText:'无任务'}).waitFor();
+   }else{
+    await selectSession(f,'fixture-b');await enter(f,'btrfs');
+    if(mode==='remove')await p.evaluate(()=>Tool.drop('fixture-a'));
+   }
+   gate.resolve();await (await response).finished();await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.doesNotMatch(await p.innerText('#tool-body'),/已完成|37 \/ 49/);
+   if(mode!=='reconnect'){
+    await selectSession(f,'fixture-a');
+    if(mode==='switch')assert.match(await p.innerText('#btrfs-progress'),/已完成.*37 \/ 49/);
+    else assert.equal(await p.innerText('#tool-title'),'工具列表');
+   }
+   return {mode};
+  });
+  await test('Progressive balance at zero remains active until completion is confirmed',async f=>{
+   const p=f.page, running={ok:true,state:'running',progress:{done:0,total:861,pct:0},text:"Balance on '/volume1' is running\n0 out of about 861 chunks balanced (4597 considered), 100% left"};
+   f.handlers['/api/btrfs/overview']=r=>json(r,{ok:true,volumes:[{...volumes[0],balance:running}]});
+   f.handlers['/api/btrfs/balance/status']=r=>json(r,running);
+   await enter(f,'btrfs');await p.click('#btrfs-prog');await p.click('#btrfs-prog-go');
+   await p.waitForFunction(()=>document.querySelector('#tool-log').textContent.includes('balance 已启动'));
+   const status=p.waitForResponse(r=>r.url().includes('/api/btrfs/balance/status?'));
+   await p.click('#btrfs-status-btn');await (await status).finished();
+   await p.locator('.bf-prog-txt').filter({hasText:'861'}).waitFor();
+   assert(await p.isHidden('#btrfs-result'));assert(await p.isHidden('#btrfs-volume-info'));
+   assert.doesNotMatch(await p.innerText('#tool-body'),/Balance on|chunks balanced|balance 运行中|fixture started|fixture.log/);
+   assert.match(await p.innerText('#btrfs-progress'),/平衡中 0%.*861/);
+   assert.equal(f.calls.filter(x=>x.path==='/api/btrfs/balance/start').length,1);
+   await screenshot(f,'balance-active');
+   f.handlers['/api/btrfs/balance/status']=r=>json(r,{...running,progress:{done:130,total:861,pct:15}});
+   await p.click('#btrfs-status-btn');await p.locator('.bf-prog-txt').filter({hasText:'15%'}).waitFor();
+   await selectSession(f,'fixture-b');assert.equal(await p.locator('#btrfs-progress').count(),0);
+   await selectSession(f,'fixture-a');assert.match(await p.innerText('#btrfs-progress'),/平衡中 15%/);
+   assert(await p.isHidden('#btrfs-result'));
+   assert.doesNotMatch(await p.innerText('#tool-body'),/Balance on|chunks balanced/);
+  });
   await test('UI-01 failed service remains failed',async f=>{
    f.handlers['/api/volume/occupants']=r=>json(r,vol(['alpha.service']));
    f.handlers['/api/volume/service']=r=>json(r,{ok:false,msg:'fixture: Permission denied'});

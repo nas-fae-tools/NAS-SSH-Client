@@ -412,7 +412,7 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.43" if UI_PREVIEW else "NAS-SSH-Client"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.44" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2022,6 +2022,14 @@ async def api_device_info(request: web.Request) -> web.Response:
     return json_ok(result)
 
 
+async def api_lvm_space(request: web.Request) -> web.Response:
+    """Check system disk headroom without running the full LVM probe."""
+    session = get_session(request.query.get("sid", ""))
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
+    return json_tool(await session.snapshot_space())
+
+
 async def api_lvm_info(request: web.Request) -> web.Response:
     """探测远端 LVM 拓扑，供前端选择给哪个 LV 创建快照。"""
     sid = request.query.get("sid", "")
@@ -2945,7 +2953,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.43",
+                "auto_check_enabled": False, "current_version": "2.44",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -3009,6 +3017,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/smart", api_smart_check)
     app.router.add_get("/api/device/info", api_device_info)
     app.router.add_get("/api/version", api_version)  # v1.59 左上角版本号（读 EXE 版本资源）
+    app.router.add_get("/api/lvm/space", api_lvm_space)
     app.router.add_get("/api/lvm/info", api_lvm_info)
     app.router.add_post("/api/snapshot/create", api_snapshot_create)
     app.router.add_post("/api/snapshot/delete", api_snapshot_delete)

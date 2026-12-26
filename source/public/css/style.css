@@ -346,7 +346,6 @@ body.saved-reordering, body.saved-reordering * { cursor: grabbing !important; us
 :is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .tab { background: var(--panel-2); color: var(--muted); }
 :is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .tab.active { background: var(--panel-solid); color: var(--text); }
 :is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .dev-card { background: var(--panel-2); }
-:is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .dev-bar { background: var(--panel-2); }
 :is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .dev-link:hover { color: #60a5fa; }
 :is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .sp-bar { background: var(--panel-2); }
 :is([data-theme="dark"],[data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="obsidian"]) .sftp-list { background: var(--panel-solid); }
@@ -713,14 +712,8 @@ button, input, select, textarea { font-family: inherit; }
 .dev-row { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; font-size: 13px; line-height: 1.5; }
 .dev-row .k { color: var(--muted); width: 84px; flex-shrink: 0; }
 .dev-row .v { font-weight: 500; word-break: break-all; flex: 1; cursor: text; user-select: text; -webkit-user-select: text; }
-.dev-memory { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .dev-link { color: var(--primary); text-decoration: underline; cursor: pointer; user-select: text; -webkit-user-select: text; }
 .dev-link:hover { color: #1d4ed8; }
-.dev-bar { height: 8px; border-radius: 999px; background: #e2e8f0; overflow: hidden; margin-top: 6px; }
-.dev-bar > span { display: block; height: 100%; background: var(--primary); }
-.dev-bar.warn > span { background: #f59e0b; }
-.dev-bar.crit > span { background: var(--danger); }
-.dev-usage-label { font-size: 12px; color: var(--muted); margin-top: 3px; }
 .dev-sub-title { font-size: 12px; font-weight: 600; color: var(--muted); margin: 4px 0 6px; }
 .dev-mount { font-size: 12px; padding: 4px 0; border-top: 1px dashed var(--tabs-bg); display: flex; flex-direction: column; gap: 2px; }
 .dev-mount .mp { font-weight: 500; word-break: break-all; overflow-wrap: anywhere; line-height: 1.4; }
@@ -1084,7 +1077,7 @@ button, input, select, textarea { font-family: inherit; }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) :is(.dev-card, .smart-disk, .tool-module-card, .bc-dev-card, .srv-item) {
   background: var(--panel-solid);
 }
-:is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) :is(.dev-bar, .sp-bar, .fld-check code, .tool-foot-hint code, .titlebar-ver) {
+:is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) :is(.sp-bar, .fld-check code, .tool-foot-hint code, .titlebar-ver) {
   background: var(--panel-2);
 }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .srv-tag:not(.srv-app):not(.srv-system):not(.srv-docker):not(.srv-synology) {
@@ -1161,7 +1154,6 @@ button, input, select, textarea { font-family: inherit; }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .btn-danger {
   background: var(--danger-bg) !important; color: var(--danger) !important; border-color: var(--danger) !important;
 }
-:is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) .dev-bar.warn > span { background: var(--warn); }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) :is(input, textarea, select) { accent-color: var(--primary); }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
 :is([data-theme="carbonfox"],[data-theme="kanagawa"],[data-theme="rosepine"],[data-theme="edge"],[data-theme="obsidian"],[data-theme="porcelain"],[data-theme="linen"],[data-theme="mist"],[data-theme="sage"]) :focus-visible:not(#update-download) { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -1279,6 +1271,20 @@ body.focus-workspace {
   --focus-rule: var(--border);
   font-size: 13px;
 }
+/* Companion colors for controls, separate from the terminal ANSI palette.
+   Blue: inspection, jade: health/transfer, violet: tasks, copper: storage. */
+body.focus-workspace { --ui-blue: #1956b6; --ui-jade: #006b62; --ui-violet: #6943b4; --ui-copper: #944608; }
+[data-theme="dark"] body.focus-workspace      { --ui-blue: #88c2ff; --ui-jade: #59d6c0; --ui-violet: #c1a6ff; --ui-copper: #ffb57a; }
+[data-theme="carbonfox"] body.focus-workspace { --ui-blue: #82b7ff; --ui-jade: #55d9c2; --ui-violet: #c7a2ff; --ui-copper: #ffb478; }
+[data-theme="kanagawa"] body.focus-workspace  { --ui-blue: #9fb9ec; --ui-jade: #87c9bd; --ui-violet: #c9ace0; --ui-copper: #ecb581; }
+[data-theme="rosepine"] body.focus-workspace  { --ui-blue: #a5c9fa; --ui-jade: #93d7ce; --ui-violet: #d7b3fa; --ui-copper: #f5afac; }
+[data-theme="obsidian"] body.focus-workspace  { --ui-blue: #8accf2; --ui-jade: #68dfbf; --ui-violet: #c4b5fd; --ui-copper: #ffc981; }
+[data-theme="edge"] body.focus-workspace      { --ui-blue: #325b98; --ui-jade: #086958; --ui-violet: #654592; --ui-copper: #904718; }
+[data-theme="porcelain"] body.focus-workspace { --ui-blue: #1254ae; --ui-jade: #006b6a; --ui-violet: #6346aa; --ui-copper: #90430c; }
+[data-theme="linen"] body.focus-workspace     { --ui-blue: #365678; --ui-jade: #215e4b; --ui-violet: #69456c; --ui-copper: #89451e; }
+[data-theme="mist"] body.focus-workspace      { --ui-blue: #305574; --ui-jade: #175e5c; --ui-violet: #604783; --ui-copper: #804624; }
+[data-theme="sage"] body.focus-workspace      { --ui-blue: #2b536f; --ui-jade: #165d4c; --ui-violet: #664483; --ui-copper: #804826; }
+
 /* Classic palettes need stronger contrast for small labels and filled buttons. */
 body.focus-workspace:where([data-theme=dark] > *) {
   --focus-accent: #85b9ff;
@@ -1432,6 +1438,48 @@ body.focus-workspace:where([data-theme=light] > *) {
 .focus-workspace .workspace-monitors { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .focus-workspace .workspace-monitors .btn { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; border-color: var(--focus-rule); }
 .focus-workspace .workspace-monitors svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+/* Keep the main action solid. Secondary actions get a softer tint and a
+   distinct icon so the same function is recognizable across skins. */
+#btn-services { --tone: var(--ui-blue); }
+#btn-smart { --tone: var(--ui-jade); }
+#btn-background-tasks, #btn-settings { --tone: var(--ui-violet); }
+.focus-workspace .workspace-monitors .btn svg,
+.focus-workspace .topbar .btn-icon svg { color: var(--tone, var(--focus-accent)); }
+.focus-workspace .workspace-monitors .btn {
+  color: var(--text);
+  background: color-mix(in srgb, var(--tone) 9%, var(--panel-solid));
+  border-color: color-mix(in srgb, var(--tone) 36%, var(--panel));
+}
+.focus-workspace .workspace-monitors .btn:enabled:hover {
+  background: color-mix(in srgb, var(--tone) 17%, var(--panel));
+  border-color: var(--tone);
+}
+.focus-workspace :is(.modal-foot, .pct-control, .fld) .btn:not(:where(.btn-primary,.btn-danger,.btn-warn,#update-download)) {
+  background: var(--focus-soft); border-color: var(--focus-line); color: var(--text);
+}
+.focus-workspace :is(.modal-foot, .pct-control, .fld) .btn:enabled:hover:not(:where(.btn-primary,.btn-danger,.btn-warn,#update-download)) {
+  background: var(--sel-bg); border-color: var(--focus-accent);
+}
+.focus-workspace :is(.fld, .tool-row, .sftp-path, .bf-ops-row, .bf-prog-ctl, .settings-row, .snap-headbar)
+  :is(input:not([type=checkbox],[type=radio],[type=range],[type=file]),textarea,select),
+.focus-workspace .topbar select.theme-select {
+  color: var(--text); background-color: var(--input-bg);
+  border-color: color-mix(in srgb, var(--focus-accent) 27%, var(--border));
+  caret-color: var(--focus-accent);
+}
+.focus-workspace :is(.topbar, .modal, .tool-row, .settings-row) select {
+  background-color: color-mix(in srgb, var(--focus-accent) 6%, var(--input-bg));
+  cursor: pointer;
+}
+.focus-workspace .topbar select.theme-select { background-color: var(--focus-soft); }
+.focus-workspace select option { background: var(--panel-solid); color: var(--text); }
+.focus-workspace select option:checked { background: var(--sel-bg); color: var(--text); font-weight: 600; }
+.focus-workspace select option:disabled { color: var(--muted); }
+.focus-workspace :is(.topbar, .modal, .tool-row, .settings-row, .sftp-path, .bf-ops-row) :is(input, textarea, select):enabled:is(:hover, :focus) {
+  border-color: var(--focus-accent);
+}
+.focus-workspace :is(.save-check, .sftp-view-toggle, .bf-ck):has(input:checked) { color: var(--ui-jade); }
+.focus-workspace .side-tab.on .side-tab-count { color: var(--ui-blue); }
 .focus-workspace .workspace-actions { display: flex; gap: 5px; align-items: center; flex-shrink: 0; margin-left: auto; }
 .focus-workspace .workspace-state { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 11px; margin-right: 7px; white-space: nowrap; }
 .focus-workspace .workspace-state .dot { width: 6px; height: 6px; }
@@ -1442,7 +1490,7 @@ body.focus-workspace:where([data-theme=light] > *) {
 .focus-workspace .terminal-tabbar { display: flex; align-items: center; flex-shrink: 0; min-width: 0; background: var(--panel); border-bottom: 1px solid var(--focus-line); }
 .focus-workspace .tabs { padding: 0 12px; gap: 5px; min-height: 40px; flex: 1; min-width: 0; border-bottom: 0; background: var(--panel); align-items: stretch; }
 .focus-workspace .tab { margin: 0; padding: 11px 10px 9px; font-size: 12px; font-weight: 400; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; font-family: inherit; }
-.focus-workspace .tabs .tab.active, .focus-workspace .tabs .tab.active:hover { background: transparent; border-bottom-color: var(--focus-accent); color: var(--text); }
+.focus-workspace .tabs .tab.active, .focus-workspace .tabs .tab.active:hover { background: var(--focus-soft); border-bottom-color: var(--focus-accent); color: var(--text); }
 .focus-workspace .tab .tdot { width: 6px; height: 6px; margin-right: 7px; }
 .focus-workspace .terminal-pane { border: 0; background: var(--term-bg); }
 .focus-workspace .terminal-pane > .pane-head { background: var(--term-bg); color: var(--term-fg); border: 0; padding: 9px 14px; min-height: 34px; flex-wrap: nowrap; font-weight: 400; font-size: 11px; opacity: .78; }
@@ -1485,20 +1533,14 @@ body.focus-workspace:where([data-theme=light] > *) {
 .focus-workspace .sftp-foot { font-size: 11px; padding: 8px 15px; }
 .focus-workspace .device-info { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 10px; background: var(--panel); }
 .focus-workspace .dev-card { border: 1px solid var(--focus-rule); border-radius: 7px; padding: 12px; margin: 0; background: var(--panel); flex-shrink: 0; }
-.focus-workspace .dev-memory { border-color: var(--focus-rule); }
 .focus-workspace .dev-row { gap: 10px; padding: 4px 0; font-size: 12px; }
 .focus-workspace .dev-row .k { width: 72px; }
 .focus-workspace .dev-row .v { font-weight: 400; word-break: normal; overflow-wrap: anywhere; }
 .focus-workspace .dev-row:has([data-key="model"]) .v { font-weight: 500; }
 .focus-workspace .dev-sub-title { color: var(--text); font-weight: 500; margin-bottom: 10px; }
-.focus-workspace .dev-bar { height: 4px; background: var(--hover); }
-.focus-workspace .dev-bar > span { background: var(--focus-accent); }
-.focus-workspace .dev-bar.warn > span { background: var(--warn); }
-.focus-workspace .dev-bar.crit > span { background: var(--danger); }
 .focus-workspace .dev-mount { padding: 8px 0; border-top: 0; }
 .focus-workspace .dev-mount .mp { font-weight: 400; }
 .focus-workspace .dev-mount .fs { font-size: 11px; padding: 1px 4px; }
-.focus-workspace .dev-usage-label { font-size: 11px; margin-top: 6px; }
 .focus-workspace .tool-module-card { background: var(--panel); border-color: var(--focus-rule); border-radius: 7px; box-shadow: none; }
 .focus-workspace .workspace-statusbar { flex-shrink: 0; min-height: 29px; padding: 6px 13px; display: flex; gap: 15px; align-items: center; justify-content: space-between; background: var(--panel); border-top: 1px solid var(--focus-line); color: var(--muted); font-size: 11px; }
 .focus-workspace .workspace-statusbar .status-bar { gap: 16px; justify-content: flex-start; }

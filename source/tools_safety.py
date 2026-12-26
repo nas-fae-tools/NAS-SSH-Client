@@ -21,6 +21,11 @@ _context = contextvars.ContextVar("nas_tool_connection", default=None)
 _busy = {}
 q = shlex.quote
 
+_GIB = 1024**3
+_SNAPSHOT_METADATA = _GIB
+_SYSTEM_RESERVE = _GIB
+_OTHER_RESERVE = 256 * 1024**2
+
 
 def _without_home_warning(value):
     """Strip only an SSH startup prefix and its matching bash diagnostics."""
@@ -285,6 +290,19 @@ class StorageTools:
         await self._tool_run("rm -- " + q(img_path))
         await self._tool_run("rm -f -- " + q(self._owner_path(vg_name, snap_name)))
 
+    async def _snapshot_available(self, directory):
+        lines = (await self._tool_run("df -B1 --output=avail " + q(directory))).strip().splitlines()
+        if len(lines) != 2 or not re.fullmatch(r"-?[0-9]+", lines[1].strip()):
+            raise RuntimeError("无法确认镜像目录可用空间，请重新探测或更换路径")
+        return max(0, int(lines[1]))
+
+    @tool_operation()
+    async def snapshot_space(self):
+        free = await self._snapshot_available("/overlay")
+        return {"ok": True, "overlay_free": f"{free / _GIB:.2f} GiB",
+                "overlay_free_bytes": free,
+                "overlay_limit_bytes": max(0, free - _SNAPSHOT_METADATA - _SYSTEM_RESERVE)}
+
     @tool_operation(mutating=True, timeout=180)
     async def snapshot_create(self, vg_name, lv_name, snap_size, img_path="/overlay/snap.img", snap_name=""):
         snap_name = snap_name or lv_name + "-snap"
@@ -312,9 +330,15 @@ class StorageTools:
                 raise RuntimeError("镜像位于目标卷组上，禁止建立循环依赖")
         if fs.get("fstype") not in ("ext4", "xfs"):
             raise RuntimeError("镜像底层文件系统不支持本工具的可靠空间预留，请使用独立 ext4/xfs 文件系统")
-        size = math.ceil(float(snap_size[:-1]) * 1024**3) + 1024**3
-        df = (await self._tool_run("df -B1 --output=avail " + q(parent))).splitlines()
-        if len(df) < 2 or int(df[-1].strip()) < size + 256 * 1024**2:
+        # Recheck the resolved target immediately before allocation. Never shrink
+        # a user's explicit request silently if free space changed after probing.
+        size = math.ceil(float(snap_size[:-1]) * _GIB) + _SNAPSHOT_METADATA
+        system = (fs.get("target") in ("/", "/overlay") or parent == "/overlay"
+                  or parent.startswith("/overlay/"))
+        free = await self._snapshot_available(parent)
+        if free < size + (_SYSTEM_RESERVE if system else _OTHER_RESERVE):
+            if system:
+                raise RuntimeError("系统盘空间不足，需额外预留 1 GiB 镜像元数据和 1 GiB 系统空间。请调小快照容量或更换镜像路径。")
             raise RuntimeError("镜像所在文件系统空间不足（含 1GiB 元数据及 256MiB 保留空间）")
         image = img_path
         for i in range(1000):
@@ -473,12 +497,18 @@ class StorageTools:
         text = (text or "").strip()
         if rc in (0, 1) and re.fullmatch(r"No balance found on .+", text, re.I):
             return {"ok": True, "state": "none", "text": text}
-        if rc == 0 and re.search(r"Balance on .+ is (running|paused)", text, re.I):
+        # btrfs-progs also returns 1 for an active/paused balance. Accept
+        # only its status line and optional progress, never unrelated errors.
+        status = re.fullmatch(
+            r"Balance on (?:'[^'\r\n]+'|/\S+) is (running|paused)(?:, (?:cancel|pause) requested)?"
+            r"(?:\s+(\d+)\s+out of about\s+(\d+)\s+chunks balanced(?:\s+\(\d+ considered\))?,?\s+"
+            r"(-?\d+|-?nan|-?inf)%\s*left)?", text, re.I)
+        if rc in (0, 1) and status:
             progress = None
-            m = re.search(r"(\d+)\s+out of about\s+(\d+)\s+chunks balanced.*?(\d+)%\s*left", text, re.S | re.I)
-            if m:
-                progress = {"done": int(m[1]), "total": int(m[2]), "pct": max(0, min(100, 100 - int(m[3])))}
-            return {"ok": True, "state": "paused" if "paused" in text.lower() else "running", "progress": progress, "text": text}
+            if status[2] and int(status[3]) > 0 and status[4].lstrip("-").isdigit():
+                progress = {"done": int(status[2]), "total": int(status[3]),
+                            "pct": max(0, min(100, 100 - int(status[4])))}
+            return {"ok": True, "state": status[1].lower(), "progress": progress, "text": text}
         return {"ok": False, "state": "unknown", "msg": "无法确认 balance 状态：" + text[-1000:], "text": text[-1000:]}
 
     @staticmethod
@@ -543,7 +573,7 @@ class StorageTools:
 
     async def _balance_query(self, mount):
         res = await self._sudo_run("LC_ALL=C btrfs balance status " + q(mount))
-        return self._balance_state(res.returncode, _without_home_warning(res.stdout) + _without_home_warning(res.stderr))
+        return self._balance_state(res.returncode, _without_home_warning(res.stdout) + "\n" + _without_home_warning(res.stderr))
 
     @tool_operation(mutating=True)
     async def btrfs_balance_start(self, mount, dusage, musage=False, full=False):

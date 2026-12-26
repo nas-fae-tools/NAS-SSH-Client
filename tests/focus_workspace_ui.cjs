@@ -175,6 +175,7 @@ async function fixture(options = {}) {
         case 'GET /api/sessions': return fulfill(clone(sessions));
         case 'GET /api/update/status': return fulfill(clone(update));
         case 'POST /api/update/check': return fulfill(clone(update));
+        case 'GET /api/lvm/space': return fulfill({ok:true, overlay_free:'100 GiB', overlay_limit_bytes:98 * 1024**3});
         case 'GET /api/device/info': {
           const data = { ...deviceFor(url.searchParams.get('sid')), ...deviceOverrides };
           if (!holdDevice) return fulfill(data);
@@ -955,7 +956,11 @@ async function main() {
       await visible(page, '#body-device'); await hidden(page, '#body-sftp'); await hidden(page, '#body-tool');
       await page.locator('#device-info .dev-card').first().waitFor();
       assert.match(await page.locator('#device-info').innerText(), /DXP8800 Plus/);
-      assert.match(await page.locator('.dev-resources').innerText(), /Intel Core i5[\s\S]*12 %[\s\S]*4.20 GB \/ 15.40 GB/);
+      assert.deepEqual(await page.locator('.dev-resources .dev-pct').allTextContents(), ['12%', '27%']);
+      assert.equal(await page.locator('[data-key="cpu"]').textContent(), 'Intel Core i5');
+      assert.equal(await page.locator('.dev-cpu-spec').textContent(), '10 核 / 12 线程');
+      assert.equal(await page.locator('.dev-memory-spec').textContent(), '已用 / 总计');
+      assert.equal(await page.locator('.dev-memory-sizes').textContent(), '4.20 GB / 15.40 GB');
       assert.equal(await page.locator('.dev-ups').innerText(), 'UPS\n连接状态\n未连接');
       // A device refresh can replace the cards between separate protocol calls.
       // Wait for a complete visible render and capture all rectangles atomically.
@@ -971,13 +976,14 @@ async function main() {
       for (const state of [
         { ups_available: false, expected: '未检测到 UPS 支持' },
         { ups_detected_not_enabled: true, ups_brand: 'APC', ups_model: 'BX650', expected: '检测到 UPS（未启用）' },
-        { ups_connected: true, ups_source: 'usb', ups_brand: 'APC', ups_model: 'BX650', ups_battery: '85', ups_runtime_min: 75, expected: '约 1 小时 15 分钟' },
+        { ups_connected: true, ups_source: 'usb', ups_brand: 'APC', ups_model: 'BX650', ups_battery: '85', ups_runtime_min: 75, expected: '已连接' },
       ]) {
         const { expected, ...data } = state;
         f.setDevice(data); await page.click('#device-refresh');
         await page.waitForFunction(text => document.querySelector('.dev-ups').textContent.includes(text), expected);
         assert.equal(await page.locator('[data-key="ups-hint"]').count(), 0);
-        if (data.ups_connected) assert.match(await page.locator('.dev-ups').innerText(), /USB 直连[\s\S]*APC[\s\S]*BX650[\s\S]*85 %/);
+        const rows = await page.locator('.dev-ups .dev-row').allTextContents();
+        assert.deepEqual(rows, ['连接状态' + expected, ...(data.ups_model ? ['型号' + data.ups_model] : [])]);
       }
       f.setDevice({}); await page.click('#device-refresh');
       await page.waitForFunction(() => document.querySelector('[data-key="ups-status"]')?.textContent === '未连接');
@@ -1167,7 +1173,8 @@ async function main() {
           return {accent, ink, hover, buttons, sid:window.__currentSid,
             accents:[css('.titlebar-logo').color, css('.side-tab.on').borderTopColor, css('#tabs .tab.active').borderBottomColor,
               css('#tab-device').borderTopColor, css('#f-auto-sudo').accentColor],
-            cpu:css('[data-key="cpu-usage"]').color, ok:color('var(--focus-success)'), card:css('.dev-resources').backgroundColor};
+            cpu:css('[data-key="cpu-usage"] .dev-arc').stroke, ok:color('var(--focus-success)'),
+            percent:css('[data-key="cpu-usage"] .dev-pct').color, card:css('.dev-resources').backgroundColor};
         });
         const {accent,ink,hover,buttons} = result;
         assert.equal(result.sid, 'fixture-a');
@@ -1176,7 +1183,8 @@ async function main() {
         for (const button of buttons) assert.deepEqual([button.bg,button.fg,button.border], [accent,ink,accent], `${theme}/${button.id}`);
         for (const c of result.accents) assert.equal(c, accent, `${theme} workspace focus`);
         assert.equal(result.cpu,result.ok);
-        assert(contrast(result.cpu,result.card)>=4.5,`${theme} CPU label ${result.cpu} on ${result.card}`);
+        assert(contrast(result.cpu,result.card)>=3,`${theme} CPU ring ${result.cpu} on ${result.card}`);
+        assert(contrast(result.percent,result.card)>=4.5,`${theme} CPU label ${result.percent} on ${result.card}`);
         assert(contrast(ink,accent)>=4.5 && contrast(ink,hover)>=4.5, `${theme} button contrast`);
         scenario.palettes[theme] = {accent, ink, hover, buttons:buttons.length};
         await page.screenshot({path:path.join(output,`actions-${theme}.png`),clip:{x:0,y:0,width:1420,height:165}});

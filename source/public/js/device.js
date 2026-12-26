@@ -48,20 +48,23 @@ const DeviceInfo = (() => {
   }
 
   function fmtSize(n) {
+    if (n === 0) return "0 B";
     if (!n || n < 0) return "-";
     if (n < 1024) return n + " B";
     if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
     if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
     return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
   }
-  function pct(used, total) {
-    if (!total) return 0;
-    return Math.min(100, Math.round((used / total) * 100));
+  function usage(used, total) {
+    if (!Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0) return null;
+    return Math.min(100, used / total * 100);
   }
-  function barClass(p) {
-    if (p >= 90) return "crit";
-    if (p >= 75) return "warn";
-    return "";
+
+  // Accept numeric readings and NUT values like "9.5 %". Missing samples are
+  // unknown, not empty batteries or idle CPUs.
+  function percentReading(value) {
+    const match = /^(\d+(?:\.\d+)?)\s*[%％]?$/.exec(String(value ?? "").trim());
+    return match && Number(match[1]) <= 100 ? Number(match[1]) : null;
   }
   function escapeHtml(s) {
     if (s == null) return "";
@@ -83,20 +86,58 @@ const DeviceInfo = (() => {
     return m;
   }
 
-  function renderMounts(title, mounts) {
-    if (!mounts || mounts.length === 0) return "";
-    let html = `<div class="dev-sub-title">${escapeHtml(title)}</div>`;
+  function usageRing(width, key = "") {
+    const cpu = key === "cpu-usage";
+    const title = cpu ? "CPU 利用率" : "内存占用率";
+    const shown = width === null ? null : Number(width.toFixed(cpu ? 1 : 0));
+    const level = shown >= 90 ? "crit" : shown >= 75 ? "warn" : "";
+    const label = shown === null ? "—" : !cpu && width > 0 && width < 1 ? "&lt;1%" : `${shown}%`;
+
+    // A round linecap makes tiny allocations visible. Omit the arc for zero,
+    // and draw a continuous circle at 100% so the two ends never overlap.
+    const arc = width > 0 ? `<circle class="dev-arc" cx="24" cy="24" r="21.5" pathLength="100"
+      ${width < 100 ? `stroke-dasharray="${width} 100"` : ""}/>` : "";
+    return `<div class="dev-ring ${level}"${key ? ` data-key="${key}" title="${title}"` : ""}><svg viewBox="0 0 48 48" aria-hidden="true">
+      <circle cx="24" cy="24" r="21.5"/>${arc}</svg><span class="dev-pct">${label}</span></div>`;
+  }
+
+  // Only static glyphs belong here; device strings are inserted as text.
+  const icons = {
+    device: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 12h18M7 7.5h.1m3.4 0h.1M7 16.5h.1m3.4 0h.1M16 7.5h1m-1 9h1"/>',
+    cpu: '<rect x="5" y="5" width="14" height="14" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+    memory: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v3m4-3v3m4-3v3m4-3v3M6 18v2m4-2v2m4-2v2m4-2v2"/>',
+    ups: '<rect x="1.5" y="5" width="18" height="14" rx="2.5"/><path d="M22.5 10v4M12 8l-4 4h5l-4 4"/>',
+    storage: '<ellipse cx="12" cy="6" rx="8.2" ry="3.4"/><path d="M3.8 6v12c0 4.5 16.4 4.5 16.4 0V6M3.8 12c0 4.5 16.4 4.5 16.4 0"/>',
+    disk: '<rect x="5" y="3" width="14" height="18" rx="3"/><path d="M5 14h14m-10 4h.1m3 0h.1"/>',
+    upgrade: '<path d="M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  };
+  function deviceIcon(key) {
+    return `<svg class="dev-icon" viewBox="0 0 24 24" aria-hidden="true">${icons[key]}</svg>`;
+  }
+  function heading(icon, title, spec = "") {
+    const badge = spec ? `<span class="dev-${icon}-spec">${escapeHtml(spec)}</span>` : "";
+    return `<div class="dev-sub-title">${deviceIcon(icon)}${escapeHtml(title)}${badge}</div>`;
+  }
+
+  function capacityPair(used, total) {
+    return `<strong>${escapeHtml(used)}</strong> / <span>${escapeHtml(total)}</span>`;
+  }
+
+  function renderMounts(title, mounts, icon) {
+    let html = heading(icon, title);
     html += '<div class="dev-mount-list">';
     mounts.forEach((m) => {
-      const mp = pct(m.used, m.total);
+      const ring = usageRing(usage(m.used, m.total));
       const name = displayName(m.mount);
       const fs = m.fstype ? String(m.fstype).toLowerCase() : "";
       const fsTag = fs ? `<span class="fs">${escapeHtml(fs)}</span>` : "";
-      html += `<div class="dev-mount">` +
-        `<div class="mp">${escapeHtml(name)}${fsTag}</div>` +
-        `<div class="ms">${fmtSize(m.used)} / ${fmtSize(m.total)} · ${mp}%</div>` +
-        `<div class="dev-bar ${barClass(mp)}"><span style="width:${mp}%"></span></div>` +
-        `</div>`;
+      html += `<div class="dev-mount">
+        <div>
+          <div class="mp">${escapeHtml(name)}${fsTag}</div>
+          <div class="ms dev-capacity">${capacityPair(fmtSize(m.used), fmtSize(m.total))}</div>
+        </div>
+        ${ring}
+      </div>`;
     });
     html += '</div>';
     return html;
@@ -105,13 +146,19 @@ const DeviceInfo = (() => {
   function render(d) {
     const cpuCores = d.cpu_cores ? `${d.cpu_cores} 核` : "";
     const cpuThreads = d.cpu_threads && d.cpu_threads !== d.cpu_cores ? `${d.cpu_threads} 线程` : "";
-    const cpu = [d.cpu_model, [cpuCores, cpuThreads].filter(Boolean).join("/")].filter(Boolean).join(" ") || "-";
-    const memP = pct(d.mem_used, d.mem_total);
+    const cpuSpec = [cpuCores, cpuThreads].filter(Boolean).join(" / ");
+    const cpuModel = String(d.cpu_model || "").replace(/\((?:R|TM)\)/gi, "").replace(/\s+/g, " ").trim();
+    const fullCpu = escapeHtml([d.cpu_model, cpuSpec].filter(Boolean).join(" ") || "—");
+    const cpuUsage = percentReading(d.cpu_usage);
+    const memory = usage(d.mem_used, d.mem_total);
+    const used = memory === null ? "—" : fmtSize(d.mem_used);
+    const total = Number.isFinite(d.mem_total) && d.mem_total > 0 ? fmtSize(d.mem_total) : "—";
+    const memoryText = total === "—" ? "—" : `${used} / ${total}`;
     const uglink = d.uglink || "";
     const uglinkDisabled = d.uglink_disabled;
 
     // 关键修复：每个可填充字段用 data-key 唯一标识，避免按 card 索引错位
-    let html = '<div class="dev-card">';
+    let html = '<div class="dev-card dev-identity">' + heading("device", "基本信息");
     html += '<div class="dev-row"><span class="k">SN</span><span class="v" data-key="sn"></span></div>';
     // uglink 移到 SN 下方第一栏
     if (uglink) {
@@ -133,7 +180,7 @@ const DeviceInfo = (() => {
     if (hasMcu && d.mcu_version === 13) {
       html += `<section class="mcu-upgrade-card" aria-label="MCU 固件更新">
         <div class="mcu-upgrade-heading">
-          <span class="mcu-upgrade-icon" aria-hidden="true">↑</span>
+          <span class="mcu-upgrade-icon" aria-hidden="true">${deviceIcon("upgrade")}</span>
           <div class="mcu-upgrade-details">
             <strong>MCU 固件更新</strong>
             <div class="mcu-upgrade-versions">
@@ -151,54 +198,48 @@ const DeviceInfo = (() => {
       </section>`;
     }
 
-    html += '<div class="dev-card dev-resources">';
-    html += '<div class="dev-sub-title">CPU 与内存</div>';
-    html += '<div class="dev-row"><span class="k">CPU</span><span class="v" data-key="cpu"></span></div>';
-    // v2.12: CPU 实时利用率（/proc/stat 双采样差值）
-    html += '<div class="dev-row"><span class="k">CPU 利用率</span><span class="v" data-key="cpu-usage"></span></div>';
-    html += '<div class="dev-memory">';
-    html += `<div class="dev-row"><span class="k">内存用量</span><span class="v">${fmtSize(d.mem_used)} / ${fmtSize(d.mem_total)}</span></div>`;
-    html += `<div class="dev-bar ${barClass(memP)}"><span style="width:${memP}%"></span></div>`;
-    html += `<div class="dev-usage-label">占用 ${memP}%</div>`;
-    html += '</div>';
-    html += '</div>';
+    html += `<div class="dev-card dev-resources" role="group" aria-label="CPU 与内存">
+      <div class="dev-metric">
+        <div data-copy-label="处理器" data-copy-value="${fullCpu}" title="${fullCpu}">
+          ${heading("cpu", "处理器", cpuSpec)}
+          <div data-key="cpu"></div>
+        </div>
+        ${usageRing(cpuUsage, "cpu-usage")}
+      </div>
+      <div class="dev-metric">
+        <div>
+          ${heading("memory", "内存", "已用 / 总计")}
+          <div class="dev-memory-sizes dev-capacity" data-copy-label="内存用量" data-copy-value="${memoryText}">${capacityPair(used, total)}</div>
+        </div>
+        ${usageRing(memory, "mem-usage")}
+      </div>
+    </div>`;
 
-    // v1.43: UPS 状态卡片（绿联 /etc/nut/ups_server.json / upsc 采集，见后端 get_device_info）
-    html += '<div class="dev-card dev-ups">';
-    html += '<div class="dev-sub-title">UPS</div>';
-    if (d.ups_available === false) {
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-na">未检测到 UPS 支持（系统无 NUT 组件）</span></div>';
-    } else if (d.ups_connected) {
-      const srcMap = { usb: "USB 直连", snmp: "SNMP 网络", network: "网络（NUT 主机）", nut: "NUT 服务" };
-      const src = srcMap[d.ups_source] || d.ups_source || "";
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:var(--focus-success)"></span></div>';
-      html += '<div class="dev-row"><span class="k">连接方式</span><span class="v" data-key="ups-src"></span></div>';
-      html += '<div class="dev-row"><span class="k">品牌</span><span class="v" data-key="ups-brand"></span></div>';
+    const connected = d.ups_available !== false && d.ups_connected;
+    const detected = d.ups_available !== false && !connected && d.ups_detected_not_enabled;
+    const status = d.ups_available === false ? "未检测到 UPS 支持" : connected ? "已连接"
+      : detected ? "检测到 UPS（未启用）" : "未连接";
+    const battery = connected ? percentReading(d.ups_battery) : null;
+    html += `<div class="dev-card dev-ups">
+      ${heading("ups", "UPS")}
+      <div class="dev-row"><span class="k">连接状态</span><span class="v ${connected ? "online" : detected ? "inactive" : ""}" data-key="ups-status">${status}</span></div>`;
+    if (connected || detected) {
       html += '<div class="dev-row"><span class="k">型号</span><span class="v" data-key="ups-model"></span></div>';
-      if (d.ups_battery) {
-        html += '<div class="dev-row"><span class="k">电池电量</span><span class="v" data-key="ups-batt"></span></div>';
-      }
-      if (d.ups_runtime_min != null && d.ups_runtime_min > 0) {
-        html += '<div class="dev-row"><span class="k">预估供电</span><span class="v" data-key="ups-rt"></span></div>';
-      }
-    } else if (d.ups_detected_not_enabled) {
-      // v1.72: nut-scanner 兜底——UPS 物理在位但 UGOS「安全-UPS」未启用/状态未同步
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:var(--focus-warning)"></span></div>';
-      html += '<div class="dev-row"><span class="k">品牌</span><span class="v" data-key="ups-brand"></span></div>';
-      html += '<div class="dev-row"><span class="k">型号</span><span class="v" data-key="ups-model"></span></div>';
-    } else {
-      html += '<div class="dev-row"><span class="k">连接状态</span><span class="v" data-key="ups-status" style="color:var(--muted)"></span></div>';
+    }
+    if (battery !== null && battery < 10) {
+      html += `<div class="dev-row"><span class="k">电池电量</span><span class="v" data-key="ups-batt">${battery}%</span></div>`;
     }
     html += '</div>';
 
     // 存储空间（优先显示）
-    if (d.disk_storage_mounts && d.disk_storage_mounts.length) {
-      html += '<div class="dev-card">' + renderMounts("存储空间", d.disk_storage_mounts) + '</div>';
+    const storage = (d.disk_storage_mounts || []).filter(m => !/^\/mnt\/@ugvault(?:\/|$)/.test(m.mount));
+    if (storage.length) {
+      html += '<div class="dev-card dev-disks">' + renderMounts("存储空间", storage, "storage") + '</div>';
     }
 
     // 系统盘
     if (d.disk_system_mounts && d.disk_system_mounts.length) {
-      html += '<div class="dev-card">' + renderMounts("系统盘", d.disk_system_mounts) + '</div>';
+      html += '<div class="dev-card dev-disks">' + renderMounts("系统盘", d.disk_system_mounts, "disk") + '</div>';
     }
 
     // Build offscreen first. Keep unchanged cards, their selection and their
@@ -225,38 +266,8 @@ const DeviceInfo = (() => {
         content.querySelector('.mcu-upgrade-copy').addEventListener('click', copyMcuUpgradeCommand);
       }
     }
-    set('cpu', cpu);
-    // v2.12: CPU 利用率着色（阈值与负载条一致：≥75% 预警、≥90% 危险）
-    const cuEl = content.querySelector('[data-key="cpu-usage"]');
-    if (cuEl) {
-      if (d.cpu_usage === "" || d.cpu_usage == null) {
-        cuEl.textContent = "-";
-      } else {
-        cuEl.textContent = d.cpu_usage + " %";
-        cuEl.style.color = d.cpu_usage >= 90 ? "var(--focus-error)" : (d.cpu_usage >= 75 ? "var(--focus-warning)" : "var(--focus-success)");
-      }
-    }
-
-    // v1.43: UPS 字段填充
-    if (d.ups_available !== false && d.ups_connected) {
-      const srcMap = { usb: "USB 直连", snmp: "SNMP 网络", network: "网络（NUT 主机）", nut: "NUT 服务" };
-      set('ups-status', '已连接');
-      set('ups-src', srcMap[d.ups_source] || d.ups_source || '-');
-      set('ups-brand', d.ups_brand || '-');
-      set('ups-model', d.ups_model || '-');
-      if (d.ups_battery) set('ups-batt', String(d.ups_battery) + (String(d.ups_battery).includes("%") ? "" : " %"));
-      if (d.ups_runtime_min != null && d.ups_runtime_min > 0) {
-        set('ups-rt', d.ups_runtime_min >= 60
-          ? `约 ${Math.floor(d.ups_runtime_min / 60)} 小时 ${d.ups_runtime_min % 60} 分钟`
-          : `约 ${d.ups_runtime_min} 分钟`);
-      }
-    } else if (d.ups_detected_not_enabled) {
-      set('ups-status', '检测到 UPS（未启用）');
-      set('ups-brand', d.ups_brand || '-');
-      set('ups-model', d.ups_model || '-');
-    } else if (d.ups_available !== false) {
-      set('ups-status', '未连接');
-    }
+    set('cpu', cpuModel || '—');
+    set('ups-model', d.ups_model || '-');
 
     if (uglink) {
       const link = content.querySelector("#uglink-jump");
@@ -310,21 +321,22 @@ const DeviceInfo = (() => {
     tip._timer = setTimeout(() => { tip.style.opacity = "0"; }, 1400);
   }
   function getFieldLabel(el) {
+    if (el.dataset.copyLabel) return el.dataset.copyLabel;
     const row = el.closest(".dev-row");
     if (row) {
       const k = row.querySelector(".k");
       if (k) return k.textContent.trim();
     }
+    if (el.closest(".dev-ring")) return "占用率";
     if (el.closest(".dev-mount")) return "挂载点";
-    if (el.closest(".dev-usage-label")) return "占用率";
     return "内容";
   }
 
   box.addEventListener("dblclick", (e) => {
-    const target = e.target.closest(".dev-row .v, .dev-link, .dev-mount .mp, .dev-mount .ms, .dev-usage-label");
+    const target = e.target.closest(".dev-row .v, .dev-link, .dev-mount .mp, .dev-mount .ms, .dev-ring, [data-copy-label]");
     if (!target) return;
     e.preventDefault();
-    const text = target.textContent.trim();
+    const text = target.dataset.copyValue || target.textContent.trim();
     if (!text) return;
     copyToClipboard(text);
     showCopyTip(getFieldLabel(target));
