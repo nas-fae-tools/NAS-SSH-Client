@@ -62,7 +62,7 @@ body {
 .mcu-upgrade-icon .dev-icon { stroke: currentColor; }
 .dev-cpu-spec {
   padding: 0 5px; border-radius: 4px; font-size: 11px; line-height: 17px; font-weight: 500;
-  color: var(--ui-blue); background: color-mix(in srgb, var(--ui-blue) 13%, transparent);
+  color: var(--focus-ui-blue); background: color-mix(in srgb, var(--focus-ui-blue) 13%, transparent);
 }
 .dev-memory-spec { font-size: 11px; font-weight: 400; color: var(--tools-muted); }
 .dev-metric [data-key="cpu"] { font-weight: 500; line-height: 18px; overflow-wrap: anywhere; }
@@ -102,10 +102,10 @@ body {
 #sftp-pane .tool-module-card:hover { background: var(--tools-hover); border-color: var(--tools-field-line); }
 #sftp-pane .tm-icon { display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex-shrink: 0; border: 1px solid var(--tools-icon-line); border-radius: 7px; background: var(--tools-icon); color: var(--tools-icon-ink); }
 #sftp-pane .tm-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-#sftp-pane [data-module="snapshot"], #btrfs-info-btn, #sftp-up, #device-refresh, #tool-detect { --tone: var(--ui-blue); }
-#sftp-pane [data-module="btrfs"], #btrfs-start, #sftp-down, #btdu-install { --tone: var(--ui-jade); }
-#sftp-pane [data-module="volscan"], #btrfs-prog, #sftp-mkdir { --tone: var(--ui-violet); }
-#sftp-pane [data-module="recovery"], #btrfs-cancel, #sftp-stop { --tone: var(--ui-copper); }
+#sftp-pane [data-module="snapshot"], #btrfs-info-btn, #sftp-up, #device-refresh, #tool-detect { --tone: var(--focus-ui-blue); }
+#sftp-pane [data-module="btrfs"], #btrfs-start, #sftp-down, #btdu-install { --tone: var(--focus-ui-jade); }
+#sftp-pane [data-module="volscan"], #btrfs-prog, #sftp-mkdir { --tone: var(--focus-ui-violet); }
+#sftp-pane [data-module="recovery"], #btrfs-cancel, #sftp-stop { --tone: var(--focus-ui-copper); }
 #sftp-pane [data-module="btdu"], #btrfs-status-btn, #sftp-refresh { --tone: var(--tools-accent); }
 #sftp-pane [data-module="wake"] { --tone: var(--focus-success); }
 #btrfs-full { --tone: var(--focus-warning); }
@@ -138,7 +138,7 @@ body {
 #tool-detect svg { vertical-align: middle; margin-right: 6px; }
 #sftp-pane .bf-prog-box { background: var(--tools-card); border-color: var(--tools-card-line); }
 #sftp-pane .bf-prog-bar { background: var(--tools-card-line); background: color-mix(in srgb, var(--tools-text) 21%, var(--tools-card)); }
-#sftp-pane .bf-prog-fill { background: var(--ui-jade); }
+#sftp-pane .bf-prog-fill { background: var(--focus-ui-jade); }
 #sftp-pane .bf-prog-txt { font-variant-numeric: tabular-nums; }
 #sftp-pane .bf-vol-card.sel { background: var(--tools-tab); border-color: var(--tools-accent); box-shadow: none; }
 #sftp-pane :is(#btrfs-result, #btrfs-volume-info):empty { display: none; }

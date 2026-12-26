@@ -1273,17 +1273,17 @@ body.focus-workspace {
 }
 /* Companion colors for controls, separate from the terminal ANSI palette.
    Blue: inspection, jade: health/transfer, violet: tasks, copper: storage. */
-body.focus-workspace { --ui-blue: #1956b6; --ui-jade: #006b62; --ui-violet: #6943b4; --ui-copper: #944608; }
-[data-theme="dark"] body.focus-workspace      { --ui-blue: #88c2ff; --ui-jade: #59d6c0; --ui-violet: #c1a6ff; --ui-copper: #ffb57a; }
-[data-theme="carbonfox"] body.focus-workspace { --ui-blue: #82b7ff; --ui-jade: #55d9c2; --ui-violet: #c7a2ff; --ui-copper: #ffb478; }
-[data-theme="kanagawa"] body.focus-workspace  { --ui-blue: #9fb9ec; --ui-jade: #87c9bd; --ui-violet: #c9ace0; --ui-copper: #ecb581; }
-[data-theme="rosepine"] body.focus-workspace  { --ui-blue: #a5c9fa; --ui-jade: #93d7ce; --ui-violet: #d7b3fa; --ui-copper: #f5afac; }
-[data-theme="obsidian"] body.focus-workspace  { --ui-blue: #8accf2; --ui-jade: #68dfbf; --ui-violet: #c4b5fd; --ui-copper: #ffc981; }
-[data-theme="edge"] body.focus-workspace      { --ui-blue: #325b98; --ui-jade: #086958; --ui-violet: #654592; --ui-copper: #904718; }
-[data-theme="porcelain"] body.focus-workspace { --ui-blue: #1254ae; --ui-jade: #006b6a; --ui-violet: #6346aa; --ui-copper: #90430c; }
-[data-theme="linen"] body.focus-workspace     { --ui-blue: #365678; --ui-jade: #215e4b; --ui-violet: #69456c; --ui-copper: #89451e; }
-[data-theme="mist"] body.focus-workspace      { --ui-blue: #305574; --ui-jade: #175e5c; --ui-violet: #604783; --ui-copper: #804624; }
-[data-theme="sage"] body.focus-workspace      { --ui-blue: #2b536f; --ui-jade: #165d4c; --ui-violet: #664483; --ui-copper: #804826; }
+body.focus-workspace { --focus-ui-blue: #1956b6; --focus-ui-jade: #006b62; --focus-ui-violet: #6943b4; --focus-ui-copper: #944608; }
+body.focus-workspace:where([data-theme="dark"] > *)      { --focus-ui-blue: #88c2ff; --focus-ui-jade: #59d6c0; --focus-ui-violet: #c1a6ff; --focus-ui-copper: #ffb57a; }
+body.focus-workspace:where([data-theme="carbonfox"] > *) { --focus-ui-blue: #82b7ff; --focus-ui-jade: #55d9c2; --focus-ui-violet: #c7a2ff; --focus-ui-copper: #ffb478; }
+body.focus-workspace:where([data-theme="kanagawa"] > *)  { --focus-ui-blue: #9fb9ec; --focus-ui-jade: #87c9bd; --focus-ui-violet: #c9ace0; --focus-ui-copper: #ecb581; }
+body.focus-workspace:where([data-theme="rosepine"] > *)  { --focus-ui-blue: #a5c9fa; --focus-ui-jade: #93d7ce; --focus-ui-violet: #d7b3fa; --focus-ui-copper: #f5afac; }
+body.focus-workspace:where([data-theme="obsidian"] > *)  { --focus-ui-blue: #8accf2; --focus-ui-jade: #68dfbf; --focus-ui-violet: #c4b5fd; --focus-ui-copper: #ffc981; }
+body.focus-workspace:where([data-theme="edge"] > *)      { --focus-ui-blue: #325b98; --focus-ui-jade: #086958; --focus-ui-violet: #654592; --focus-ui-copper: #904718; }
+body.focus-workspace:where([data-theme="porcelain"] > *) { --focus-ui-blue: #1254ae; --focus-ui-jade: #006b6a; --focus-ui-violet: #6346aa; --focus-ui-copper: #90430c; }
+body.focus-workspace:where([data-theme="linen"] > *)     { --focus-ui-blue: #365678; --focus-ui-jade: #215e4b; --focus-ui-violet: #69456c; --focus-ui-copper: #89451e; }
+body.focus-workspace:where([data-theme="mist"] > *)      { --focus-ui-blue: #305574; --focus-ui-jade: #175e5c; --focus-ui-violet: #604783; --focus-ui-copper: #804624; }
+body.focus-workspace:where([data-theme="sage"] > *)      { --focus-ui-blue: #2b536f; --focus-ui-jade: #165d4c; --focus-ui-violet: #664483; --focus-ui-copper: #804826; }
 
 /* Classic palettes need stronger contrast for small labels and filled buttons. */
 body.focus-workspace:where([data-theme=dark] > *) {
@@ -1440,24 +1440,24 @@ body.focus-workspace:where([data-theme=light] > *) {
 .focus-workspace .workspace-monitors svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 /* Keep the main action solid. Secondary actions get a softer tint and a
    distinct icon so the same function is recognizable across skins. */
-#btn-services { --tone: var(--ui-blue); }
-#btn-smart { --tone: var(--ui-jade); }
-#btn-background-tasks, #btn-settings { --tone: var(--ui-violet); }
+.focus-workspace #btn-services { --focus-tone: var(--focus-ui-blue); }
+.focus-workspace #btn-smart { --focus-tone: var(--focus-ui-jade); }
+.focus-workspace #btn-background-tasks, .focus-workspace #btn-settings { --focus-tone: var(--focus-ui-violet); }
 .focus-workspace .workspace-monitors .btn svg,
-.focus-workspace .topbar .btn-icon svg { color: var(--tone, var(--focus-accent)); }
+.focus-workspace .topbar .btn-icon svg { color: var(--focus-tone, var(--focus-accent)); }
 .focus-workspace .workspace-monitors .btn {
   color: var(--text);
-  background: color-mix(in srgb, var(--tone) 9%, var(--panel-solid));
-  border-color: color-mix(in srgb, var(--tone) 36%, var(--panel));
+  background: color-mix(in srgb, var(--focus-tone) 9%, var(--panel-solid));
+  border-color: color-mix(in srgb, var(--focus-tone) 36%, var(--panel));
 }
 .focus-workspace .workspace-monitors .btn:enabled:hover {
-  background: color-mix(in srgb, var(--tone) 17%, var(--panel));
-  border-color: var(--tone);
+  background: color-mix(in srgb, var(--focus-tone) 17%, var(--panel));
+  border-color: var(--focus-tone);
 }
-.focus-workspace :is(.modal-foot, .pct-control, .fld) .btn:not(:where(.btn-primary,.btn-danger,.btn-warn,#update-download)) {
+.focus-workspace :is(.modal-foot, .pct-control, .fld) .btn:not(:where(.btn-primary,.btn-danger,.btn-warn)):not(:where(#update-download)) {
   background: var(--focus-soft); border-color: var(--focus-line); color: var(--text);
 }
-.focus-workspace :is(.modal-foot, .pct-control, .fld) .btn:enabled:hover:not(:where(.btn-primary,.btn-danger,.btn-warn,#update-download)) {
+.focus-workspace :is(.modal-foot, .pct-control, .fld) .btn:enabled:hover:not(:where(.btn-primary,.btn-danger,.btn-warn)):not(:where(#update-download)) {
   background: var(--sel-bg); border-color: var(--focus-accent);
 }
 .focus-workspace :is(.fld, .tool-row, .sftp-path, .bf-ops-row, .bf-prog-ctl, .settings-row, .snap-headbar)
@@ -1478,8 +1478,8 @@ body.focus-workspace:where([data-theme=light] > *) {
 .focus-workspace :is(.topbar, .modal, .tool-row, .settings-row, .sftp-path, .bf-ops-row) :is(input, textarea, select):enabled:is(:hover, :focus) {
   border-color: var(--focus-accent);
 }
-.focus-workspace :is(.save-check, .sftp-view-toggle, .bf-ck):has(input:checked) { color: var(--ui-jade); }
-.focus-workspace .side-tab.on .side-tab-count { color: var(--ui-blue); }
+.focus-workspace :is(.save-check, .sftp-view-toggle, .bf-ck):has(input:checked) { color: var(--focus-ui-jade); }
+.focus-workspace .side-tab.on .side-tab-count { color: var(--focus-ui-blue); }
 .focus-workspace .workspace-actions { display: flex; gap: 5px; align-items: center; flex-shrink: 0; margin-left: auto; }
 .focus-workspace .workspace-state { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 11px; margin-right: 7px; white-space: nowrap; }
 .focus-workspace .workspace-state .dot { width: 6px; height: 6px; }
