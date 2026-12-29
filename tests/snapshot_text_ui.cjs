@@ -116,6 +116,7 @@ async function main() {
       await p.locator('#snap-regex').click(); await search('ERROR',3);
     });
     const clickNpp = async () => {
+      await p.locator('.snap-export-actions summary').click();
       await Promise.all([p.waitForResponse('**/api/termsnap/npp-open'),p.locator('#snap-npp').click()]);
     };
     await check('connection boundaries are distinct and searchable', async () => {

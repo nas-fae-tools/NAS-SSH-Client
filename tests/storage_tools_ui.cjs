@@ -7,8 +7,8 @@ const h=new Module(harnessPath,module);h.filename=harnessPath;h.paths=Module._no
 h._compile(fs.readFileSync(harnessPath,'utf8').replace('main().catch(error => { console.error(error); process.exitCode = 1; });','module.exports={fixture,chromium,output,setBrowser:b=>browser=b};'),harnessPath);
 const {fixture,chromium,output,setBrowser}=h.exports;
 const report={scope:'Production frontend regression; all NAS/native requests intercepted offline',cases:[]};
-const lvm=(vg='vg_a')=>({ok:true,vgs:[{name:vg,free:'100G',lvs:[{name:'data',size:'1T'}]}],snaps:[{vg,name:'older-snap',origin:'other',size:'9G',origin_mounted:false}],free_loops:['/dev/loop9'],overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
-const volumes=[{num:'1',mount:'/volume1',short:'volume1',health:'ok',data:{pct:40},unalloc_h:'20G',used:'40G',size:'100G',use_pct:'40%',balance:{state:'none'}}];
+const lvm=(vg='vg_a')=>({ok:true,vgs:[{name:vg,free:'100G',lvs:[{name:'data',size:'1T'}]}],snaps:[{vg,name:'older-snap',lv_uuid:'original',data_percent:'0.00',origin:'other',size:'9G',origin_mounted:false}],free_loops:['/dev/loop9'],overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
+const volumes=[{device:'/dev/dm-1',num:'1',mount:'/volume1',short:'volume1',health:'ok',data:{pct:40},unalloc_h:'20G',used:'40G',size:'100G',use_pct:'40%',balance:{state:'none'}}];
 const vol=(services=['alpha.service','beta.service'])=>({ok:true,complete:true,scan_id:'scan-a',scanned_at:Date.now()/1000,mount:'/volume1',mounts:['/volume1','/volume2'],total:services.length,services:services.map(unit=>({unit,count:1})),sessions:[],loose:[],containers:[],nfs:{exports:[],active:false}});
 const json=(route,data)=>route.fulfill({json:{ok:true,data}});
 async function setup(){
@@ -20,6 +20,7 @@ async function setup(){
   const entry={method:r.request().method(),path:p,query:Object.fromEntries(u.searchParams)};f.calls.push(entry);
   if(f.handlers[p])return f.handlers[p](r,u,entry);
   if(p==='/api/lvm/space')return json(r,{ok:true,overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
+  if(p==='/api/lvm/usage')return json(r,{snaps:lvm(u.searchParams.get('sid')==='fixture-b'?'vg_b':'vg_a').snaps});
   if(p==='/api/lvm/info')return json(r,lvm(u.searchParams.get('sid')==='fixture-b'?'vg_b':'vg_a'));
   const {sid,unit,action}=entry.query;
   if(p==='/api/volume/occupants')return json(r,{...vol(),device:'253:1',recovery:[...(recovery.get(sid)||[])]});
@@ -29,17 +30,17 @@ async function setup(){
    recovery.set(sid,rows);return json(r,{ok:true,msg:'fixture action succeeded'});
   }
   if(['/api/btrfs/scan','/api/btrfs/overview','/api/btrfs/balance/overview'].includes(p))return json(r,{ok:true,volumes});
-  if(p==='/api/btrfs/balance/status')return json(r,{ok:true,state:'running',progress:{pct:20,done:2,total:10},text:'Balance is running'});
+  if(p==='/api/btrfs/balance/status')return json(r,{ok:true,task_id:'test-job',state:'running',progress:{pct:20,done:2,total:10},text:'Balance is running'});
   if(p==='/api/snapshot/restore/progress')return json(r,{status:'none'});
   if(p.startsWith('/api/snapshot/'))return json(r,{ok:true,msg:'fixture operation succeeded'});
-  if(p==='/api/btrfs/balance/start')return json(r,{ok:true,msg:'fixture started',log:'/tmp/fixture.log'});
+  if(p==='/api/btrfs/balance/start')return json(r,{ok:true,task_id:'test-job',msg:'fixture started',log:'/tmp/fixture.log'});
   if(p==='/api/btrfs/info')return json(r,{ok:true,mount:'/volume1',data:{size_h:'90G',used_h:'45G',pct:50},warnings:[]});
   return json(r,{ok:true,msg:'fixture'});
  });
  await selectSession(f,'fixture-a');return f;
 }
 async function selectSession(f,s){await f.page.locator(`.session-item[data-sid="${s}"] .name`).click();await f.page.locator('#tab-tool').click();}
-async function enter(f,m){const p=f.page;if(await p.locator('#tool-back').isVisible())await p.locator('#tool-back').click();await p.locator(`[data-module="${m}"]`).click();await p.locator('#tool-detect').click();await p.locator(m==='snapshot'?'#snap-size':m==='volscan'?'#volscan-mount':'#btrfs-health').waitFor();if(m==='btrfs'){await p.locator('.bf-vol-card').first().click();await p.locator('#btrfs-dusage').waitFor();}}
+async function enter(f,m){const p=f.page;if(await p.locator('#tool-back').isVisible())await p.locator('#tool-back').click();await p.locator(`[data-module="${m}"]`).click();await p.locator('#tool-detect:visible').click();await p.locator(m==='snapshot'?'#snap-size':m==='volscan'?'#volscan-mount':'#btrfs-health').waitFor();if(m==='btrfs'){await p.locator('.bf-vol-card').first().click();await p.locator('#btrfs-dusage').waitFor();}}
 async function prepareCreate(f){await enter(f,'snapshot');await f.page.selectOption('#snap-vg','vg_a');await f.page.selectOption('#snap-lv','data');}
 async function stopAll(f){await f.page.locator('#volscan-stopall').click();await f.page.locator('#volscan-stopall-go').click();}
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};}
@@ -49,6 +50,58 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
 (async()=>{
  fs.mkdirSync(output,{recursive:true});const browser=await chromium.launch({headless:true,executablePath:process.env.EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});setBrowser(browser);
  try{
+  await test('Long service lists keep review and confirmation within reach',async f=>{
+   const p=f.page;
+   await p.setViewportSize({width:1280,height:760});
+   const services=Array.from({length:20},(_,i)=>`media_index_worker_${i+1}.service`);
+   f.handlers['/api/volume/occupants']=r=>json(r,{...vol([...services,'ctl_serv.service']),nfs:{active:true,exports:['/volume1/nfs']}});
+   await enter(f,'volscan');await p.mouse.move(5,5);
+   const inView=sel=>p.locator(sel).evaluate(el=>{
+    const box=el.getBoundingClientRect(),area=document.getElementById('tool-body').getBoundingClientRect();
+    return box.height>0 && box.top>=area.top && box.bottom<=area.bottom && box.right<=area.right;
+   });
+   const pane=p.locator('#sftp-pane'),review='#volscan-stopall',confirm='#volscan-stopall-go';
+   for(const width of [320,232]){
+    await pane.evaluate((el,w)=>el.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
+    assert(await inView(review));assert.match(await p.innerText(review),/21 项/);
+    assert.equal(await p.isVisible('.vol-candidates .vol-items'),false);
+    if(width===320)await screenshot(f,'volume-compact');
+    await p.click('.vol-candidates summary');assert(await inView(review));
+    assert(await p.locator('.vol-candidates .vol-items').evaluate(el=>el.scrollHeight>el.clientHeight));
+    await p.click(review);assert(await inView(confirm));assert(await inView('#volscan-stopall-cancel'));
+    const list=p.locator('#volscan-stopall-banner ul');assert.equal(await list.locator('li').count(),21);
+    assert.doesNotMatch(await list.innerText(),/ctl_serv/);assert.match(await list.innerText(),/NFS/);
+    assert(await list.evaluate(el=>el.scrollHeight>el.clientHeight));assert(await p.isHidden(review));
+    if(width===320)await screenshot(f,'volume-review');
+    await list.evaluate(el=>el.scrollTop=el.scrollHeight);assert(await inView(confirm));
+    await p.click('#volscan-stopall-cancel');await p.locator(review+':enabled').waitFor();
+    assert.equal(await p.locator(confirm).count(),0);
+   }
+   assert(!f.calls.some(x=>x.path==='/api/volume/service'));
+   return {actions:21, widths:[320,232]};
+  });
+  await test('Usage details toggle, refresh when reopened, and follow the selected volume',async f=>{
+   const p=f.page, button=p.locator('#btrfs-info-btn'),panel=p.locator('#btrfs-volume-info');
+   const warning='未分配空间较少；这不等于文件空间已满。';
+   const vols=[{...volumes[0],health:'advise',health_msg:warning},{...volumes[0],device:'/dev/dm-2',mount:'/volume2',num:'2'}];
+   f.handlers['/api/btrfs/overview']=r=>json(r,{ok:true,volumes:vols});
+   let reads=0;
+   f.handlers['/api/btrfs/info']=(r,u)=>json(r,{mount:u.searchParams.get('mount'),unalloc_h:`${++reads} MiB`,
+    data:{used_h:'293.61 GiB',size_h:'293.98 GiB',pct:99.9},metadata:{used_h:'2.40 GiB',size_h:'3 GiB',pct:80},warnings:[warning]});
+   await p.setViewportSize({width:1350,height:978});await enter(f,'btrfs');await p.fill('#btrfs-dusage','24');
+   const top=(await button.boundingBox()).y;
+   await button.click();await panel.getByText('1 MiB').waitFor();assert.equal(await button.getAttribute('aria-expanded'),'true');
+   assert.match(await button.innerText(),/收起详情/);assert.equal((await button.boundingBox()).y,top);
+   assert(!(await panel.innerText()).includes(warning));
+   await p.mouse.move(5,5);await screenshot(f,'usage-expanded');
+   await button.click();assert(await panel.isHidden());assert.equal(reads,1);assert.equal(await p.inputValue('#btrfs-dusage'),'24');
+   await p.mouse.move(5,5);await screenshot(f,'usage-collapsed');
+   await button.click();await panel.getByText('2 MiB').waitFor();await p.locator('.bf-vol-card').nth(1).click();
+   assert(await panel.isHidden());await button.click();await panel.getByText('3 MiB').waitFor();
+   assert.match(await panel.innerText(),/volume2/);assert.doesNotMatch(await panel.innerText(),/volume1/);
+   assert((await panel.innerText()).includes(warning));
+   return {reads};
+  });
   const low = {ok:true,overlay_free:'8.90 GiB',overlay_limit_bytes:Math.floor(6.9*1024**3)};
   await test('Snapshot entry warns early and fits the available system space',async f=>{
    const p=f.page;
@@ -115,6 +168,46 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    assert.equal(await p.inputValue('#snap-size'),'0.8G');assert(await p.isEnabled('#snap-create'));
    await p.fill('#snap-size','0.9G');assert(await p.isDisabled('#snap-create'));
   });
+  await test('COW tracks live lvs data, preserves the editor and invalidates full or replaced snapshots',async f=>{
+   const p=f.page, row=lvm().snaps[0], path='/api/lvm/usage';
+   let value='12.34',uuid='original';
+   f.handlers[path]=r=>json(r,{snaps:[{...row,lv_uuid:uuid,data_percent:value}]});
+   await prepareCreate(f);await p.fill('#snap-size','7G');
+   assert.equal(await p.innerText('.snap-cow'),'COW 0.00%');
+   await p.locator('.snap-cow',{hasText:'12.34%'}).waitFor({timeout:8500});
+   assert.equal(await p.inputValue('#snap-size'),'7G');assert.equal(await p.inputValue('#snap-vg'),'vg_a');
+   assert.equal(f.calls.filter(c=>c.path==='/api/lvm/info').length,1);
+   assert.equal(f.calls.filter(c=>c.path===path).length,1);
+   await p.locator('.tool-snaps').scrollIntoViewIfNeeded();await screenshot(f,'cow-live');
+   const read=async()=>{await p.click('#snap-usage-refresh');await p.locator('#snap-usage-refresh:enabled').waitFor();};
+   const normal=f.handlers[path];f.handlers[path]=r=>json(r,{ok:false,msg:'lvs unavailable'});await read();
+   assert.match(await p.innerText('#snap-usage-status'),/刷新失败/);assert.equal(await p.innerText('.snap-cow'),'COW 12.34%');
+   f.handlers[path]=normal;value=null;await read();assert.equal(await p.innerText('.snap-cow'),'COW —');
+   value='78.62';await read();await p.click('[data-action=snap-restore]');await p.locator('#snap-confirm').waitFor();
+   value='100.00';await read();assert(await p.isDisabled('[data-action=snap-restore]'));assert.equal(await p.locator('#snap-confirm').count(),0);
+   assert.match(await p.innerText('.tool-snap-table'),/COW 已满/);assert.doesNotMatch(await p.innerText('.tool-snap-table'),/已挂载/);
+   uuid='different';value='0.00';await read();assert(await p.isDisabled('[data-action=snap-delete]'));assert.match(await p.innerText('#snap-usage-status'),/重新探测/);
+  });
+  for(const mode of ['switch','reconnect','remove','tab','collapse'])await test(`Late COW read: ${mode}`,async f=>{
+   const p=f.page,gate=deferred(),seen=deferred(),path='/api/lvm/usage';await enter(f,'snapshot');
+   f.handlers[path]=async r=>{seen.resolve();await gate.promise;return json(r,{snaps:[{...lvm().snaps[0],data_percent:'91.37'}]});};
+   const response=p.waitForResponse(r=>r.url().includes(path+'?'));await p.click('#snap-usage-refresh');await seen.promise;
+   f.handlers[path]=r=>json(r,{snaps:[{...lvm().snaps[0],data_percent:'22.66'}]});
+   if(mode==='reconnect'){
+    await p.evaluate(()=>window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{sid:'fixture-a',status:'connected',toolToken:'cow-new'}}})));
+    await p.locator('.snap-cow').waitFor();
+   }else if(mode==='tab'){await p.click('#tab-device');}
+   else if(mode==='collapse'){await p.click('#btn-toggle-details');}
+   else {await selectSession(f,'fixture-b');assert.equal(await p.locator('.snap-cow').count(),0);await enter(f,'snapshot');if(mode==='remove')await p.evaluate(()=>Tool.drop('fixture-a'));}
+   gate.resolve();await (await response).finished();await p.waitForTimeout(100);
+   assert.doesNotMatch(await p.textContent('#tool-body'),/91.37/);
+   if(mode==='collapse'){assert.equal(f.calls.filter(x=>x.path===path).length,1);await p.click('#btn-toggle-details');await p.locator('.snap-cow',{hasText:'22.66'}).waitFor();}
+   if(mode==='tab'){await p.click('#tab-tool');await p.locator('.snap-cow',{hasText:'22.66'}).waitFor();}
+   if(mode==='switch'||mode==='remove'){
+    await selectSession(f,'fixture-a');if(mode==='switch')await p.locator('.snap-cow',{hasText:'22.66'}).waitFor();
+    else assert.equal(await p.innerText('#tool-title'),'工具列表');
+   }
+  });
   await test('Delayed overview cannot rewind a newer balance status or lose other volumes',async f=>{
    const p=f.page,gate=deferred(),seen=deferred();await enter(f,'btrfs');
    f.handlers['/api/btrfs/overview']=async r=>{seen.resolve();await gate.promise;return json(r,{ok:true,volumes:[volumes[0],{...volumes[0],mount:'/volume2',num:'2'}]});};
@@ -131,7 +224,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
   });
   for(const mode of ['switch','reconnect','remove'])await test(`Balance completion in flight: ${mode}`,async f=>{
    const p=f.page,gate=deferred(),seen=deferred();await enter(f,'btrfs');
-   f.handlers['/api/btrfs/balance/status']=async r=>{seen.resolve();await gate.promise;return json(r,{ok:true,state:'done',relocated:37,chunks:49});};
+   f.handlers['/api/btrfs/balance/status']=async r=>{seen.resolve();await gate.promise;return json(r,{ok:true,task_id:'test-job',state:'done',relocated:37,chunks:49});};
    const response=p.waitForResponse(r=>r.url().includes('/api/btrfs/balance/status?'));
    await p.click('#btrfs-status-btn');await seen.promise;
    if(mode==='reconnect'){
@@ -151,8 +244,8 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    return {mode};
   });
   await test('Progressive balance at zero remains active until completion is confirmed',async f=>{
-   const p=f.page, running={ok:true,state:'running',progress:{done:0,total:861,pct:0},text:"Balance on '/volume1' is running\n0 out of about 861 chunks balanced (4597 considered), 100% left"};
-   f.handlers['/api/btrfs/overview']=r=>json(r,{ok:true,volumes:[{...volumes[0],balance:running}]});
+   const p=f.page, running={ok:true,task_id:'test-job',state:'running',progress:{done:0,total:861,pct:0},text:"Balance on '/volume1' is running\n0 out of about 861 chunks balanced (4597 considered), 100% left"};
+   f.handlers['/api/btrfs/overview']=r=>json(r,{ok:true,volumes:[{...volumes[0],balance:f.calls.some(x=>x.path.endsWith('/start'))?running:volumes[0].balance}]});
    f.handlers['/api/btrfs/balance/status']=r=>json(r,running);
    await enter(f,'btrfs');await p.click('#btrfs-prog');await p.click('#btrfs-prog-go');
    await p.waitForFunction(()=>document.querySelector('#tool-log').textContent.includes('balance 已启动'));
@@ -191,6 +284,44 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    await f.page.locator('#volscan-startlast').click();await seen.promise;await selectSession(f,'fixture-b');await enter(f,'volscan');gate.resolve();await f.page.waitForTimeout(300);
    const starts=f.calls.filter(x=>x.path==='/api/volume/service'&&x.query.action==='start');assert.deepEqual(starts.map(x=>x.query.sid),['fixture-a','fixture-a']);return {actual:starts,expected:'Both restart requests must stay on fixture-a'};
   });
+  await test('Balance drafts are scoped to the volume and confirmation never survives navigation',async f=>{
+   const p=f.page, list=[{...volumes[0],device:'/dev/dm-1'},{...volumes[0],device:'/dev/dm-2',num:'2',mount:'/volume2'}];
+   f.handlers['/api/btrfs/overview']=r=>json(r,{ok:true,volumes:list});
+   await enter(f,'btrfs');await p.fill('#btrfs-dusage','32');await p.check('#btrfs-musage');
+   await p.click('#btrfs-prog');await p.fill('#btrfs-prog-start','13');await p.click('.bf-vol-card.sel');
+   assert.equal(await p.inputValue('#btrfs-prog-start'),'13');
+   await p.click('[data-mount="/volume2"]');assert.equal(await p.inputValue('#btrfs-dusage'),'10');
+   await p.click('[data-mount="/volume1"]');assert.equal(await p.inputValue('#btrfs-prog-start'),'13');
+   await p.click('#btrfs-single');assert(await p.isChecked('#btrfs-musage'));assert.equal(await p.inputValue('#btrfs-dusage'),'32');
+   const arm=async()=>{await p.click('#btrfs-ops summary');await p.click('#btrfs-full');assert.equal(await p.locator('#btrfs-full[data-armed]').count(),1)};
+   await arm();await selectSession(f,'fixture-b');await selectSession(f,'fixture-a');await arm();
+   await p.click('#tab-device');await p.click('#tab-tool');assert.equal(await p.locator('#btrfs-full[data-armed]').count(),0);
+   await p.click('#btrfs-full');await p.click('#tool-back');await p.click('[data-module=btrfs]');await arm();
+   assert.equal(f.calls.filter(x=>x.path.endsWith('/start')).length,0);
+   await p.click('#btrfs-full');await p.waitForFunction(()=>document.querySelector('#tool-log').textContent.includes('balance 已启动'));
+   const starts=f.calls.filter(x=>x.path.endsWith('/start'));assert.equal(starts.length,1);assert.equal(starts[0].query.device,'/dev/dm-1');
+   return {confirmedOnce:true};
+  });
+  await test('Reject empty and fractional parameters, explicit zero is valid',async f=>{
+   const p=f.page;await enter(f,'btrfs');for(const value of ['','1.2','101','-1']){await p.fill('#btrfs-dusage',value);await p.click('#btrfs-start');assert(await p.innerText('#bf-invalid'));}
+   await p.click('#btrfs-prog');for(const [key,value] of [['start','3.9'],['end','15.1'],['step','1.9'],['step','0'],['step','101']]){
+     const selector='#btrfs-prog-'+key, before=await p.inputValue(selector);await p.fill(selector,value);await p.click('#btrfs-prog-go');assert(await p.innerText('#bf-invalid'));await p.fill(selector,before);
+   }
+   assert(!f.calls.some(x=>x.path.endsWith('/start')));await p.click('#btrfs-single');await p.fill('#btrfs-dusage','0');await p.click('#btrfs-start');
+   await p.waitForFunction(()=>document.querySelector('#tool-log').textContent.includes('balance 已启动'));assert.equal(f.calls.find(x=>x.path.endsWith('/start')).query.dusage,'0');return {zero:true};
+  });
+  await test('Early cancellation stays tracked and a replaced task cannot continue or be cancelled',async f=>{
+   const p=f.page;await enter(f,'btrfs');await p.click('#btrfs-prog');await p.click('#btrfs-prog-go');
+   await p.locator('#btrfs-cancel:enabled').waitFor();
+   f.handlers['/api/btrfs/balance/cancel']=r=>json(r,{ok:false,state:'starting',task_id:'test-job',msg:'任务尚在启动，未取消'});
+   await p.click('#btrfs-cancel');await p.click('#btrfs-cancel');await p.locator('#btrfs-result',{hasText:'未取消'}).waitFor();
+   assert.equal(f.calls.find(c=>c.path.endsWith('/cancel')).query.task_id,'test-job');
+   assert(await p.isDisabled('#btrfs-prog-go'));assert.equal(await p.locator('#btrfs-prog-stop').count(),0);
+   await p.click('#btrfs-status-btn');await p.locator('.bf-prog-txt',{hasText:'20%'}).waitFor();assert(await p.isEnabled('#btrfs-cancel'));
+   f.handlers['/api/btrfs/balance/status']=r=>json(r,{ok:true,state:'running',task_id:'new-job'});
+   await p.click('#btrfs-status-btn');await p.locator('#btrfs-result',{hasText:'任务身份改变'}).waitFor();
+   assert(await p.isDisabled('#btrfs-cancel'));assert(await p.isEnabled('#btrfs-status-btn'));assert.equal(f.calls.filter(c=>c.path.endsWith('/start')).length,1);
+  });
   await test('UI-04 balance rejection stays failed',async f=>{
    f.handlers['/api/btrfs/balance/start']=r=>json(r,{ok:false,msg:'fixture: already running, start rejected'});
    await enter(f,'btrfs');await f.page.locator('#btrfs-start').click();await f.page.waitForTimeout(150);
@@ -215,9 +346,9 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
   await test('UI-08 session inputs and topology restored',async f=>{
    await prepareCreate(f);await f.page.fill('#snap-size','17G');await f.page.fill('#snap-img','/overlay/a-only.img');
    await selectSession(f,'fixture-b');await enter(f,'snapshot');await selectSession(f,'fixture-a');
-   const before={vg:await f.page.inputValue('#snap-vg'),size:await f.page.inputValue('#snap-size'),img:await f.page.inputValue('#snap-img'),dataset:await f.page.locator('#tool-body').getAttribute('data-vgs')};
+   const before={vg:await f.page.inputValue('#snap-vg'),size:await f.page.inputValue('#snap-size'),img:await f.page.inputValue('#snap-img'),lv:await f.page.inputValue('#snap-lv'),groups:await f.page.locator('#snap-vg option').allTextContents()};
    await f.page.selectOption('#snap-vg','vg_a');const options=await f.page.locator('#snap-lv option').allTextContents();
-   assert.equal(before.size,'17G');assert.equal(before.img,'/overlay/a-only.img');assert(before.dataset.includes('vg_a'));assert(options.some(x=>x.includes('data')));await screenshot(f,'snapshot-session-form-corrupted');return {actual:before,lvOptions:options,expected:'Restore 17G, a-only.img and vg_a/data metadata'};
+   assert.equal(before.size,'17G');assert.equal(before.img,'/overlay/a-only.img');assert.equal(before.vg,'vg_a');assert.equal(before.lv,'data');assert(before.groups.some(x=>x.includes('vg_a')));assert(!before.groups.some(x=>x.includes('vg_b')));assert(options.some(x=>x.includes('data')));await screenshot(f,'snapshot-session-form-corrupted');return {actual:before,lvOptions:options,expected:'Restore 17G, a-only.img and vg_a/data metadata'};
   });
   await test('UI-09 create completion refreshes original NAS',async f=>{
    const gate=deferred(),seen=deferred();f.handlers['/api/snapshot/create']=async r=>{seen.resolve();await gate.promise;return json(r,{ok:true,msg:'created on A',img_path:'/overlay/a.img'});};
@@ -313,7 +444,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    const protectedUnits=['ssh.service','sshd.service','nginx.service','gateway_serv.service','entry_serv.service','nasagent_serv.service','net_serv.service','ctl_serv.service','ugos_serv.service','ugbus.service','redis-server.service','redis.service','storage_serv.service','systemd-networkd.service','redis-server@cache.service'];
    f.handlers['/api/volume/occupants']=r=>json(r,vol([...protectedUnits,'alpha.service']));
    await enter(f,'volscan');
-   const rows=f.page.locator('#volscan-result .volscan-list-box');
+   const rows=f.page.locator('#volscan-result .volscan-list-box');await rows.locator('summary').click();
    assert.equal(await rows.locator('.muted').count(),protectedUnits.length);
    for(const unit of protectedUnits)assert((await rows.innerText()).includes(unit));
    await f.page.locator('#volscan-stopall').click();
@@ -328,6 +459,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
   await test('UI-24 backend-marked critical units leave no stop confirmation',async f=>{
    f.handlers['/api/volume/occupants']=r=>json(r,{...vol([]),services:[{unit:'future-core.service',count:1,protected:true,protection_reason:'管理入口依赖'}]});
    await enter(f,'volscan');
+   await f.page.locator('.volscan-list-box summary').click();
    assert((await f.page.locator('#volscan-result').innerText()).includes('已保护 · 管理入口依赖'));
    await f.page.locator('#volscan-stopall').click();
    assert.equal(await f.page.locator('#volscan-stopall-go').count(),0);
@@ -351,6 +483,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
      {unit:'replaced.service',mount:'/volume1',device:'253:9'},{unit:'unknown.service'}]});
    await enter(f,'volscan');
    assert.equal(f.calls.find(c=>c.path==='/api/volume/occupants').query.mount,'');
+   await f.page.locator('#volscan-result summary').filter({hasText:'仅展示'}).click();
    assert.match(await f.page.locator('#volscan-result').innerText(),/session-42.scope/);
    await f.page.click('#volscan-startlast');
    await f.page.waitForFunction(()=>document.querySelector('#tool-log')?.textContent.includes('恢复完成'));

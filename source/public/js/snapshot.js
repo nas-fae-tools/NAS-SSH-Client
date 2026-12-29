@@ -383,11 +383,23 @@ const SnapMgr = (() => {
       + '<button type="button" class="btn btn-sm" id="snap-refresh">刷新记录</button>'
       + '<label class="snap-wrap-label"><input id="snap-wrap" type="checkbox" checked>自动换行</label>'
       + '<label class="snap-wrap-label" title="默认每条命令仅展示末尾 100 行，搜索和导出使用全文"><input id="snap-full" type="checkbox">显示完整输出</label>'
-      + '<span class="snap-export-actions"><button type="button" class="btn btn-sm" id="snap-npp" title="在 Notepad++ 中打开当前记录（仅本次）">Notepad++</button>'
-      + '<button type="button" class="btn btn-sm" id="snap-export">导出 txt</button></span>'
-      + '<button type="button" class="btn btn-sm" id="snap-archive">上传 NAS</button>'
+      + '<details class="snap-export-actions"><summary class="btn btn-sm">导出与分享 ▾</summary><div>'
+      + '<button type="button" class="btn btn-sm" id="snap-export">导出 TXT</button>'
+      + '<button type="button" class="btn btn-sm" id="snap-npp" title="在 Notepad++ 中打开当前记录（仅本次）">Notepad++</button>'
+      + '<button type="button" class="btn btn-sm" id="snap-archive">上传 NAS</button></div></details>'
       + '<span class="snap-dim" id="snap-status" role="status"></span></div>';
     document.querySelector("#terminal-pane > .pane-head").after(headbar);
+    const actions = headbar.querySelector('.snap-page-row');
+    const menu = actions.querySelector('.snap-export-actions');
+    document.addEventListener('click', e => { if (!menu.querySelector('summary').contains(e.target)) menu.open=false; });
+    menu.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { menu.open=false; menu.querySelector('summary').focus(); }
+    });
+    const badge = document.createElement('span'); badge.className='snap-readonly'; badge.textContent='只读回放';
+    const pageBar = document.createElement('div');pageBar.className='snap-bottom';
+    for (const id of ['snap-page-prev','snap-pages','snap-page-next','snap-status']) pageBar.append(headbar.querySelector('#'+id));
+    host.after(pageBar);
+    actions.prepend(badge); headbar.prepend(actions);
     const query = headbar.querySelector("#snap-q");
     query.addEventListener("input", e => {
       const s = current();
@@ -410,8 +422,8 @@ const SnapMgr = (() => {
     }
     headbar.querySelector("#snap-prev").onclick = () => findNext(-1);
     headbar.querySelector("#snap-next").onclick = () => findNext(1);
-    headbar.querySelector("#snap-page-prev").onclick = () => turnPage(current(), -1);
-    headbar.querySelector("#snap-page-next").onclick = () => turnPage(current(), 1);
+    document.getElementById("snap-page-prev").onclick = () => turnPage(current(), -1);
+    document.getElementById("snap-page-next").onclick = () => turnPage(current(), 1);
     headbar.querySelector("#snap-refresh").onclick = async () => {
       const s = current(); if (!s) return;
       if (await renderPage(s, s.page) && s.q) runSearch(s);
@@ -427,7 +439,8 @@ const SnapMgr = (() => {
     };
     headbar.querySelector("#snap-export").onclick = exportTxt;
     headbar.querySelector("#snap-archive").onclick = () => {
-      const s = current(); if (s && window.RecordArchive) RecordArchive.upload(s.host, s.name);
+      const s = current();
+      if (s && window.RecordArchive && window.confirm(`将「${s.label}」的这段会话记录上传至已配置的归档 NAS？`) && current()===s) RecordArchive.upload(s.host, s.name);
     };
     headbar.querySelector("#snap-npp").onclick = async () => {
       const s = current(); if (!s) return;
@@ -454,12 +467,12 @@ const SnapMgr = (() => {
         : s.searched && s.q ? "无匹配" : "");
     for (const id of ["snap-prev", "snap-next"]) headbar.querySelector("#" + id).disabled = !s.matches.length || s.searching;
     const totalPages = Math.max(1, Math.ceil(s.totalLines / PAGE));
-    headbar.querySelector("#snap-pages").textContent = `${s.page + 1} / ${totalPages} 页 · ${s.totalLines.toLocaleString()} 行`;
-    if (s.sourceTotal > s.totalLines) headbar.querySelector("#snap-pages").textContent += `（全文 ${s.sourceTotal.toLocaleString()} 行）`;
-    headbar.querySelector("#snap-page-prev").disabled = s.loading || s.page === 0;
-    headbar.querySelector("#snap-page-next").disabled = s.loading || s.page + 1 >= totalPages;
+    document.getElementById("snap-pages").textContent = `${s.page + 1} / ${totalPages} 页 · ${s.totalLines.toLocaleString()} 行`;
+    if (s.sourceTotal > s.totalLines) document.getElementById("snap-pages").textContent += `（全文 ${s.sourceTotal.toLocaleString()} 行）`;
+    document.getElementById("snap-page-prev").disabled = s.loading || s.page === 0;
+    document.getElementById("snap-page-next").disabled = s.loading || s.page + 1 >= totalPages;
     headbar.querySelector("#snap-refresh").disabled = s.loading;
-    headbar.querySelector("#snap-status").textContent = s.status || "只读 · 选中文字 Ctrl+C 复制";
+    document.getElementById("snap-status").textContent = s.status || "只读 · 选中文字 Ctrl+C 复制";
   }
 
   function invalidateSearch(s) {

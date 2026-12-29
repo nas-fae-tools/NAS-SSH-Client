@@ -27,7 +27,7 @@ function extract(text, begin, end) {
 
 const settingsCode = extract(source,
   '  const settingsModal = document.getElementById("settings-modal");',
-  '  document.querySelectorAll(".pct-control").forEach((ctrl) => {');
+  '  for (const ctrl of settingsModal.querySelectorAll(\'.pct-control\')) {');
 const updateCode = extract(source,
   '  // v2.12：签名在线更新（局域网源优先、匿名分享回落）；设置面板文案同步改为在线更新。',
   '  async function init() {');
@@ -126,7 +126,17 @@ function harness({ storage = new Map(), settings = {}, storageError = false, con
     let text = '';
     const el = {
       id, tagName: tag.toUpperCase(), isConnected: true, dataset,
-      parentElement: parents.at(-1) || null,
+      parentElement: parents.at(-1) || null, style: {},
+      querySelectorAll(selector) {
+        return allElements.filter(item => {
+          let parent = item.parentElement;
+          while (parent && parent !== el) parent = parent.parentElement;
+          if (!parent) return false;
+          if (selector === '[data-section]') return !!item.dataset.section;
+          return selector.startsWith('.') ? item.classList.contains(selector.slice(1)) : item.tagName === selector.toUpperCase();
+        });
+      },
+      querySelector(selector) {return el.querySelectorAll(selector)[0];},
       hidden: attributes.has('hidden'), disabled: attributes.has('disabled'),
       showCount: 0, focusCount: 0, clickCount: 0, scrolls: [],
       get className() { return [...classes].join(' '); },
@@ -589,7 +599,7 @@ test('截止或终结后手动读到 pending 不重启当前启动任务的 dead
   }
 });
 
-test('打开设置面板触发一次请求，刷新到 available 后提示被设置面板抑制', async () => {
+test('非更新页发现新版时不记为已读，空闲不轮询，关闭后只提醒一次', async () => {
   const h = harness();
   h.queue(idle(), available());
   await h.start();
@@ -600,9 +610,15 @@ test('打开设置面板触发一次请求，刷新到 available 后提示被设
   h.run('openSettingsModal()');
   await settle();
   assert.equal(h.statusCalls().length, 2, '打开设置应请求一次');
-  assert.equal(h.storage.get(key()), 'shown');
+  assert.equal(h.storage.has(key()), false);
+  assertNotice(h, false);
   await h.advance(5000);
-  assert.equal(h.statusCalls().length, 2, '设置关闭后同版本不再轮询');
+  assert.equal(h.statusCalls().length, 2);
+  h.run('closeSettingsModal()');
+  await h.advance(2000);
+  assertNotice(h);
+  assert.equal(h.statusCalls().length, 3);
+  assert.equal(h.get('update-notice-modal').showCount, 1);
 });
 
 test('busy 期间每秒跟随进度，available 提示后即停', async () => {
@@ -641,8 +657,8 @@ test('前往更新执行真实设置入口、滚动与焦点，但不下载/应�
   assert.equal(h.get('settings-modal').classList.contains('show'), true);
   assert.equal(h.get('setting-sidebar-pct').textContent, '20%');
   assert.equal(h.get('set-update-auto').checked, true);
-  assert.equal(h.get('update-check').scrolls.length, 1);
-  assert.equal(h.get('update-check').scrolls[0].block, 'center');
+  assert.equal(h.get('update-download').scrolls.length, 1);
+  assert.equal(h.get('update-download').scrolls[0].block, 'center');
   assert.equal(h.get('update-download').focusCount, 1);
   assert.equal(h.statusCalls().length, 2, '打开设置应刷新状态');
 });
@@ -705,11 +721,25 @@ test('其它 modal 占用时延迟展示，跟随轮询直到可提示', async (
   assertNotice(h);
 });
 
-test('设置已打开时不叠加提醒，关闭后同版本也不重复提示', async () => {
+test('已下载的更新跳到可见的安装按钮，不触发确认或重启', async () => {
   const h = harness();
-  h.get('settings-modal').classList.add('show');
-  h.queue(available());
+  h.queue(available({state:'downloaded'}));
   await h.start();
+  await h.get('update-notice-go').click();
+  assert.equal(h.get('settings-updates').hidden, false);
+  assert.equal(h.get('update-download').focusCount, 0);
+  assert.equal(h.get('update-apply').focusCount, 1);
+  h.assertPassive();
+});
+
+test('非更新页发现新版后切到更新页，关闭后同版本不重复提示', async () => {
+  const h = harness();
+  h.queue(idle(), available());
+  await h.start();
+  h.run('openSettingsModal()');
+  await settle();
+  assert.equal(h.storage.has(key()), false);
+  h.run("settingsSection('updates')");
   assertNotice(h, false);
   assert.equal(h.storage.get(key()), 'shown');
   h.run('closeSettingsModal()');
@@ -915,6 +945,33 @@ test('真实 apply 仍先确认断开会话，取消不 POST，确认后携带 C
       assert.equal(posts[0].options.headers['X-Update-Token'], 'csrf-apply-token');
       assert.deepEqual(JSON.parse(posts[0].options.body), { confirm_disconnect: true });
     }
+  }
+});
+
+test('安装复核共用未完成的状态读取，重复点击只确认和提交一次', async () => {
+  const h = harness({confirmUpdate:true}), pending = deferred();
+  const ready = available({state:'downloaded'});
+  h.queue(ready, () => pending.promise);
+  await h.start();
+  const read = h.refresh();
+  const first = h.get('update-apply').click(), second = h.get('update-apply').click();
+  await settle();
+  assert.equal(h.confirms.length,0);
+  pending.resolve({json: async () => ({ok:true,data:ready})});
+  await Promise.all([first,second,read]);
+  assert.equal(h.confirms.length,1);
+  assert.equal(h.calls.filter(c=>c.method==='POST').length,1);
+});
+
+test('安装前状态变更或读取失败不会使用旧结果确认或重启', async () => {
+  for (const changed of [idle(),available({state:'downloaded',version:'2.11'}),
+    available({state:'downloaded',token:'boot-B'}),new Error('读取失败')]) {
+    const h = harness({confirmUpdate:true});
+    h.queue(available({state:'downloaded'}),changed);
+    await h.start();
+    await h.get('update-apply').click();
+    h.assertPassive();
+    assert.equal(h.toasts.length,1);
   }
 });
 

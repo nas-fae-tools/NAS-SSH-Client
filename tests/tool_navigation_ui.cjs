@@ -24,7 +24,7 @@ const report={layouts:[],requests:[],errors:[]};
      await p.locator(`[data-module="${module}"]`).focus();await p.keyboard.press('Enter');
      assert.equal(await p.locator('#tool-title').textContent(),title);
      assert.equal(await p.locator('#tool-back').textContent(),'返回工具列表');
-     await p.locator('#tool-detect').click();await p.locator(loaded).first().waitFor();
+     await p.locator('#tool-detect:visible').click();await p.locator(loaded).first().waitFor();
      if(module==='btrfs') {await p.locator('.bf-vol-card').click();await p.locator('#btrfs-dusage').waitFor();}
      const layout=await p.locator('#body-tool').evaluate(root=>{
       const rect=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,bottom:r.bottom,right:r.right,overflow:e.scrollWidth>e.clientWidth+1};};
@@ -32,11 +32,11 @@ const report={layouts:[],requests:[],errors:[]};
       const controls=[...root.querySelectorAll('input,select,button')].filter(e=>e.offsetWidth).map(e=>{const r=e.getBoundingClientRect();return {id:e.id,left:r.left,right:r.right};});
       return {back:rect('tool-back'),title:rect('tool-title'),probe:rect('tool-detect'),body:rect('tool-body'),pane:{x:pane.x,right:pane.right},controls};
      });
-     assert(layout.back.bottom<=layout.title.y && layout.title.bottom<=layout.probe.y && layout.probe.bottom<=layout.body.y,JSON.stringify(layout));
+     assert(layout.back.bottom<=layout.title.y && layout.title.right<=layout.probe.x && layout.probe.bottom<=layout.body.y,JSON.stringify(layout));
      assert(!layout.body.overflow,`${theme}/${width}/${module}: body overflows`);
      assert(!layout.back.overflow && !layout.probe.overflow);
      assert(layout.controls.every(c=>c.left>=layout.pane.x-1&&c.right<=layout.pane.right+1),JSON.stringify(layout.controls));
-     assert(layout.back.w>=90 && layout.back.h>=27 && layout.probe.w>=width-32);
+     assert(layout.back.w>=90 && layout.back.h>=27 && layout.probe.w>=40);
      const before=await p.locator('#tool-back').boundingBox();
      await p.locator('#tool-body').evaluate(el=>el.scrollTop=el.scrollHeight);
      assert.deepEqual(await p.locator('#tool-back').boundingBox(),before,'Back remains reachable while body scrolls');

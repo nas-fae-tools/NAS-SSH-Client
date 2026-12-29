@@ -1805,6 +1805,42 @@ class Session(StorageTools, FileTransfers):
     # =========================================================================
     # LVM 快照管理（自动打快照工具）
     # =========================================================================
+    async def _lvm_rows(self):
+        # Initial probe and COW-only polling must read exactly the same values.
+        command = ("LC_ALL=C lvs --noheadings --separator='|' -o "
+                   "vg_name,lv_name,lv_size,origin,lv_attr,data_percent,lv_uuid")
+        try:
+            raw = await self._tool_run(command + ',snap_percent')
+        except RuntimeError as exc:
+            # Some older LVM builds expose only Data%. Do not retry transport errors.
+            if 'snap_percent' not in str(exc) or not re.search(r'unknown|unrecogni[sz]ed|invalid field', str(exc), re.I):
+                raise
+            raw = await self._tool_run(command)
+        rows = []
+        for line in raw.splitlines():
+            fields = [field.strip() for field in line.split('|')]
+            if len(fields) < 6:
+                continue
+            vg, name, size, origin, attr, data = fields[:6]
+            uuid = fields[6] if len(fields) > 6 else ''
+            snap = fields[7] if len(fields) > 7 else ''
+            values = (snap, data) if attr.startswith(('s', 'S')) else (data, snap)
+            percent = next((v for v in values if re.fullmatch(r'[0-9]+(?:[.][0-9]+)?', v)
+                            and float(v) <= 100), None)
+            rows.append({'vg': vg, 'name': name, 'size': size, 'origin': origin, 'attr': attr,
+                         'lv_uuid': uuid, 'data_percent': percent,
+                         'invalid': len(attr) > 4 and attr[4] in ('I', 'S')})
+        return rows
+
+    @staticmethod
+    def _snapshot_row(row):
+        return bool(row['origin']) or row['attr'].startswith(('s', 'S', 'i', 'I'))
+
+    @tool_operation(timeout=15)
+    async def snapshot_usage(self):
+        rows = await self._lvm_rows()
+        return {'ok': True, 'snaps': [row for row in rows if self._snapshot_row(row)]}
+
     @tool_operation()
     async def get_lvm_info(self) -> dict:
         """探测远端 LVM 拓扑，供前端选择给哪个 LV 创建快照，并列出已有快照。
@@ -1850,30 +1886,11 @@ class Session(StorageTools, FileTransfers):
 
             # --- 每个 VG 下的 LV（同时收集快照，用于删除/还原）---
             snaps = []
-            lv_out = await self._tool_run(
-                "lvs --noheadings --separator='|' -o vg_name,lv_name,lv_size,origin,lv_attr,data_percent")
-            for line in lv_out.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                parts = [p.strip() for p in line.split("|")]
-                if len(parts) < 5:
-                    continue
-                vg_name, lv_name, lv_size, origin, lv_attr = parts[:5]
-                # 判断快照：origin 非空，或 lv_attr 第 1 位为快照类型字符
-                snap_type_chars = {"s", "S", "i", "I"}
-                is_snap = bool(origin) or (lv_attr and lv_attr[0] in snap_type_chars)
-                if is_snap:
-                    snap_entry = {
-                        "vg": vg_name,
-                        "name": lv_name,
-                        "size": lv_size,
-                        "origin": origin,
-                        "attr": lv_attr,
-                        "data_percent": parts[5] if len(parts) > 5 else "",
-                        "invalid": len(lv_attr) > 4 and lv_attr[4] in ("I", "S"),
-                        "origin_mounted": False,
-                    }
+            for row in await self._lvm_rows():
+                vg_name, lv_name, lv_size = row['vg'], row['name'], row['size']
+                origin, lv_attr = row['origin'], row['attr']
+                if self._snapshot_row(row):
+                    snap_entry = {**row, 'origin_mounted': False}
                     # 标注源 LV 是否挂载：还原前需先卸载
                     if origin:
                         try:

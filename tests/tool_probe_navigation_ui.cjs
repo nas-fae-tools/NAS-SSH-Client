@@ -22,7 +22,7 @@ const report={checks:[],errors:[],passed:false};
     let release,arrived;const gate=new Promise(r=>release=r),seen=new Promise(r=>arrived=r);
     const handler=async r=>{arrived();await gate;await r.fulfill({json:mode==='failure'?{ok:false,message:'delayed probe failure'}:{ok:true,data}});};
     await f.context.route(pattern,handler);
-    await p.locator('#tool-detect').click();await seen;
+    await p.locator('#tool-detect:visible').click();await seen;
     if(mode==='other-session') {
      await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();
     } else {
@@ -46,9 +46,9 @@ const report={checks:[],errors:[],passed:false};
    const pending=[];
    const handler=r=>new Promise(resolve=>pending.push(async json=>{await r.fulfill({json});resolve();}));
    await f.context.route(pattern,handler);
-   await p.locator('#tool-detect').click();
+   await p.locator('#tool-detect:visible').click();
    while(pending.length<1)await p.waitForTimeout(10);
-   await p.locator('#tool-detect').click();
+   await p.locator('#tool-detect:visible').click();
    await p.waitForTimeout(100);
    assert.equal(pending.length,1,'Repeated probe must be single-flight');
    await pending[0]({ok:true,data});await p.locator(loaded).first().waitFor();
@@ -64,7 +64,7 @@ const report={checks:[],errors:[],passed:false};
      arrived();await gate;await r.fulfill({json:{ok:false,message:'obsolete connection response'}});
     };
     await f.context.route(pattern,handler);
-    await p.locator('#tool-detect').click();await seen;
+    await p.locator('#tool-detect:visible').click();await seen;
     if(mode==='reconnect') {
      await p.evaluate(token=>window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{sid:'fixture-a',status:'connected',toolToken:token}}})),generation);
      await p.locator(loaded).first().waitFor();

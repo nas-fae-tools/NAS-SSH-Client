@@ -105,7 +105,7 @@ h._compile(fs.readFileSync(harness,'utf8').replace('main().catch(error => { cons
     const left=Math.max(0,Math.floor(Math.min(box.x,header.x)-8)),top=Math.floor(header.y-8);
     await p.screenshot({path:process.env.MANUAL_MOUNT_PREVIEW,clip:{x:left,y:top,width:Math.min(1400-left,Math.ceil(Math.max(box.x+box.width,header.x+header.width)+8-left)),height:Math.ceil(box.y+box.height+10-top)}});
   }
-  await p.locator('#tool-back').click();await p.locator('[data-module=btrfs]').click();assert.equal(await scan.evaluate(el=>el.parentElement.id),'tool-probe-bar');assert.equal(await p.locator('#body-tool.rc-view').count(),0);
+  await p.locator('#tool-back').click();await p.locator('[data-module=btrfs]').click();assert.equal(await scan.evaluate(el=>el.parentElement.className),'tool-heading');assert.equal(await scan.innerText(),'扫描存储卷');assert.equal(await p.locator('#body-tool.rc-view').count(),0);
   await p.locator('#tool-back').click();scenario='volumes';await p.locator('[data-module=recovery]').click();await card('/volume4').waitFor();
   scenario='pending';await scan.click();await body.locator('.rc-active').filter({hasText:'扫描中'}).waitFor();
   await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.locator('#tab-tool').click();

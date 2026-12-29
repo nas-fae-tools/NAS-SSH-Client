@@ -49,9 +49,28 @@ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)
     const home=await styles();assert.equal(home.pane,palette.surface);assert.equal(home.body,home.pane);
     assert(contrast(home.title,home.body)>=4.5,`${theme}: title contrast`);
     if(width===340&&['rosepine','carbonfox','light','linen'].includes(theme))await shot(`tools-home-${theme}`);
+    let reference;
     for(const [module,loaded,automatic] of [['snapshot','#snap-vg',false],['btrfs','#btrfs-health',false],['volscan','#volscan-mount',false],['recovery','.rc-card',true],['btdu','#btdu-mount',true],['wake','#wake-start:enabled',true]]){
-     await p.locator(`[data-module="${module}"]`).click();if(!automatic)await p.locator('#tool-detect').click();await p.locator(loaded).first().waitFor();
+     await p.locator(`[data-module="${module}"]`).click();if(!automatic)await p.locator('#tool-detect:visible').click();await p.locator(loaded).first().waitFor();
+     if(module==='snapshot'||module==='volscan') await p.locator('#tool-log .tool-line.ok').first().waitFor();
      const current=await styles();assert.deepEqual(current,home,`${theme}/${module}: opening a tool must not change panel style`);
+     const layout=await p.locator('#body-tool').evaluate(el=>{
+       const head=el.querySelector('.tool-heading'), card=el.querySelector('.tool-card,.bf-summary,.wake-box,.rc-card');
+       const style=getComputedStyle(card), log=el.querySelector('.tool-log-box .tool-line.ok');
+       const field=el.querySelector('select'), create=el.querySelector('#snap-create:disabled');
+       return {common:[head.offsetHeight,el.querySelector('#tool-subtitle').innerText,style.backgroundColor,style.borderRadius,style.padding],
+         log:log && [getComputedStyle(log).color,getComputedStyle(log.closest('details')).backgroundColor,getComputedStyle(log.parentElement).backgroundColor],
+         field:field?.offsetHeight,disabled:create && getComputedStyle(create).backgroundColor};
+     });
+     reference ??= layout.common;
+     assert.deepEqual(layout.common,reference,`${theme}/${width}/${module}: shared header and card geometry`);
+     assert(layout.common[1].includes('192.0.2.22'));
+     if(layout.field) assert.equal(layout.field,36);
+     if(layout.disabled) assert.notEqual(layout.disabled,palette.accent,'Disabled and primary must be distinguishable');
+     if(module==='volscan'||module==='snapshot') {
+       assert.deepEqual(layout.log,[home.title,palette.card,'rgba(0, 0, 0, 0)'],`${theme} log must follow panel text and card, not terminal colors`);
+       assert(contrast(layout.log[0],layout.log[1])>=4.5);
+     }
      const back=await p.locator('#tool-back').evaluate(el=>{
        const r=el.getBoundingClientRect(),style=getComputedStyle(el),svg=el.querySelector('svg');
        const title=document.querySelector('#tool-title').getBoundingClientRect();
@@ -86,13 +105,13 @@ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)
       });
       const colors=await p.evaluate(()=>{
        const css=s=>getComputedStyle(document.querySelector(s));
-       return{card:css('.btdu-volume-card').backgroundColor,button:css('#btdu-copy').backgroundColor,text:css('#btdu-copy').color,label:css('#btdu-copy span').color,note:css('#btdu-volume-note').color};
+       return{card:css('.volume-field').backgroundColor,button:css('#btdu-copy').backgroundColor,text:css('#btdu-copy').color,label:css('#btdu-copy span').color,note:css('#btdu-mount-note').color};
       });
       assert.equal(colors.card,palette.card);
       assert.equal(colors.button,palette.accent);
       assert.equal(colors.text,palette.ink);assert.equal(colors.label,colors.text);
       assert(contrast(colors.text,colors.button)>=4.5);assert(contrast(colors.note,colors.card)>=4.5,theme+' note '+JSON.stringify(colors));
-      await p.locator('#btdu-install').focus();await p.keyboard.press('Tab');
+      assert(await p.locator('#btdu-install').isDisabled()); await p.locator('#btdu-mount').focus();await p.keyboard.press('Tab');
       assert(await p.locator('#btdu-copy').evaluate(e=>e===document.activeElement));
       await p.waitForFunction(()=>getComputedStyle(document.querySelector('#btdu-copy')).outlineWidth==='2px');
       if(width===340&&['rosepine','carbonfox','light','linen'].includes(theme))await shot(`tools-btdu-${theme}`);

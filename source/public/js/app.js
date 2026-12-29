@@ -274,6 +274,8 @@
         document.getElementById("body-sftp").hidden = target !== "sftp";
         document.getElementById("body-device").hidden = target !== "device";
         document.getElementById("body-tool").hidden = target !== "tool";
+        if (index !== previousIndex) Tool.paneChanged();
+        if (target === 'sftp' && current) bindFiles(current);
         const panel = document.getElementById("body-" + target);
         if (index !== previousIndex && !reducedMotion.matches && panel.animate) {
           // Animate opacity only on the real panel: preserve scroll/selection and avoid
@@ -2245,13 +2247,29 @@
   // ---------- 界面设置（百分比按钮调节） ----------
   const settingsModal = document.getElementById("settings-modal");
 
+  function settingsSection(name) {
+    for (const btn of settingsModal.querySelectorAll('[data-section]')) {
+      const active = btn.dataset.section === name;
+      btn.setAttribute('aria-pressed',String(active));
+      document.getElementById('settings-'+btn.dataset.section).hidden = !active;
+    }
+    if (name === 'updates' && settingsModal.classList.contains('show') && updateSnapshot && !updateStatusFollowFailed) {
+      showUpdateNotice(updateSnapshot);
+    }
+  }
+  for (const btn of settingsModal.querySelectorAll('[data-section]')) btn.onclick = () => settingsSection(btn.dataset.section);
   function renderPctDisplays() {
+    for (const control of settingsModal.querySelectorAll('.pct-control')) control.querySelector('input').value = uiPctTemp[control.dataset.target];
+    const sample = settingsModal.querySelector('.layout-preview');
+    sample.style.gridTemplateColumns = `${uiPctTemp.sidebar}fr ${Math.max(1,100-uiPctTemp.sidebar-uiPctTemp.sftp)}fr ${uiPctTemp.sftp}fr`;
+    sample.querySelector('code').style.fontSize = 13*uiPctTemp.font/100+'px';
     document.getElementById("setting-sidebar-pct").textContent = uiPctTemp.sidebar + "%";
     document.getElementById("setting-sftp-pct").textContent = uiPctTemp.sftp + "%";
     document.getElementById("setting-font-pct").textContent = uiPctTemp.font + "%";
   }
 
   function openSettingsModal() {
+    settingsSection('layout');
     uiPctTemp = readUiSettings();
     renderPctDisplays();
     document.getElementById("scrollback-range").value = String(appliedScrollback);
@@ -2266,31 +2284,18 @@
   }
   function closeSettingsModal() {
     settingsModal.classList.remove("show");
-    // 关闭/取消撤回尚未应用的字号和分栏预览；应用按钮已先提交内存真值。
     uiPctTemp = readUiSettings();
-    applyUiSettings(uiPctTemp);
     document.getElementById("scrollback-range").value = String(appliedScrollback);
     document.getElementById("scrollback-value").textContent = appliedScrollback + " 行";
-    try { TermMgr.refitAll(); } catch (e) {}
   }
   document.getElementById("btn-settings").addEventListener("click", openSettingsModal);
   document.getElementById("settings-close").addEventListener("click", closeSettingsModal);
   document.getElementById("settings-cancel").addEventListener("click", closeSettingsModal);
-
-  document.querySelectorAll(".pct-control").forEach((ctrl) => {
-    ctrl.querySelectorAll(".step").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = ctrl.dataset.target;
-        const step = parseInt(btn.dataset.step, 10);
-        const [min, max] = UI_RANGES[target];
-        let val = uiPctTemp[target] + step;
-        val = Math.max(min, Math.min(max, val));
-        uiPctTemp[target] = val;
-        renderPctDisplays();
-        applyUiSettings(uiPctTemp);
-      });
-    });
-  });
+  for (const ctrl of settingsModal.querySelectorAll('.pct-control')) {
+    const key = ctrl.dataset.target, slider=ctrl.querySelector('input');
+    [slider.min,slider.max]=UI_RANGES[key];
+    slider.oninput=()=>{uiPctTemp[key]=slider.valueAsNumber;renderPctDisplays();};
+  }
 
   document.getElementById("settings-confirm").addEventListener("click", () => {
     appliedScrollback = parseInt(document.getElementById("scrollback-range").value, 10);
@@ -2312,21 +2317,11 @@
   });
   document.getElementById("settings-reset").addEventListener("click", () => {
     uiPctTemp = { ...DEFAULTS_PCT };
-    uiPctCache = { ...DEFAULTS_PCT }; // v1.81：同步内存真值
     renderPctDisplays();
-    saveUiState({ ui_pct: uiPctTemp });
-    confirmDelete = true;
-    saveUiState({ confirm_delete: true });
-    const cd = document.getElementById("set-confirm-delete");
-    if (cd) cd.checked = true;
-    sftpAutoConnect = true;  // v1.70：SFTP 默认连接恢复默认（开启）
-    saveUiState({ sftp_auto_connect: true });
-    const sa = document.getElementById("set-sftp-auto");
-    if (sa) sa.checked = true;
-    saveUiState({ auto_update_check: true });
-    document.getElementById("set-update-auto").checked = true;
-    applyUiSettings(uiPctTemp);
-    Status.toast("已恢复默认", "界面尺寸已重置", "ok");
+    for (const id of ['set-confirm-delete','set-sftp-auto','set-update-auto']) document.getElementById(id).checked=true;
+    document.getElementById('scrollback-range').value='5000';
+    document.getElementById('scrollback-value').textContent='5000 行';
+    Status.toast('已载入默认值','点击应用后生效','info');
   });
 
   // ---------- NAS 服务监控 ----------
@@ -2441,6 +2436,9 @@
         const notesEls = box.querySelectorAll(".srv-note");
         notes.forEach((n, i) => { if (notesEls[i]) notesEls[i].textContent = "· " + n; });
       }
+      const origin = document.createElement('div'); origin.className='smart-machine';
+      origin.textContent = `${smartMachineLabel(sid)} · 检测于 ${new Date().toLocaleTimeString()}`;
+      box.prepend(origin);
       if (d.complete === false) {
         summary.textContent = '检测未完成' + (svc.length ? `，已发现 ${svc.length} 个异常` : '');
         summary.className = 'srv-summary bad';
@@ -2479,6 +2477,20 @@
     return s ? (s.name || `${s.username}@${s.host}`) : "未知机器";
   }
 
+  const diskLabels = {bad:'异常',review:'需核对',unknown:'未获取',good:'正常'};
+  function diskVerdict(disk) {
+    const health = String(disk.health || '').toUpperCase();
+    if (disk.warnings?.length || health.startsWith('FAIL')) return 'bad';
+    if (disk.farm?.verdict === 'mismatch') return 'review';
+    return health === 'PASSED' ? 'good' : 'unknown';
+  }
+  const copySmart = document.getElementById('smart-copy-summary');
+  copySmart.addEventListener('click', async () => {
+    const sid = current, cached = smartCache[sid]; if (!cached?.data?.disks?.length) return;
+    const text = [smartMachineLabel(sid), ...cached.data.disks.map(d => `${d.device} · ${d.model || ''} · ${diskLabels[diskVerdict(d)]} · SMART ${d.health || '未知'}${d.farm?.verdict==='mismatch'?' · FARM 数据不一致':''}`)].join('\n');
+    const ok = await Status.copyText(text).catch(()=>false);
+    if (sid===current && cached===smartCache[sid]) Status.toast(ok?'已复制检测摘要':'复制失败','',ok?'ok':'err');
+  });
   function smartRenderResult(d, sid) {
     const box = document.getElementById("smart-result");
     const summary = document.getElementById("smart-summary");
@@ -2486,15 +2498,14 @@
     const label = smartMachineLabel(sid);
     const ts = smartCache[sid] ? new Date(smartCache[sid].ts) : null;
     const tsStr = ts ? ts.toLocaleTimeString("zh-CN", { hour12: false }) : "";
-    let head = `<div class="smart-machine">🖥 ${escapeHtml(label)}` +
+    let head = `<div class="smart-machine">${escapeHtml(label)}` +
       (tsStr ? ` · 检测于 ${tsStr}` : "") + `</div>`;
-    const disks = d.disks || [];
-    const warnDisks = disks.filter((x) => (x.warnings || []).length > 0 || (x.health || "").toUpperCase() !== "PASSED"
-      || (x.farm && x.farm.verdict === "mismatch"));
-    summary.textContent = disks.length
-      ? (warnDisks.length ? `【${label}】⚠ ${disks.length} 块硬盘中 ${warnDisks.length} 块存在告警` : `【${label}】✓ ${disks.length} 块硬盘全部健康`)
-      : "未检测到硬盘";
-    summary.className = "srv-summary" + (warnDisks.length ? " bad" : " good");
+    const rank = Object.keys(diskLabels);
+    const disks = [...(d.disks || [])].sort((a,b)=>rank.indexOf(diskVerdict(a))-rank.indexOf(diskVerdict(b)));
+    const counts = rank.map(kind => [kind, disks.filter(x=>diskVerdict(x)===kind).length]).filter(([,n])=>n);
+    summary.textContent = disks.length ? counts.map(([kind,n])=>`${n} 块${diskLabels[kind]}`).join('  ·  ') : '未检测到硬盘';
+    summary.className = 'srv-summary '+(counts[0]?.[0] || 'unknown');
+    copySmart.disabled = !d.smartctl_available || !disks.length;
     if (!d.smartctl_available) {
       box.innerHTML = head + '<div class="srv-empty bad">远端未安装 smartctl（smartmontools），无法检测。<br>可在 NAS 上执行: <code>apt install smartmontools</code> 后重试。</div>';
       summary.textContent = "不可用";
@@ -2509,7 +2520,7 @@
     const els = box.querySelectorAll(".smart-disk");
       disks.forEach((dk, i) => {
         if (!els[i]) return;
-        const bad = (dk.warnings || []).length > 0 || (dk.health || "").toUpperCase() !== "PASSED";
+        const verdict = diskVerdict(dk);
         const rows = [
           ["健康状态", dk.health || "未知"],
           ["接口", dk.interface || ""],
@@ -2520,8 +2531,8 @@
           ["通电时间", dk.power_on_hours ? dk.power_on_hours + " 小时" : "—"],
         ];
         if (dk.pct_used) rows.push(["已磨损", dk.pct_used]);
-        let html = `<div class="smart-disk-head"><span class="smart-disk-dev"></span>` +
-          `<span class="smart-disk-tag ` + (bad ? "bad" : "good") + `">` + (bad ? "⚠ 告警" : "✓ 健康") + `</span></div>`;
+        let html = `<details ${verdict==="good"?"":"open"}><summary class="smart-disk-head"><span class="smart-disk-dev"></span>` +
+          `<span class="smart-disk-tag ` + verdict + `">` + diskLabels[verdict] + `</span></summary>`;
         html += '<div class="smart-disk-rows">' + rows.map((r) =>
           `<div class="srow"><span class="k"></span><span class="v"></span></div>`).join("") + "</div>";
         if (dk.warnings && dk.warnings.length) {
@@ -2531,7 +2542,7 @@
         const f = dk.farm;
         const farmCmp = f && (f.verdict === "mismatch" || f.verdict === "ok" || f.verdict === "nodata");
         if (farmCmp) {
-          const vTxt = f.verdict === "mismatch" ? "⚠ FARM 交叉校验不匹配：硬盘可能为翻新盘或 SMART 数据被篡改"
+          const vTxt = f.verdict === "mismatch" ? "FARM 与 SMART 读数不一致，请核对以下项目"
             : f.verdict === "ok" ? "✓ FARM 交叉校验：关键参数与 SMART 一致"
             : "FARM 日志可读，但未找到可对比字段，已跳过交叉校验";
           const vCls = f.verdict === "mismatch" ? "bad" : f.verdict === "ok" ? "good" : "muted";
@@ -2584,9 +2595,9 @@
           }
           html += '</div>';
         }
-        els[i].innerHTML = html;
-        els[i].classList.add(bad ? "bad" : "good");
-        els[i].querySelector(".smart-disk-dev").textContent = `${dk.device} · ${dk.model || dk.interface || ""}`;
+        els[i].innerHTML = html + '</details>';
+        els[i].classList.add(verdict);
+        els[i].querySelector(".smart-disk-dev").textContent = [dk.device,dk.model||dk.interface,dk.capacity,dk.temperature].filter(Boolean).join(" · ");
         const rowEls = els[i].querySelectorAll(".srow");
         rows.forEach((r, k) => {
           if (rowEls[k]) {
@@ -2607,7 +2618,10 @@
             tds[1].textContent = r.smart ?? "—";
             tds[2].textContent = r.farm ?? "—";
             tds[3].textContent = r.match === false ? "✗ 不一致" : r.match === true ? "✓ 一致" : "—";
-            if (r.match === false) ftrs[k].classList.add("mismatch");
+            if (r.match === false) {
+              ftrs[k].classList.add('mismatch');
+              if (Number.isFinite(r.smart) && Number.isFinite(r.farm)) tds[3].textContent = `相差 ${Math.abs(r.smart-r.farm).toLocaleString()}${r.name.includes('通电时间')?' 小时':''}`;
+            }
           });
           const rawEl = farmBlock.querySelector(".farm-raw");
           if (rawEl) rawEl.textContent = dk.farm.raw || "";
@@ -2722,6 +2736,7 @@
     const summary = document.getElementById("smart-summary");
     const cached = current ? smartCache[current] : null;
     if (!cached) {
+      copySmart.disabled = true;
       box.innerHTML = '<div class="srv-empty">' + (current
         ? `此机器（${escapeHtml(smartMachineLabel(current))}）尚未检测，点击「开始检测」扫描其硬盘。<br>每台机器的检测结果相互独立保存。`
         : "请先在左侧选择一个已连接的会话。") + "</div>";
@@ -2753,6 +2768,7 @@
     const sid = current, check = startCheck('smart', sid);
     const box = document.getElementById("smart-result");
     const summary = document.getElementById("smart-summary");
+    copySmart.disabled = true;
     box.innerHTML = `<div class="srv-empty">检测中…（${escapeHtml(smartMachineLabel(sid))} · 通过 sudo 执行 smartctl，逐盘读取 SMART + FARM 数据）</div>`;
     summary.textContent = "";
     try {
@@ -2899,6 +2915,10 @@
     return d.auto_check_enabled !== false &&
       (d.auto_check_enabled != null || readAppSettings().auto_update_check !== false);
   }
+  // 在布局或连接页发现新版本，不弹第二个窗口，也不把未展示的更新记为已读。
+  function updatePanelObscured() {
+    return settingsModal.classList.contains("show") && document.getElementById("settings-updates").hidden;
+  }
   function shouldFollowUpdateStatus() {
     const d = updateSnapshot;
     if (!d || updateStatusFollowFailed) return false;
@@ -2912,6 +2932,7 @@
     }
     // 旧后端没有 startup_check 时沿用 busy/待提示语义，不凭 idle 猜测任务或自动 POST。
     if (d.busy) return true;
+    if (updatePanelObscured()) return false;
     if (!updateAutoCheckEnabled(d) || !d.available || !d.version || d.version === updateNoticeVersion) return false;
     try {
       if (readStored(sessionStorage, "nas-update-notice:" + d.token + ":" + d.version, "ugreen-update-notice:" + d.token + ":" + d.version) === "shown") return false;
@@ -2930,7 +2951,8 @@
     let seen = false;
     try { seen = sessionStorage.getItem(noticeKey) === "shown"; } catch (e) {}
     if (d.version === updateNoticeVersion || seen) return;
-    // 正在设置中查看结果时不叠加提醒；其它弹窗关闭后再提示。
+    // 仅更新页本身可代替弹窗。关闭其它设置页后，下一次状态读取再提醒。
+    if (updatePanelObscured()) return;
     if (!settingsModal.classList.contains("show") && document.querySelector(".modal-mask.show")) return;
     updateNoticeVersion = d.version;
     try { sessionStorage.setItem(noticeKey, "shown"); } catch (e) {}
@@ -2947,8 +2969,13 @@
   document.getElementById("update-notice-go").addEventListener("click", () => {
     closeUpdateNotice();
     openSettingsModal();
-    document.getElementById("update-check").scrollIntoView({ block: "center" });
-    document.getElementById("update-download").focus();
+    settingsSection("updates");
+    const action = ["update-apply", "update-download", "update-cancel", "update-check"]
+      .map(id => document.getElementById(id)).find(button => !button.hidden && !button.disabled);
+    if (action) {
+      action.scrollIntoView({ block: "center" });
+      action.focus();
+    }
   });
   document.addEventListener("keydown", (event) => {
     if (!updateNoticeModal.classList.contains("show")) return;
@@ -2980,8 +3007,14 @@
     notes.textContent = d.notes || "";
     if (allowNotice) showUpdateNotice(d);
   }
-  async function refreshUpdateStatus() {
-    if (updateStatusPending) return;
+  let updateStatusRead;
+  function refreshUpdateStatus(waitForRead = false) {
+    // 定时器跳过重叠的读取；用户操作必须等到最新状态返回。
+    if (updateStatusPending) return waitForRead ? updateStatusRead : undefined;
+    updateStatusRead = readUpdateStatus();
+    return updateStatusRead;
+  }
+  async function readUpdateStatus() {
     const followingStartup = !updateStartupFinished;
     if (updateStartupDeadline === null) updateStartupDeadline = Date.now() + 120000;
     updateStatusPending = true;
@@ -3007,7 +3040,7 @@
     if (updateRequestPending) return;
     updateRequestPending = true;
     try {
-      if (!updateSnapshot || !updateSnapshot.token) await refreshUpdateStatus();
+      if (!updateSnapshot || !updateSnapshot.token) await refreshUpdateStatus(true);
       if (!updateSnapshot || !updateSnapshot.token) throw new Error("无法读取本机更新状态，请重试");
       const r = await fetch("/api/update/" + action, {
         method: "POST", headers: { "Content-Type": "application/json", "X-Update-Token": updateSnapshot.token },
@@ -3026,9 +3059,20 @@
   document.getElementById("update-check").addEventListener("click", () => updateAction("check"));
   document.getElementById("update-download").addEventListener("click", () => updateAction("download"));
   document.getElementById("update-cancel").addEventListener("click", () => updateAction("cancel"));
+  let confirmingUpdate = false;
   document.getElementById("update-apply").addEventListener("click", async () => {
-    await refreshUpdateStatus();
-    if (!updateSnapshot) return;
+    if (confirmingUpdate || updateRequestPending) return;
+    confirmingUpdate = true;
+    try { await confirmUpdate(); } finally { confirmingUpdate = false; }
+  });
+  async function confirmUpdate() {
+    const offered = updateSnapshot;
+    await refreshUpdateStatus(true);
+    if (updateStatusFollowFailed || !offered || updateSnapshot?.state !== "downloaded" || updateSnapshot.busy ||
+        updateSnapshot.version !== offered.version || updateSnapshot.token !== offered.token) {
+      Status.toast("更新状态已变化", "请重新检查更新后再试", "warn");
+      return;
+    }
     const warning = "更新将断开所有 SSH 会话并重启客户端，连接配置和主题会保留。\n" +
       "SFTP 传输、快照还原与清理、已知 BTRFS 任务未安全结束时不会更新。\n" +
       "手动终端命令无法追踪，请确认已经安全完成。更新不会取消或自动重跑 NAS 命令。\n\n是否继续？";
@@ -3038,8 +3082,11 @@
     } else {
       confirmed = window.confirm(warning);
     }
-    if (confirmed) await updateAction("apply", { confirm_disconnect: true });
-  });
+    if (confirmed && updateSnapshot?.state === "downloaded" && !updateSnapshot.busy &&
+        updateSnapshot.version === offered.version && updateSnapshot.token === offered.token) {
+      await updateAction("apply", { confirm_disconnect: true });
+    }
+  }
   async function init() {
     await checkHealth();
     // 首次只读状态；后端明确的启动任务最多跟随 120 秒，完成后空闲零请求。

@@ -7,7 +7,6 @@ const Tool = (() => {
   const body = document.getElementById("tool-body");
   const headTitle = document.getElementById("tool-title");
   const headSubtitle = document.getElementById("tool-subtitle");
-  const probeBar = document.getElementById("tool-probe-bar");
   const headDetect = document.getElementById("tool-detect");
   const headBack = document.getElementById("tool-back");
 
@@ -44,6 +43,19 @@ const Tool = (() => {
   let renderedSid = "", renderedModule = null, renderedState = null;
   const requests = new Map();
   const meta = s => window.__toolSessionInfo?.(s) || {};
+  function toolToast(...args) {
+    const toast = Status.toast(...args);
+    if (toast) toast.dataset.toolSession = sid();
+  }
+  function leaveToolView() {
+    document.querySelectorAll('#toasts [data-tool-session]').forEach(el => el.remove());
+  }
+  function deviceLabel(s) {
+    const {username, host, port} = meta(s);
+    if (!host) return s;
+    const addr = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+    return (username ? username + '@' : '') + addr + (port && Number(port) !== 22 ? ':' + port : '');
+  }
   // One transport contract, bounded waits, and business failures preserved.
   async function fetch(url, options = {}) {
     const u = new URL(url, location.href), s = u.searchParams.get("sid");
@@ -54,7 +66,8 @@ const Tool = (() => {
     const href = u.toString();
     // Only coalesce wake probes within the same view. Opening a report retires
     // the previous probe, even when its response is still in flight.
-    const key = u.pathname === '/api/wake/info' ? `${href}#view=${state?.wake?.view}` : href;
+    const key = u.pathname === '/api/wake/info' ? `${href}#view=${state?.wake?.view}` :
+      u.pathname === '/api/lvm/usage' ? `${href}#view=${state?.snap?.cowView}` : href;
     if (!options.method && requests.has(key)) return requests.get(key);
     const run = (async () => {
       const ctrl = new AbortController();
@@ -81,7 +94,7 @@ const Tool = (() => {
     const valid = () => stateBySid.get(s) === st && (meta(s).toolToken || "") === token;
     const visible = () => valid() && sid() === s && st.module === module && (module !== "btrfs" || st.btrfs.sel === target);
     slot.busy = true;
-    slot.task = {id: crypto.randomUUID(), device: `${meta(s).host || s}:${meta(s).port || ""}`, target, operation, started: Date.now(), status: "执行中"};
+    slot.task = {id: crypto.randomUUID(), device: deviceLabel(s), target, operation, started: Date.now(), status: "执行中"};
     const ctx = {s, st, slot, token, valid, visible,
       url: path => path + "?sid=" + encodeURIComponent(s) + "&token=" + encodeURIComponent(token),
       ui(fn) { if (visible()) { fn(); persist(); } },
@@ -94,27 +107,31 @@ const Tool = (() => {
     document.getElementById("tool-task")?.remove();
     const st = stateBySid.get(sid()); if (!st?.module) return;
     const slot = slotOf(st), t = slot.task;
-    const locked = slot.busy || (st.module === "snapshot" && slot.probeBaseHtml != null);
-    headDetect.disabled = st.module === "snapshot" && !!slot.busy;
+    const locked = slot.busy || (st.module === "snapshot" && slot.probing);
+    headDetect.disabled = !!slot.busy;
+    if (st.module === 'btrfs') syncBalanceActions(slot);
     if (t && st.module !== "btdu" && st.module !== "btrfs") {
-      const box = document.createElement("div"); box.id = "tool-task"; box.className = "tool-info";
-      box.textContent = `${t.device} · ${t.target} · ${t.operation} · ${t.status} · ${new Date(t.started).toLocaleTimeString()} · 任务 ${t.id.slice(0,8)}`;
-      body.prepend(box);
+      const box = document.createElement("div");
+      box.id = "tool-task";
+      box.setAttribute('role', 'status');
+      box.textContent = [t.operation, t.target, t.status].filter(Boolean).join(' · ');
+      box.title = `${t.device} · ${new Date(t.started).toLocaleTimeString()}`;
+      // Keep a running task prominent. Completed operations belong to the session's log.
+      const log = body.querySelector('.tool-log-wrap');
+      if (!slot.busy && log) log.querySelector('summary').after(box);
+      else body.prepend(box);
     }
-    body.querySelectorAll('#snap-create,#snap-size,#snap-img,#snap-vg,#snap-lv,[data-action^="snap-"],#volscan-stopall,#volscan-startlast,#volscan-mount,#volscan-scan,#btrfs-start,#btrfs-prog,#btrfs-full,#btdu-install,#btdu-mount,#btdu-copy').forEach(b => {
+    body.querySelectorAll('#snap-create,#snap-size,#snap-img,#snap-vg,#snap-lv,[data-action^="snap-"],#volscan-stopall,#volscan-startlast,#volscan-mount,#btdu-install,#btdu-mount,#btdu-copy').forEach(b => {
       if (locked) { if (!b.disabled) b.dataset.taskDisabled = "1"; b.disabled = true; }
       else if (b.dataset.taskDisabled) { b.disabled = false; delete b.dataset.taskDisabled; }
     });
   }
   function saveForm(slot) {
     slot.form = Object.fromEntries([...body.querySelectorAll("input[id],select[id]")].map(el => [el.id,{value:el.value,checked:el.checked}]));
-    slot.dataset = {...body.dataset};
   }
   function restoreForm(slot) {
-    for (const key of Object.keys(body.dataset)) delete body.dataset[key];
-    Object.assign(body.dataset, slot.dataset || {});
     for (const [id,value] of Object.entries(slot.form || {})) {
-      const el=document.getElementById(id); if(el){el.value=value.value; if(el.type==="checkbox")el.checked=value.checked;}
+      const el=body.querySelector(`#${CSS.escape(id)}`); if(el){el.value=value.value; if(el.type==="checkbox")el.checked=value.checked;}
     }
   }
   body.addEventListener("input", () => persist());
@@ -130,7 +147,7 @@ const Tool = (() => {
       stateBySid.set(s, {
         module: null, token: meta(s).toolToken || "",
         snap: { html: SNAP_EMPTY, lvmCache: null },
-        btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, dusageVal: 10, readNo: 0, progressNo: new Map() },
+        btrfs: { html: BTRFS_EMPTY, volCache: null, infoCache: null, lastResult: null, prog: null, overviewCache: null, sel: null, drafts: new Map(), stale: new Map(), lastSeen: new Map(), jobs: {}, readNo: 0, progressNo: new Map() },
         recovery: {html:"", checked:{}, openDetails:new Set(), unmountErrors:new Map(), pollErrors:new Map()},
         volscan: { html: VOLSCAN_EMPTY, cache: null },
         wake: { html: "", data: null, busy: "", notice: "", timer: null, view: 0 },
@@ -151,7 +168,7 @@ const Tool = (() => {
 
   // 切换会话时调用：恢复该会话之前保留的模块与视图（不销毁、不清理）
   function show(s) {
-    if (renderedSid !== s) leaveWake(renderedState);
+    if (renderedSid !== s) { leaveToolView(); stopCow(renderedState); retireConfirmation(); leaveWake(renderedState); disarm(); btrfsStopOverviewPoller(renderedSid); }
     persist();
     const st = ensureState(s);
     renderCurrent(s);
@@ -184,6 +201,7 @@ const Tool = (() => {
   function renderCurrent(s) {
     cancelToolDrag?.();
     const st = ensureState(s);
+    disarm();
     if (!st.module) {
       renderModuleList(s);
     } else {
@@ -195,12 +213,18 @@ const Tool = (() => {
         if (meta(s).status==='connected' && !st.needsProbe) wakeAction('info');
       } else if (st.module === "recovery") {
         paintRecovery(slot); recoveryRequest(s);
+      } else if (slot.pendingProbe) {
+        paintProbe(st.module, slot);
+        persist();
       } else if (slot.renderCached) {
         slot.renderCached = false;
         if (st.module === "snapshot") renderForm(slot.lvmCache);
-        else if (st.module === "btrfs") renderBtrfs(slot.volCache);
+        else if (st.module === "btrfs") renderBtrfs(slot.volCache, true);
         else if (st.module === "btdu") renderBtdu(slot.cache);
-        else renderVolScan(slot.cache);
+        else {
+          renderVolScan(slot.cache);
+          if (slot.summary) logLine(slot.summary, slot.lastResult?.ok === false ? 'err' : 'ok');
+        }
         persist();
       } else {
         body.innerHTML = slot.html;
@@ -210,7 +234,7 @@ const Tool = (() => {
     }
     if (st.module) {
       const slot=slotOf(st);
-      if (st.module === "snapshot" && !slot.busy && !st.needsProbe && slot.probeBaseHtml == null &&
+      if (st.module === "snapshot" && !slot.busy && !st.needsProbe && !slot.probing &&
           meta(s).status === "connected") checkSnapshotSpace(s, st);
       if(slot.lastResult && st.module==="snapshot")showResult(slot.lastResult);
       if (st.module === "btrfs" && slot.overviewCache && body.querySelector("#btrfs-progress")) {
@@ -218,33 +242,47 @@ const Tool = (() => {
         btrfsShowResult(slot.lastResult);
         btrfsStartOverviewPoller(s);
       }
-      if(slot.summary && st.module==="volscan") logLine(slot.summary, "info");
       paintTask();
     }
     updateHead(s);
+    if (st.module === 'snapshot') watchCow(true);
   }
 
   // 会话被停止/移除时清理（可选，避免内存无限增长）
   function drop(s) {
+    stopCow(stateBySid.get(s));
     stateBySid.get(s)?.wake.exportJob?.controller?.abort();
     leaveWake(stateBySid.get(s));
     clearTimeout(stateBySid.get(s)?.recovery?.timer);
     btrfsStopPoller(s); // v1.79：同时清理 BTRFS balance 轮询器
     btrfsStopOverviewPoller(s); // v1.81：清理总览轮询器
     stateBySid.delete(s);
+    for (const key of bannerByKey.keys()) if (key.startsWith(s + '|')) bannerByKey.delete(key);
     if (renderedSid === s) {
+      leaveToolView(); disarm();
       cancelToolDrag?.();
       renderedSid = ''; renderedModule = null; renderedState = null;
       body.replaceChildren();
       headTitle.textContent = '工具列表'; headSubtitle.textContent = '未选择已连接的会话';
-      headBack.hidden = probeBar.hidden = true;
+      headBack.hidden = headDetect.hidden = true;
+      body.parentElement.dataset.tool = 'list';
       body.parentElement.classList.remove('rc-view', 'btdu-view');
-      probeBar.append(headDetect);
     }
   }
 
   function escapeHtml(s) {
     return (s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  }
+
+  function logPanel(lines = '', expanded = true) {
+    return `<details class="tool-log-wrap"${expanded ? ' open' : ''}><summary>操作日志</summary>
+      <div class="tool-log-box" id="tool-log" role="log" aria-label="操作日志">${lines}</div></details>`;
+  }
+
+  function volumeField(id, options, { note = '', disabled = false } = {}) {
+    return `<div class="tool-card tool-row volume-field"><label for="${id}">${btduIcon('drive')}存储卷</label>
+      <select id="${id}"${disabled ? ' disabled' : ''}${note ? ` aria-describedby="${id}-note"` : ''}>${options}</select>
+      ${note ? `<small id="${id}-note">${escapeHtml(note)}</small>` : ''}</div>`;
   }
 
   function logLine(msg, cls) {
@@ -305,41 +343,45 @@ const Tool = (() => {
   // 渲染后把当前 html 缓存进当前 sid 当前模块的状态
   function persist() {
     const st=stateBySid.get(renderedSid);
-    if(!st || st !== renderedState || !renderedModule || renderedModule==="wake")return;
+    if(!st || st !== renderedState || !renderedModule || renderedModule==="wake" || renderedModule==="recovery")return;
     const slot=renderedModule==="snapshot"?st.snap:st[renderedModule];
+    if (renderedModule === 'btrfs' && body.querySelector('#btrfs-health')) {
+      rememberDraft(slot);
+      slot.renderCached = true; // Never serialize confirmation buttons or event state.
+      slot.logs = document.getElementById('tool-log')?.innerHTML || '';
+      return;
+    }
     saveForm(slot);
-    slot.html=body.innerHTML.replace(/ data-bound="1"/g, "");
+    const clone = body.cloneNode(true);
+    clone.querySelector('#volscan-stopall-banner')?.remove();
+    clone.querySelector('#snap-confirm')?.parentElement?.remove();
+    slot.html=clone.innerHTML.replace(/ data-bound="1"/g, "");
   }
 
   function updateHead(s) {
     const st = ensureState(s);
     const module = {
-      recovery: {title:"Bcache 脏数据恢复",description:"选择目标存储空间",action:"扫描"},
-      snapshot: { title: "LVM 快照", description: "创建、查看与恢复逻辑卷快照", action: "🔍 探测 LVM" },
-      btrfs: { title: "BTRFS 平衡", description: "检查卷空间分配，按需执行平衡", action: "🔍 扫描存储卷" },
-      volscan: { title: "卷占用扫描", description: "查看占用挂载点的进程与服务", action: "🔍 扫描卷占用" },
-      wake: { title: "休眠监测", description: "", action: "刷新状态" },
-      btdu: { title: "BTRFS 使用分析", description: "", action: "" },
+      recovery: {title: "Bcache 脏数据恢复", action: "扫描"},
+      snapshot: {title: "LVM 快照", action: st.snap.lvmCache ? "重新探测" : "探测 LVM"},
+      btrfs: {title: "BTRFS 平衡", action: st.btrfs.overviewCache ? "重新扫描" : "扫描存储卷"},
+      volscan: {title: "卷占用扫描", action: st.volscan.cache ? "重新扫描" : "扫描"},
+      wake: {title: "休眠监测"},
+      btdu: {title: "BTRFS 使用分析"},
     }[st.module];
-    const recovery = st.module === 'recovery';
-    const btdu = st.module === 'btdu';
-    body.parentElement.classList.toggle('rc-view', recovery);
-    body.parentElement.classList.toggle('btdu-view', btdu);
-    if (headDetect && probeBar) {
-      const parent = recovery ? headTitle.parentElement : probeBar;
-      if (headDetect.parentElement !== parent) parent.append(headDetect);
-      if (recovery) headDetect.setAttribute('aria-label', '扫描缓存卷');
-      else headDetect.removeAttribute('aria-label');
+    const root = body.parentElement;
+    root.dataset.tool = st.module || 'list';
+    root.classList.toggle('rc-view', st.module === 'recovery');
+    root.classList.toggle('btdu-view', st.module === 'btdu');
+    headTitle.textContent = module ? module.title : '工具列表';
+    const info = meta(s);
+    headSubtitle.textContent = module ? [info.name !== info.host && info.name, deviceLabel(s)].filter(Boolean).join(' · ') : '拖动左侧手柄排序，所有会话同步';
+    headDetect.hidden = !module?.action;
+    headDetect.disabled = !!(st.module && slotOf(st).busy);
+    if (module?.action) {
+      const icon = module.action.startsWith('重新') || st.module === 'recovery' ? 'refresh' : 'scan';
+      headDetect.innerHTML = btduIcon(icon) + `<span>${module.action}</span>`;
+      headDetect.setAttribute('aria-label', st.module === 'recovery' ? '扫描缓存卷' : module.action);
     }
-    if (headTitle) headTitle.textContent = module ? module.title : "工具列表";
-    if (headSubtitle) headSubtitle.textContent = module ? module.description : "拖动左侧手柄排序，所有会话同步";
-    if (headSubtitle) headSubtitle.hidden = btdu || st.module === "wake";
-    if (headDetect) {
-      const label = module ? module.action : "🔍 探测 LVM";
-      if (label.startsWith("🔍 ")) headDetect.innerHTML = btduIcon("scan") + escapeHtml(label.slice(3));
-      else headDetect.textContent = label;
-    }
-    if (probeBar) probeBar.hidden = !module || recovery || btdu || st.module === "wake";
     if (headBack) {
       headBack.hidden = !module;
       headBack.innerHTML = btduIcon('back') + '<span>返回工具列表</span>';
@@ -453,8 +495,11 @@ const Tool = (() => {
   }
 
   function renderModuleList(s) {
+    leaveToolView();
     cancelToolDrag?.();
     leaveWake(renderedState);
+    stopCow(renderedState);
+    retireConfirmation(); disarm(); btrfsStopOverviewPoller(renderedSid);
     persist();
     renderedSid=s; renderedModule=null;
     const st = ensureState(s);
@@ -462,13 +507,18 @@ const Tool = (() => {
     st.module = null;
     body.innerHTML = `<div class="tool-modules">${toolOrder.map(id => {
       const [icon, name, desc, detail = desc] = modules[id];
+      const slot = id==='snapshot'?st.snap:st[id];
+      const hint = slot.busy ? '执行中' : id==='wake' && slot.data?.running ? '监测中' :
+        id==='btrfs' && slot.overviewCache?.volumes.some(v=>slot.stale.has(v.mount)) ? '待核对' :
+        id==='btrfs' && slot.overviewCache?.volumes.some(v=>['starting','running','cancelling'].includes(v.balance?.state)) ? '运行中' :
+        id==='recovery' && slot.jobs?.some(j=>j.stage==='flushing') ? '回写中' : '';
       return `<div class="tool-module-row">
         <button type="button" class="tm-grip" title="拖动排序，也可使用 ↑ ↓ 键" aria-label="调整${name}顺序，按上下方向键移动">
           <svg viewBox="0 0 16 20" aria-hidden="true"><path d="M5 4h0m6 0h0M5 10h0m6 0h0M5 16h0m6 0h0"/></svg>
         </button>
         <button type="button" class="tool-module-card" data-module="${id}" title="${detail}">
           <span class="tm-icon">${btduIcon(icon)}</span>
-          <span class="tm-info"><span class="tm-name">${name}</span><span class="tm-desc">${desc}</span></span>
+          <span class="tm-info"><span class="tm-name">${name}</span>${hint?`<span class="tm-state">${hint}</span>`:""}</span>
           <span class="tm-arrow" aria-hidden="true">›</span>
         </button>
       </div>`;
@@ -505,25 +555,69 @@ const Tool = (() => {
     const st = ensureState(s);
     const slot = module === "snapshot" ? st.snap : st[module];
     const sequence = slot.probeSequence = (slot.probeSequence || 0) + 1;
-    const previousHtml = slot.probeBaseHtml ?? slot.html;
-    slot.probeBaseHtml = previousHtml;
-    const latest = () => stateBySid.get(s) === st && slot.probeSequence === sequence;
-    const visible = () => sid() === s && st.module === module;
-    return {
-      apply(key, data) {
-        if (!latest()) return false;
-        slot[key] = data;
-        delete slot.probeBaseHtml;
-        slot.renderCached = !visible();
-        return visible();
-      },
-      fail() {
-        if (!latest()) return false;
-        delete slot.probeBaseHtml;
-        if (!visible()) slot.html = previousHtml;
-        return visible();
-      },
+    slot.probing = true;
+    const finish = (error, data) => {
+      if (stateBySid.get(s) !== st || slot.probeSequence !== sequence || st.token !== (meta(s).toolToken || '')) return false;
+      slot.probing = false;
+      slot.renderCached = false;
+      // Whichever view is active at completion, consume exactly the same result once.
+      // Never fall back to a previous successful scan after a failed background probe.
+      slot.pendingProbe = {error};
+      if (module === 'btrfs') slot.scanFailed = !!error;
+      if (module === 'btdu') { slot.cache = data || null; slot.lastResult = null; }
+      if (!error) {
+        if (slot.lastResult?.probeError) slot.lastResult = null;
+        if (module === 'snapshot') {
+          slot.lvmCache = data; slot.cowTime = new Date().toLocaleTimeString();
+        } else if (module === 'volscan') {
+          slot.cache = data; slot.summary = ''; slot.task = null; slot.lastResult = null;
+        } else if (module === 'btrfs') slot.volCache = data;
+      }
+      if (sid() !== s || st.module !== module) return false;
+      paintProbe(module, slot);
+      return true;
     };
+    return {apply: data => finish('', data), fail: e => finish(e.message || String(e))};
+  }
+
+  function paintProbe(module, slot) {
+    const {error} = slot.pendingProbe;
+    delete slot.pendingProbe;
+    if (module === 'btdu') {
+      if (error) body.innerHTML = '<div class="result-msg err" role="status">检测失败：' + escapeHtml(error) + '。请返回工具列表后重新打开。</div>';
+      else renderBtdu(slot.cache);
+    } else if (module === 'volscan') {
+      if (error) {
+        body.innerHTML = slot.html;
+        restoreForm(slot); bindVolScanButtons();
+        showVolResult(`<div class="result-msg err">扫描失败：${escapeHtml(error)}</div>`);
+        logLine('扫描失败：' + error, 'err');
+      } else {
+        renderVolScan(slot.cache);
+        logLine(slot.cache.total ? `扫描完成：${slot.cache.total} 个占用进程。` : '扫描完成：未发现用户态占用；仍需核对 NFS、子挂载及内核引用后卸载。', 'ok');
+      }
+    } else if (error) {
+      const snapshot = module === 'snapshot', cached = snapshot ? slot.lvmCache : slot.volCache;
+      const result = {ok:false, probeError:true, msg:(snapshot ? '探测失败：' : '扫描失败：') + error};
+      if (cached) {
+        if (snapshot) { slot.lastResult = result; renderForm(cached); showResult(result); }
+        else { renderBtrfs(cached); btrfsShowResult(result); }
+        setBanner('⚠ 连接异常：以下为最后一次数据，请重新连接会话');
+      } else {
+        body.replaceChildren();
+        setBanner('⚠ 连接异常：无法获取数据，请重新连接会话');
+        logLine(result.msg, 'err');
+      }
+    } else if (module === 'snapshot') {
+      renderForm(slot.lvmCache);
+      updateHead(sid());
+      logLine('探测完成。', 'ok');
+    } else {
+      renderBtrfs(slot.volCache);
+      const count = slot.volCache.volumes?.length || 0;
+      logLine(count ? `扫描完成，发现 ${count} 个 BTRFS 存储卷。`
+        : '扫描完成：/volume* 下未发现 BTRFS 文件系统。', count ? 'ok' : 'warn');
+    }
   }
 
   // =====================================================================
@@ -563,6 +657,11 @@ const Tool = (() => {
       body.prepend(marker);
     }
     let space = {overlay_free: "未知", overlay_limit_bytes: null};
+    if (form) {
+      Object.assign(slot.lvmCache, space);
+      body.querySelector('#snap-free').textContent = '正在核验…';
+      form.dispatchEvent(new Event('spacechange'));
+    }
     try {
       const j = await (await fetch("/api/lvm/space?sid=" + encodeURIComponent(s))).json();
       if (j.ok && Number.isFinite(j.data?.overlay_limit_bytes)) {
@@ -591,6 +690,7 @@ const Tool = (() => {
       return;
     }
     if (ensureState(s).snap.busy) return;
+    stopCow(renderedState);
     const probe = beginProbe(s, "snapshot");
     paintTask();
     clearLog();
@@ -601,24 +701,12 @@ const Tool = (() => {
       const r = await fetch("/api/lvm/info?sid=" + encodeURIComponent(s));
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "探测失败");
-      if (!probe.apply("lvmCache", j.data || {})) return;
-      renderForm(j.data || {});
-      logLine("探测完成。", "ok");
+      if (!probe.apply(j.data || {})) return;
     } catch (e) {
-      if (!probe.fail()) return;
-      // v1.74：失败时若有上次成功数据，恢复数据视图 + 置顶断连提示，
-      // 失败原因写入结果区——不再让旧 PV/VG/LV 信息被失败日志冲掉
-      const st = ensureState(s);
-      if (st.snap.lvmCache) {
-        renderForm(st.snap.lvmCache);
-        showResult({ ok: false, msg: "探测失败：" + e.message });
-        setBanner("⚠ 连接异常：以下为最后一次数据，请重新连接会话");
-      } else {
-        setBanner("⚠ 连接异常：无法获取数据，请重新连接会话");
-        logLine("探测失败：" + e.message, "err");
-      }
+      if (!probe.fail(e)) return;
     }
     persist();
+    watchCow();
   }
 
   function renderForm(d) {
@@ -655,7 +743,7 @@ const Tool = (() => {
     const overlayFree = d.overlay_free || "未知";
     const defaultSize = snapshotDefault(d);
 
-    let vgOpts = '<option value="">— 选择卷组 —</option>';
+    let vgOpts = '<option value="">选择卷组</option>';
     vgs.forEach((v) => {
       vgOpts += `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)}（空闲 ${escapeHtml(v.free)}）</option>`;
     });
@@ -664,31 +752,26 @@ const Tool = (() => {
 
     // 联动：选 VG 后填充 LV
     const html = `
-      <div class="tool-form">
-        <div class="tool-row">
-          <label>卷组 (VG)</label>
+      <div class="tool-form tool-card snapshot-form">
+        <div class="lv-pair"><div class="tool-row">
+          <label for="snap-vg">卷组 (VG)</label>
           <select id="snap-vg">${vgOpts}</select>
         </div>
         <div class="tool-row">
-          <label>逻辑卷 (LV)</label>
-          <select id="snap-lv"><option value="">— 先选择卷组 —</option></select>
+          <label for="snap-lv">逻辑卷 (LV)</label>
+          <select id="snap-lv"><option value="">先选择卷组</option></select>
         </div>
-        <div class="tool-hint warn" id="snap-vg-hint" style="display:none">请先选择VG卷组。</div>
-        <div class="tool-row">
-          <label>快照大小</label>
-          <input autocomplete="off" type="text" id="snap-size" value="${defaultSize}" placeholder="输入快照容量，如 5G" aria-describedby="snap-space-hint" />
+        </div><div class="tool-hint warn" id="snap-vg-hint" style="display:none">请先选择VG卷组。</div>
+        <div class="lv-space">
+          <div class="tool-row"><label for="snap-size">快照大小</label>
+            <input autocomplete="off" type="text" id="snap-size" value="${defaultSize}" placeholder="如 5G" aria-describedby="snap-space-hint" /></div>
+          <div class="tool-hint warn" id="snap-space-hint" role="status" hidden></div>
+          <div class="lv-readout">/overlay 剩余 <b id="snap-free">${escapeHtml(overlayFree)}</b></div>
         </div>
-        <div class="tool-row">
-          <label>镜像路径</label>
-          <input autocomplete="off" type="text" id="snap-img" value="/overlay/snap.img" />
-        </div>
-        <div class="tool-hint warn" id="snap-space-hint" role="status" hidden></div>
-        <div class="tool-info">
-          可用 loop：${freeLoops.length ? freeLoops.map(escapeHtml).join("、") : "无（将自动探测）"}<br/>
-          /overlay 剩余：<span id="snap-free">${escapeHtml(overlayFree)}</span>
-        </div>
+        <div class="tool-row"><label for="snap-img">镜像路径</label><input autocomplete="off" type="text" id="snap-img" value="/overlay/snap.img" /></div>
+        <div class="lv-readout">可用 loop <span>${freeLoops.length ? freeLoops.map(escapeHtml).join('、') : '自动探测'}</span></div>
         <div class="tool-actions">
-          <button class="btn btn-sm btn-primary" id="snap-create" disabled>📸 创建快照</button>
+          <button class="btn btn-sm btn-primary" id="snap-create" disabled>创建快照</button>
         </div>
         <div class="tool-hint warn" id="snap-cache-hint" style="display:none">当前 LV 已启用缓存，请先卸载缓存后再创建快照。</div>
         <div class="tool-hint warn" id="snap-exist-hint" style="display:none">当前 LV 已存在快照，同一逻辑卷不可重复创建（如需重建请先删除旧快照）。</div>
@@ -696,9 +779,11 @@ const Tool = (() => {
       <div class="tool-result" id="snap-result"></div>
       <div class="tool-snaps">
         <div class="tool-snaps-title">已有快照（${snaps.length}）</div>
+        ${snaps.length ? `<div class="snap-usage-bar"><span id="snap-usage-status">COW · 每 5 秒刷新</span>
+          <button type="button" id="snap-usage-refresh" class="btn btn-sm">刷新</button></div>` : ''}
         ${snapRows}
       </div>
-      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>
+      ${logPanel()}
       <div class="tool-foot-hint" id="tool-foot-hint"></div>
     `;
     body.innerHTML = html;
@@ -715,8 +800,8 @@ const Tool = (() => {
       }
     }
 
-    body.dataset.vgs = JSON.stringify(vgs);
-    body.dataset.snaps = JSON.stringify(snaps);  // v1.50: LV 是否已有快照的判定数据
+    // The shared panel survives switches. Keep the filtered topology in this session only.
+    ensureState(sid()).snap.topology = {vgs, snaps};
     rebind(); // 重新绑定创建按钮、快照操作按钮、VG 联动
   }
 
@@ -725,12 +810,7 @@ const Tool = (() => {
     const lvSel = document.getElementById("snap-lv");
     if (!vgSel || !lvSel || vgSel.dataset.bound) return;
     vgSel.dataset.bound = "1";
-    let vgs = [];
-    try {
-      vgs = JSON.parse(body.dataset.vgs || "[]");
-    } catch (e) {
-      vgs = [];
-    }
+    const {vgs = [], snaps = []} = ensureState(sid()).snap.topology || {};
     const createBtn = document.getElementById("snap-create");
     const cacheHint = document.getElementById("snap-cache-hint");
     const size = document.getElementById("snap-size");
@@ -738,12 +818,8 @@ const Tool = (() => {
     const hint = document.getElementById("snap-space-hint");
     const space = ensureState(sid()).snap.lvmCache || {};
     // v1.50: 已有快照的源 LV 集合（vg/origin），用于置灰不可选
-    let snapOrigins = new Set();
-    try {
-      snapOrigins = new Set((JSON.parse(body.dataset.snaps || "[]"))
-        .map((s) => (s.vg || "") + "/" + (s.origin || ""))
-        .filter((x) => !x.endsWith("/")));
-    } catch (e) { snapOrigins = new Set(); }
+    const snapOrigins = new Set(snaps.map(s => (s.vg || "") + "/" + (s.origin || ""))
+      .filter(x => !x.endsWith("/")));
 
     function updateCreateState() {
       const selected = lvSel.selectedOptions[0];
@@ -768,7 +844,7 @@ const Tool = (() => {
       const vgHint = document.getElementById("snap-vg-hint");
       if (vgHint) vgHint.style.display = "none";
       const v = vgs.find((x) => x.name === vgSel.value);
-      lvSel.innerHTML = '<option value="">— 选择逻辑卷 —</option>';
+      lvSel.innerHTML = '<option value="">选择逻辑卷</option>';
       if (v) {
         v.lvs.forEach((l) => {
           const o = document.createElement("option");
@@ -805,28 +881,109 @@ const Tool = (() => {
     });
   }
 
+  function cowText(row) {
+    const value = String(row.data_percent ?? '').trim();
+    return 'COW ' + (/^\d+(?:\.\d+)?$/.test(value) && Number(value) <= 100 ? value + '%' : '—');
+  }
+  function snapBlock(row) {
+    if (row.changed) return '快照已变化';
+    if (row.invalid) return '已失效';
+    if (Number(row.data_percent) >= 100) return 'COW 已满';
+    if (row.origin_mounted !== false) return row.origin_mounted ? '已挂载' : '挂载状态未知';
+    return '';
+  }
+  function stopCow(st) {
+    if (!st) return;
+    clearTimeout(st.snap.cowTimer);
+    st.snap.cowView = (st.snap.cowView || 0) + 1;
+  }
+  function watchCow(immediate = false) {
+    const s = sid(), st = stateBySid.get(s), slot = st?.snap;
+    const marker = body.querySelector('#snap-usage-status'), refresh = body.querySelector('#snap-usage-refresh');
+    if (!slot || !marker || !refresh || !slot.lvmCache?.snaps?.length || st.module !== 'snapshot') return;
+    stopCow(st);
+    const view = slot.cowView, cache = slot.lvmCache;
+    const visible = () => st === stateBySid.get(s) && s === sid() && st.module === 'snapshot' &&
+      st.token === (meta(s).toolToken || '') && meta(s).status === 'connected' &&
+      slot.cowView === view && cache === slot.lvmCache && marker.isConnected && !document.hidden && !body.parentElement.hidden && !document.body.classList.contains('details-collapsed');
+    if (!visible()) return;
+    const schedule = () => { if (visible()) slot.cowTimer = setTimeout(readUsage, 5000); };
+    async function readUsage() {
+      if (!visible()) return;
+      if (slot.busy || slot.probing) { schedule(); return; }
+      clearTimeout(slot.cowTimer);
+      refresh.disabled = true;
+      try {
+        const j = await (await fetch('/api/lvm/usage?sid=' + encodeURIComponent(s))).json();
+        if (!visible() || slot.busy) return;
+        if (!j.ok || !Array.isArray(j.data?.snaps)) throw Error(j.message || '读取失败');
+        const byName = new Map(j.data.snaps.map(row => [row.vg + '/' + row.name, row]));
+        const rows = cache.snaps.filter(row => !isCacheRelated(row.name, row.origin));
+        const table = body.querySelectorAll('.tool-snap-table tbody tr');
+        let changed = false, unknown = false;
+        rows.forEach((row, i) => {
+          const next = byName.get(row.vg + '/' + row.name), tr = table[i];
+          if (!tr) return;
+          if (!next || next.origin !== row.origin || (row.lv_uuid && row.lv_uuid !== next.lv_uuid)) {
+            row.changed = true;
+          } else if (!row.changed) {
+            row.data_percent = next.data_percent;
+            row.invalid = next.invalid;
+          }
+          if (row.changed) row.data_percent = null;
+          changed ||= !!row.changed;
+          const value = tr.querySelector('.snap-cow');
+          value.textContent = cowText(row);
+          unknown ||= value.textContent === 'COW —';
+          const blocked = snapBlock(row);
+          const restore = tr.querySelector('[data-action="snap-restore"]');
+          restore.disabled = !!blocked;
+          tr.querySelector('[data-action="snap-delete"]').disabled = !!row.changed;
+          let badge = tr.querySelector('.tool-badge');
+          if (blocked) {
+            if (!badge) { badge = document.createElement('span'); badge.className = 'tool-badge warn'; tr.cells[1].firstElementChild.append(badge); }
+            badge.textContent = blocked;
+          } else badge?.remove();
+          const confirm = body.querySelector('#snap-confirm');
+          if (confirm && confirm.dataset.target === row.vg + '/' + row.name &&
+              (row.changed || (confirm.dataset.kind === 'restore' && blocked))) confirm.parentElement.remove();
+        });
+        slot.cowTime = new Date().toLocaleTimeString();
+        marker.textContent = changed ? '快照已变化，请重新探测' : unknown ? '部分 COW 未知 · ' + slot.cowTime : 'COW · ' + slot.cowTime + ' 更新';
+        marker.classList.toggle('warn', changed || unknown);
+        marker.title = '每 5 秒自动刷新';
+      } catch (e) {
+        if (!visible()) return;
+        marker.classList.add('warn');
+        marker.textContent = '刷新失败 · 保留' + (slot.cowTime || '上次') + '读数';
+        marker.title = e.message;
+      } finally {
+        if (visible()) { refresh.disabled = false; schedule(); }
+      }
+    }
+    refresh.disabled = false;
+    refresh.onclick = readUsage;
+    if (immediate) readUsage(); else schedule();
+  }
+
   function renderSnapList(snaps) {
     if (!snaps.length) {
       return '<div class="tool-empty">暂无快照。选择 VG/LV 并点击「创建快照」可生成新快照。</div>';
     }
     let html = '<table class="tool-snap-table"><thead><tr><th>卷组</th><th>快照名</th><th>源 LV</th><th>大小</th><th>操作</th></tr></thead><tbody>';
     snaps.forEach((s) => {
-      const mounted = s.origin_mounted !== false || s.invalid || Number(s.data_percent) >= 100;
-      const mountBadge = mounted
-        ? '<span class="tool-badge warn" title="源 LV 已挂载，还原前需先卸载">已挂载</span>'
-        : '';
-      const restoreBtn = mounted
-        ? `<button class="btn btn-sm btn-warn" disabled title="源 LV 处于挂载状态，请先解除挂载再还原">⏪ 还原</button>`
-        : `<button class="btn btn-sm btn-warn" data-action="snap-restore" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}">⏪ 还原</button>`;
+      const blocked = snapBlock(s);
+      const mountBadge = blocked ? `<span class="tool-badge warn">${blocked}</span>` : '';
+      const restoreBtn = `<button class="btn btn-sm btn-warn" data-action="snap-restore" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}" ${blocked ? 'disabled' : ''}>还原</button>`;
       html += `<tr>
         <td data-label="卷组">${escapeHtml(s.vg)}</td>
-        <td data-label="快照名">${escapeHtml(s.name)}${mountBadge}</td>
+        <td data-label="快照名"><span>${escapeHtml(s.name)}${mountBadge}</span></td>
         <td data-label="源 LV">${escapeHtml(s.origin || "—")}</td>
-        <td data-label="大小">${escapeHtml(s.size)}${s.data_percent ? `<br>COW ${escapeHtml(String(s.data_percent))}%` : ""}${s.invalid ? "（已失效）" : ""}</td>
+        <td data-label="大小"><span>${escapeHtml(s.size)} <b class="snap-cow">${cowText(s)}</b></span></td>
         <td data-label="操作" class="tool-snap-actions">
           <div class="tool-actions-col">
             ${restoreBtn}
-            <button class="btn btn-sm" data-action="snap-delete" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}">🗑 删除</button>
+            <button class="btn btn-sm" data-action="snap-delete" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}">删除</button>
           </div>
         </td>
       </tr>`;
@@ -850,6 +1007,7 @@ const Tool = (() => {
     if(!j.ok)throw new Error(j.message || "刷新失败");
     if(!ctx.valid())return;
     ctx.slot.lvmCache=j.data;
+    ctx.slot.cowTime = new Date().toLocaleTimeString();
     ctx.slot.renderCached=!ctx.visible();
     ctx.ui(()=>{renderForm(j.data); if(ctx.slot.lastResult)showResult(ctx.slot.lastResult);paintTask();});
   }
@@ -857,8 +1015,14 @@ const Tool = (() => {
     const el=document.getElementById("snap-result"), s=sid(), st=ensureState(s);
     if(!el || st.snap.busy)return;
     const detail=(st.snap.lvmCache?.snaps || []).find(x=>x.vg===vg&&x.name===snap);
-    el.innerHTML=`<div class="result-msg warn">确认${kind==="delete"?"删除":"还原"}：${escapeHtml(meta(s).host || s)} · ${escapeHtml(vg)}/${escapeHtml(snap)} · 源 LV ${escapeHtml(detail?.origin || "未知")}。${kind==="restore"?"源卷数据将恢复到快照时点。":"该快照将无法再用于还原。"}<br><button id="snap-confirm" class="btn btn-sm btn-warn">确认${kind==="delete"?"删除":"还原"}</button> <button id="snap-confirm-cancel" class="btn btn-sm">取消</button></div>`;
-    document.getElementById("snap-confirm").onclick=()=>{if(stateBySid.get(s)===st&&sid()===s)snapshotAction(kind,vg,snap);};
+    el.innerHTML=`<div class="result-msg warn">确认${kind==="delete"?"删除":"还原"}：${escapeHtml(deviceLabel(s))} · ${escapeHtml(vg)}/${escapeHtml(snap)} · 源 LV ${escapeHtml(detail?.origin || "未知")}。${kind==="restore"?"源卷数据将恢复到快照时点。":"该快照将无法再用于还原。"}<br><button id="snap-confirm" class="btn btn-sm btn-warn">确认${kind==="delete"?"删除":"还原"}</button> <button id="snap-confirm-cancel" class="btn btn-sm">取消</button></div>`;
+    const confirm = document.getElementById('snap-confirm');
+    confirm.dataset.target = vg + '/' + snap;
+    confirm.dataset.kind = kind;
+    confirm.onclick = () => {
+      if (confirm.isConnected && stateBySid.get(s) === st && sid() === s && st.module === 'snapshot' &&
+          st.token === (meta(s).toolToken || '') && detail && !detail.changed && (kind !== 'restore' || !snapBlock(detail))) snapshotAction(kind,vg,snap);
+    };
     document.getElementById("snap-confirm-cancel").onclick=()=>{el.innerHTML="";persist();};
     // Confirmation is intentionally invalidated by navigation.
     persist();
@@ -882,7 +1046,7 @@ const Tool = (() => {
       if(kind==="restore"&&j.data.merging){ctx.ui(()=>logLine("正在监视进度，任务固定在原设备。","info"));await pollRestoreProgress(ctx,j.data.task_id);}
       else await refreshSnapshot(ctx);
     }catch(e){ctx.result({ok:false,msg:e.message});}
-    finally{ctx.finish();}
+    finally{ctx.finish(); if (ctx.visible()) watchCow();}
   }
   async function pollRestoreProgress(ctx,jobId) {
     while(ctx.valid()){
@@ -1115,7 +1279,6 @@ const Tool = (() => {
         (d?.power?'<div class="wake-note">未检测到机械硬盘</div>':'');
     body.innerHTML=`<section class="wake-panel">
       <div class="wake-box"><div class="wake-flex"><strong class="wake-state ${d?.running?'on':''}">${label}</strong><span class="wake-chip">${escapeHtml(d?.arch||'自动识别架构')}</span></div>
-      <div class="wake-host">${escapeHtml(meta(s).name||meta(s).host||s)}</div>
       ${d?.running?`<div class="wake-versions">${pair('运行版本',d.active_build||'未识别')}${pair('已运行',wakeElapsed(d.elapsed),'elapsed')}</div>`:''}
       ${pair('日志占用',wakeSize(d?.total)+' / 1 GiB','size')}
       <progress max="1073741824" value="${Number(d?.total)||0}"></progress>
@@ -1143,7 +1306,7 @@ const Tool = (() => {
          noTool?button('install',w.busy==='install'?'正在注入…':'注入',true,'btn-primary'):''}
       ${idle?.state==='current'?button('start_manual',w.busy==='start_manual'?'正在启动…':'开始运行',d.total<d.limit,'btn-primary'):!older&&d?.installed&&!d?.running?button('start',w.busy==='start'?'正在启动…':'开始运行',d?.installed&&!d.running&&d.total<d.limit,'btn-primary'):''}
       ${d?.running?button('stop',w.busy==='stop'?'正在停止…':'停止运行',d.owned):''}`}
-      ${button('report','查看报告',d?.total>0)}`}
+      ${button('report','查看报告',d?.total>0,d?.running && !older && !manual ? 'btn-primary' : '')}`}
       <div role="status" class="wake-note ${w.failed?'wake-error':''}">${escapeHtml(w.busy==='standby'?'正在休眠并复查硬盘状态…':w.notice||issue||(versionsDiffer?'独立文件已替换，原进程仍在运行。':d?.running?'断开 SSH 继续监测 · 48 小时或 1 GiB 自动停止':'日志保存在 NAS 的 /root 目录。'))}</div>
     </section>`;
     paintWakeExport(s,st);
@@ -1330,10 +1493,12 @@ const Tool = (() => {
         if(r.disk)text(cell,'b','wake-disk',group.map(it=>it.disk).sort().join(' · '));
         const same=group.every(it=>it.text===r.text);
         text(cell,'span','wake-title',same?r.text:'同轮唤醒，展开查看各盘记录');
-        if(r.user)text(cell,'strong','wake-user',[r.user,r.target].filter(Boolean).join('  →  '));
+        const evidence = text(cell,'details','wake-evidence','');
+        text(evidence,'summary','','查看证据');
+        if(r.user)text(evidence,'strong','wake-user',[r.user,r.target].filter(Boolean).join('  →  '));
         const ctl=group.find(it=>it.control?.includes('PID'))?.control||r.control;
-        if(ctl)text(cell,'div','wake-note',`触发服务  ${ctl} · ModifyUser`);
-        for(const value of [r.lead,r.later])if(value)text(cell,'div','wake-note',value);
+        if(ctl)text(evidence,'div','wake-note',`触发服务  ${ctl} · ModifyUser`);
+        for(const value of [r.lead,r.later])if(value)text(evidence,'div','wake-note',value);
         const details=group.flatMap(it=>it.detail||[]);
         const firstBytes=new Map();
         for(const a of details){
@@ -1342,19 +1507,20 @@ const Tool = (() => {
         }
         if(firstBytes.size>1){
           const sorted=[...firstBytes].sort((a,b)=>b[1]-a[1]);
-          if(sorted[0][1]>sorted[1][1])text(cell,'div','wake-note',`首轮读写量最大  ${sorted[0][0]} · ${wakeSize(sorted[0][1])}`);
+          if(sorted[0][1]>sorted[1][1])text(evidence,'div','wake-note',`首轮读写量最大  ${sorted[0][0]} · ${wakeSize(sorted[0][1])}`);
         }
         for(const role of ['首轮','后续','会话线索']){
           const lines=[...new Set(details.filter(a=>a.role===role).flatMap(a=>a.exact&&a.processes.length?a.processes:[a.unit]))];
-          if(lines.length)text(cell,'div','wake-io-phase',`${role}  ${lines.slice(0,4).join('、')}${lines.length>4?' 等':''}`);
+          if(lines.length)text(evidence,'div','wake-io-phase',`${role}  ${lines.slice(0,4).join('、')}${lines.length>4?' 等':''}`);
         }
         const nearby=[...new Set(group.flatMap(it=>it.nearby||[]))];
         if(nearby.length){
-          const changes=text(cell,'details','wake-nearby','');
+          const changes=text(evidence,'details','wake-nearby','');
           text(changes,'summary','',`首笔前 60 秒内的启停操作（${nearby.length}）`);
           text(changes,'div','wake-note','按时间接近程度排列，仅供排查，不能单凭这些记录确定唤醒原因。');
           for(const value of nearby)text(changes,'div','wake-io-phase',value);
         }
+        if(evidence.childElementCount===1) evidence.remove();
         if(details.length||group.length>1||r.timeline?.length||r.storage?.length){
           const more=text(cell,'details','','');text(more,'summary','',group.length>1?`查看 ${group.length} 块硬盘的读写证据`:'查看读写证据');
           if(r.timeline?.length)text(more,'div','wake-note',r.timeline.join(' · '));
@@ -1440,22 +1606,14 @@ const Tool = (() => {
     const s = sid(); if (!s) return;
     const st = ensureState(s), slot = st.btdu;
     if (slot.busy || slot.probing) return;
-    slot.probing = true;
     const probe = beginProbe(s, "btdu");
     body.innerHTML = BTDU_EMPTY; persist();
     try {
       const j = await (await fetch("/api/btdu/info?sid=" + encodeURIComponent(s))).json();
       if (!j.ok) throw new Error(j.message || "检测失败");
-      const visible = probe.apply("cache", j.data);
-      if (stateBySid.get(s) !== st) return;
-      slot.lastResult = null;
-      if (!visible) return;
-      renderBtdu(j.data);
+      if (!probe.apply(j.data || {})) return;
     } catch (e) {
-      if (!probe.fail()) return;
-      body.innerHTML = '<div class="result-msg err" role="status">检测失败：' + escapeHtml(e.message) + '。请返回工具列表后重新打开。</div>';
-    } finally {
-      slot.probing = false;
+      if (!probe.fail(e)) return;
     }
     persist();
   }
@@ -1464,11 +1622,12 @@ const Tool = (() => {
     if (!d) { body.innerHTML = BTDU_EMPTY; return; }
     const slot = ensureState(sid()).btdu;
     const selected = d.mounts.includes(slot.mount) ? slot.mount : d.mounts[0] || "";
+    const volumes = d.mounts.map(m => `<option value="${escapeHtml(m)}"${m === selected ? ' selected' : ''}>${escapeHtml(m)}</option>`).join('');
     body.innerHTML = `<div class="tool-form btdu-form">
-      <div class="btdu-volume-card"><div class="btdu-volume-head"><span class="btdu-volume-icon">${btduIcon('drive')}</span><label for="btdu-mount">存储卷</label></div>
-      <div class="btdu-select-wrap"><select id="btdu-mount" aria-describedby="btdu-volume-note"${!d.mounts.length || slot.busy ? ' disabled' : ''}>${d.mounts.length ? d.mounts.map(m => `<option value="${escapeHtml(m)}"${m === selected ? ' selected' : ''}>${escapeHtml(m)}</option>`).join('') : '<option value="">未发现 Btrfs 卷</option>'}</select>${btduIcon('down')}</div>
-      <p id="btdu-volume-note">仅显示 Btrfs 卷</p></div>
-      <div class="btdu-actions"><button type="button" class="btn" id="btdu-install"${slot.busy ? ' disabled' : ''}>${btduIcon('inject')}<span>${slot.busy ? '正在注入…' : '注入工具'}</span></button>
+      ${volumeField('btdu-mount', volumes || '<option value="">未发现 Btrfs 卷</option>', {
+        note: '仅显示 Btrfs 卷', disabled: !d.mounts.length || slot.busy
+      })}
+      <div class="btdu-actions"><button type="button" class="btn" id="btdu-install"${slot.busy || d.installed ? ' disabled' : ''}>${btduIcon('inject')}<span>${slot.busy ? '正在注入…' : d.installed ? '已存在工具，无需重复注入' : '注入工具'}</span></button>
       <button type="button" class="btn" id="btdu-copy">${btduIcon('copy')}<span>复制运行命令</span></button></div>
       <div id="btdu-result" role="status" hidden></div></div>`;
     updateBtduSelection();
@@ -1507,10 +1666,10 @@ const Tool = (() => {
       if (!ctx.valid()) return;
       ctx.slot.cache = j.data;
       ctx.result(j.data);
-      if (ctx.visible()) Status.toast(j.data.already_installed ? '已存在工具，无需重复注入' : '注入成功', '', 'ok', 3000, {compact:true});
+      if (ctx.visible()) toolToast(j.data.already_installed ? '已存在工具，无需重复注入' : '注入成功', '', 'ok', 3000, {compact:true});
     } catch (e) {
       ctx.result({ok:false, msg:e.message});
-      if (ctx.visible()) Status.toast('注入失败', e.message, 'err', 4000);
+      if (ctx.visible()) toolToast('注入失败', e.message, 'err', 4000);
     }
     finally { ctx.finish(); }
   }
@@ -1523,25 +1682,22 @@ const Tool = (() => {
       return;
     }
     if (ensureState(s).volscan.busy) return;
+    ensureState(s).volscan.pending = null;
     const probe = beginProbe(s, "volscan");
     const mount = getInputValue("volscan-mount", "");
     for (const id of ['volscan-stopall','volscan-startlast','volscan-stopall-go']) {
       const button = document.getElementById(id); if (button) button.disabled = true;
     }
-    showVolResult(`<div class="result-msg ok">正在扫描 ${escapeHtml(mount)} 的占用进程（fuser + /proc）…</div>`);
+    showVolResult(`<div class="result-msg">正在扫描 ${escapeHtml(mount)} 的占用进程…</div>`);
     persist();
     try {
       const r = await fetch("/api/volume/occupants?sid=" + encodeURIComponent(s)
         + "&mount=" + encodeURIComponent(mount));
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "扫描失败");
-      if (!probe.apply("cache", j.data)) return;
-      renderVolScan(j.data);
-      logLine(j.data.total ? `扫描完成：${j.data.total} 个占用进程。` : "扫描完成：未发现用户态占用；仍需核对 NFS、子挂载及内核引用后卸载。", "ok");
+      if (!probe.apply(j.data || {})) return;
     } catch (e) {
-      if (!probe.fail()) return;
-      showVolResult(`<div class="result-msg err">扫描失败：${escapeHtml(e.message || e)}</div>`);
-      logLine("扫描失败：" + (e.message || e), "err");
+      if (!probe.fail(e)) return;
     }
     persist();
   }
@@ -1556,36 +1712,22 @@ const Tool = (() => {
     // v2.03：原生 datalist 样式与 UI 不匹配，改为与 VG/LV 一致的下拉列表
     const mountOpts = (d.mounts || []).map((m) =>
       `<option value="${escapeHtml(m)}"${m === mount ? " selected" : ""}>${escapeHtml(m)}</option>`).join("");
-    // v1.99：紧凑布局——只列服务名（chip），去掉每行进程数与单独启停按钮；
-    // Docker 容器区整体移除（停 docker_serv 即带下容器，用户定）
-    // v2.00：日志式可滑动列表框，一行一个服务
-    let rows = "";
-    const svcs = d.services || [];
-    const sess = (d.sessions || []).map((x) => x.unit);
-    let listLines = "";
-    if (svcs.length) {
-      listLines += `<div class="volscan-sec">systemd 服务（${svcs.length}）</div>`;
-      svcs.forEach((x) => {
-        const reason = x.protection_reason || volumeServiceProtection(x.unit);
-        const retained = x.protected || reason;
-        listLines += `<div>• ${escapeHtml(x.unit)}${retained ? ` <span class="muted">（已保护${reason ? " · " + escapeHtml(reason) : ""}）</span>` : ""}</div>`;
-      });
-    }
-    if (sess.length) {
-      listLines += `<div class="volscan-sec">用户会话（${sess.length}，仅展示）</div>`;
-      sess.forEach((u) => { listLines += `<div>• ${escapeHtml(u)}</div>`; });
-    }
-    if ((d.loose || []).length) {
-      listLines += `<div class="volscan-sec">其他进程（仅展示，${d.loose.length}）</div>`;
-      d.loose.slice(0, 20).forEach((p) => { listLines += `<div>• ${escapeHtml(p.comm || "?")}（pid ${p.pid}）</div>`; });
-    }
-    rows = listLines ? `<div class="volscan-list-box">${listLines}</div>` : "";
+    const actions = buildStopAllList(d);
+    const retained = (d.services || []).filter(x => x.protected || volumeServiceProtection(x.unit));
+    const passive = [...(d.sessions || []).map(x=>x.unit), ...(d.containers || []).map(x=>`容器 · ${x.unit}`), ...(d.loose || []).map(x=>`${x.comm || '?'} · PID ${x.pid}`)];
+    const group = (label, items, render, cls = '', open = false) =>
+      `<details class="vol-group ${cls}"${open ? ' open' : ''}><summary>${label} · ${items.length} 项</summary>
+        <div class="vol-items" tabindex="0" aria-label="${label}清单">${items.map(render).join('') || '<p>没有可停用的服务</p>'}</div></details>`;
+    const rows = group('可停用', actions, x => `<div class="vol-item"><span>${escapeHtml(x.label)}</span><small>${Number(x.count)||1} 处占用</small></div>`,
+      'vol-candidates', actions.length > 0 && actions.length <= 3) +
+      group('受保护', retained, x => `<div class="vol-item"><span>${escapeHtml(x.unit)}</span><small class="muted">已保护 · ${escapeHtml(x.protection_reason || volumeServiceProtection(x.unit) || '关键服务')}</small></div>`, 'volscan-list-box') +
+      (passive.length ? group('仅展示', passive, x => `<div class="vol-item">${escapeHtml(x)}</div>`) : '');
     // NFS 导出也属于占用结果，保留其操作范围说明。
     let extraMsgs = "";
     const nfs = d.nfs || { exports: [], active: false };
     if ((nfs.exports || []).length) {
       extraMsgs += `<div class="result-msg warn">⚠️ NFS 导出占用（nfsd 内核持有，lsof/fuser 看不见）：${escapeHtml(nfs.exports.join("、"))}` +
-        `（nfsd ${nfs.active ? "运行中" : "未运行，但内核导出仍生效"}）。一键停用仅撤销此设备关联路径的导出，并记录原客户端和选项供恢复。</div>`;
+        `（nfsd ${nfs.active ? "运行中" : "未运行，但内核导出仍生效"}）。确认后仅撤销此设备关联路径的导出，并记录原客户端和选项供恢复。</div>`;
     }
     const summary = d.total
       ? ""
@@ -1594,19 +1736,12 @@ const Tool = (() => {
     const startBtn = stoppedN
       ? `<button class="btn btn-sm" id="volscan-startlast" title="${escapeHtml(st.volscan.stopped.map(r => r.unit).join('、'))}">▶ 一键启动上次停用（${stoppedN}）</button>` : "";
     body.innerHTML = `
-      <div class="tool-form">
-        <div class="tool-row">
-          <label>挂载点</label>
-          <select id="volscan-mount">${mountOpts}</select>
-        </div>
-        <div class="tool-actions">
-          <button class="btn btn-sm btn-primary" id="volscan-scan">🔎 扫描占用</button>
-          <button class="btn btn-sm" id="volscan-stopall" ${d.complete === false ? "disabled" : ""}>⛔ 一键停用所有应用</button>
-          ${startBtn}
-        </div>
-      </div>
+      ${volumeField('volscan-mount', mountOpts)}
+      <div class="tool-actions vol-actions"><button class="btn btn-sm btn-primary" id="volscan-stopall" ${d.complete === false ? 'disabled' : ''}>核对停用清单（${actions.length} 项）</button>${startBtn}</div>
       <div class="tool-result" id="volscan-result">${d.complete === false ? `<div class="result-msg err">扫描不完整：${escapeHtml((d.issues || []).join("；"))}。已禁止批量停用。</div>` : ""}${extraMsgs}${summary}${rows}</div>
-      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>`;
+      ${logPanel()}`;
+    body.scrollTop = 0;
+    updateHead(sid());
     bindVolScanButtons();
     persist();
   }
@@ -1621,12 +1756,11 @@ const Tool = (() => {
     };
     const mount=document.getElementById("volscan-mount");
     if(mount&&!mount.dataset.bound){mount.dataset.bound="1";mount.addEventListener("change",()=>{
-      const st=ensureState(sid());st.volscan.pending=null;st.volscan.probeSequence=(st.volscan.probeSequence||0)+1;
+      const st=ensureState(sid());st.volscan.pending=null;st.volscan.probing=false;st.volscan.probeSequence=(st.volscan.probeSequence||0)+1;
       document.getElementById("volscan-stopall").disabled=true;
       const restore = document.getElementById('volscan-startlast'); if (restore) restore.disabled = true;
       showVolResult('<div class="result-msg warn">目标挂载点已改变，请重新扫描后操作。</div>');persist();
     });}
-    bind("volscan-scan", () => volscanDetect());
     bind("volscan-stopall", () => requestStopAll());
     bind("volscan-stopall-go", () => executeStopAll());
     bind("volscan-stopall-cancel", () => volscanDetect());
@@ -1636,6 +1770,7 @@ const Tool = (() => {
   function showVolResult(html) {
     const el = document.getElementById("volscan-result");
     if (el) el.innerHTML = html;
+    else if (body.querySelector('.tool-empty')) body.innerHTML = `<div id="volscan-result" role="status">${html}</div>`;
   }
 
   // 关键服务继续显示占用，但从确认清单及最终请求中排除；后台独立校验。
@@ -1651,7 +1786,7 @@ const Tool = (() => {
     });
     return list;
   }
-  // v2.01：确认条插在结果区顶部（占用清单已在下方日志框中，不再重复枚举）
+  // 确认区单独滚动完整清单，让目标、确认与取消始终在清单外。
   function requestStopAll() {
     const st = ensureState(sid());
     const scan=st.volscan.cache;
@@ -1669,14 +1804,17 @@ const Tool = (() => {
       persist();
       return;
     }
-    st.volscan.pending = list;
+    st.volscan.pending = {list, scan, token:st.token, until:performance.now()+30000};
     const banner = document.createElement("div");
     banner.id = "volscan-stopall-banner";
     banner.className = "result-msg warn";
-    banner.innerHTML = `目标 ${escapeHtml(meta(sid()).host || sid())} · ${escapeHtml(scan.mount)}。一键停用将停止 ${list.length} 项（已保护的关键服务继续运行，Docker 容器不处理）。` +
-      ` <button class="btn btn-sm btn-primary" id="volscan-stopall-go">✅ 确认停用（${list.length} 项）</button>` +
-      ` <button class="btn btn-sm" id="volscan-stopall-cancel">取消</button>`;
+    banner.innerHTML = `目标 ${escapeHtml(deviceLabel(sid()))} · ${escapeHtml(scan.mount)}。将停用 ${list.length} 项，已保护的关键服务继续运行。` +
+      (list.length > 4 ? '<div class="vol-review-hint">滚动查看完整清单</div>' : '') +
+      `<ul tabindex="0" aria-label="待停用清单">${list.map(x=>`<li>${escapeHtml(x.label)}</li>`).join('')}</ul>` +
+      `<div class="vol-confirm-actions"><button class="btn btn-sm btn-warn" id="volscan-stopall-go">确认停用（${list.length} 项）</button>` +
+      `<button class="btn btn-sm" id="volscan-stopall-cancel">取消</button></div>`;
     el.insertBefore(banner, el.firstChild);
+    banner.querySelector(".vol-confirm-actions").scrollIntoView({block:"nearest"});
     persist();
     bindVolScanButtons();
   }
@@ -1690,7 +1828,11 @@ const Tool = (() => {
   async function volumeBatch(action) {
     const st=ensureState(sid()), scan=st.volscan.cache;
     const allowed=new Set(buildStopAllList(scan||{}).map(x=>x.unit));
-    const list=action==="stop" ? (st.volscan.pending||[]).filter(x=>allowed.has(x.unit)) : [...(st.volscan.stopped||[])].reverse();
+    const pending = st.volscan.pending;
+    if (action==='stop' && (!pending || pending.scan!==scan || pending.token!==(meta(sid()).toolToken||'') || pending.until <= performance.now())) {
+      st.volscan.pending = null; setStopAllBanner('确认已过期，请重新核对清单。'); return;
+    }
+    const list=action==="stop" ? pending.list.filter(x=>allowed.has(x.unit)) : [...(st.volscan.stopped||[])].reverse();
     if(!list.length || !scan || scan.mount!==getInputValue('volscan-mount','') || (action==='stop' && scan.complete===false))return;
     const ctx=taskContext("volscan",scan?.mount||"原设备恢复清单",action==="stop"?"批量停用":"批量恢复");if(!ctx)return;
     const errors=[];let count=0;ctx.slot.pending=null;
@@ -1748,7 +1890,7 @@ const Tool = (() => {
     // 不再做 df / btrfs fi us 等重探测
     btrfsOverviewPollers[s] = setInterval(() => {
       // 仅在 btrfs 模块视图时刷新（避免后台无谓抓取）
-      if (sid() === s && stateBySid.get(s)?.module === "btrfs") btrfsBalanceWatch(s);
+      if (balanceVisible(s)) btrfsBalanceWatch(s);
       else btrfsStopOverviewPoller(s);
     }, 20 * 1000);
   }
@@ -1758,6 +1900,16 @@ const Tool = (() => {
   function mergeBalance(slot, volume, status, readNo) {
     if ((slot.progressNo.get(volume.mount) || 0) > readNo) return;
     slot.progressNo.set(volume.mount, readNo);
+    if (!status || status.ok === false || !status.state || status.state === 'unknown') {
+      if (slot.prog?.mount === volume.mount && slot.prog.active) {
+        slot.prog.active = false;
+        if (slot.sel === volume.mount) slot.lastResult = {ok:false,msg:'进度更新失败，已停止自动步进。本轮仍可能运行。'};
+      }
+      slot.stale.set(volume.mount, status?.msg || '进度更新失败');
+      return;
+    }
+    slot.stale.delete(volume.mount);
+    slot.lastSeen.set(volume.mount, new Date().toLocaleTimeString());
     if (status?.state === "none" && volume.balance?.state === "done") return;
     volume.balance = status;
   }
@@ -1774,21 +1926,34 @@ const Tool = (() => {
       const j = await r.json();
       if (stateBySid.get(s) !== st) return;
       if (!j.ok || !Array.isArray(j.data?.volumes)) throw new Error(j.message || "总览读取失败");
-      const previous = new Map((slot.overviewCache?.volumes || []).map(v => [v.mount, v.balance]));
+      const previous = new Map((slot.overviewCache?.volumes || []).map(v => [v.mount, v]));
       slot.overviewCache = j.data;
       for (const volume of slot.overviewCache.volumes) {
         const status = volume.balance;
-        volume.balance = previous.get(volume.mount);
+        const old = previous.get(volume.mount);
+        if (old && old.device !== volume.device) {
+          if (slot.sel === volume.mount) slot.sel = slot.infoCache = slot.lastResult = null;
+          slot.drafts.delete(volume.mount);
+          if (slot.prog?.mount === volume.mount) slot.prog.active = false;
+          delete slot.jobs[volume.mount]; btrfsStopPoller(s, volume.mount);
+        }
+        volume.balance = old?.device === volume.device ? old?.balance : undefined;
         mergeBalance(slot, volume, status, readNo);
+      }
+      for (const mount of previous.keys()) if (!slot.overviewCache.volumes.some(v => v.mount === mount)) {
+        if (slot.prog?.mount === mount) slot.prog.active = false;
+        slot.drafts.delete(mount); delete slot.jobs[mount]; btrfsStopPoller(s, mount);
       }
       if (slot.sel && !slot.overviewCache.volumes?.some(v => v.mount === slot.sel)) {
         slot.sel = slot.infoCache = slot.lastResult = null;
       }
       if (s === sid() && st.module === "btrfs") {
         renderBtrfsOverview();
+        updateHead(s);
         persist();
       }
     } catch (e) {
+      if (stateBySid.get(s) === st) failWatch(s, st, readNo);
       if (stateBySid.get(s) === st && s === sid() && st.module === "btrfs" && !slot.overviewCache)
         btrfsShowResult({ok:false, msg:"总览读取失败：" + e.message});
     } finally {
@@ -1816,53 +1981,71 @@ const Tool = (() => {
     return el ? el.value : "";
   }
 
-  // v1.81：渲染总览（左侧存储卷卡片列表 + 底部统一进度框）
+  let armed = null;
+  const balanceVisible = s => sid() === s && stateBySid.get(s)?.module === 'btrfs' && !body.parentElement.hidden && !document.hidden && !document.body.classList.contains('details-collapsed');
+  function disarm() {
+    if (!armed) return;
+    clearTimeout(armed.timer);
+    armed.button.textContent = armed.label;
+    armed.button.removeAttribute('data-armed');
+    armed = null;
+  }
+  function retireConfirmation() {
+    if (!renderedState) return;
+    renderedState.recovery.checked = {};
+    renderedState.volscan.pending = null;
+    renderedState.wake.pending = null;
+    body.querySelector('#volscan-stopall-banner')?.remove();
+    body.querySelector('#snap-confirm')?.parentElement?.remove();
+  }
+  function paneChanged() {
+    disarm();
+    if (renderedModule === 'snapshot') watchCow(true);
+    if (body.parentElement.hidden || document.hidden || document.body.classList.contains('details-collapsed')) {
+      retireConfirmation();
+      if (renderedModule === 'recovery') paintRecovery(renderedState.recovery);
+      if (renderedModule === 'wake') paintWake(renderedSid,renderedState);
+    }
+    const s = sid(), st = stateBySid.get(s);
+    if (!balanceVisible(s)) { btrfsStopOverviewPoller(s); return; }
+    if (st.btrfs.overviewCache) { btrfsBalanceWatch(s); btrfsStartOverviewPoller(s); }
+  }
+  document.addEventListener('visibilitychange', paneChanged);
+  // Observe the final collapsed state after the button's own click handler.
+  document.addEventListener('click', event => {
+    if (event.target.closest('#btn-toggle-details')) paneChanged();
+  });
+  window.addEventListener('blur', disarm);
+  body.addEventListener('input', disarm);
+  body.addEventListener('toggle', e => { if (!e.target.open && e.target.contains(armed?.button || null)) disarm(); }, true);
+  function rememberDraft(slot) {
+    const ops = body.querySelector('#btrfs-ops');
+    if (!slot.sel || ops?.dataset.mount !== slot.sel) return;
+    const fields = {};
+    for (const el of ops.querySelectorAll('input')) fields[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+    slot.drafts.set(slot.sel, {fields, progressive: !ops.querySelector('#btrfs-prog-panel').hidden});
+  }
   function renderBtrfsOverview() {
-    const healthEl = document.getElementById("btrfs-health");
-    const progEl = document.getElementById("btrfs-progress");
-    if (!healthEl || !progEl) return;
-    const st = ensureState(sid());
-    const vols = st.btrfs.overviewCache?.volumes || [];
-    if (!st.btrfs.sel && document.getElementById("btrfs-dusage")) {
-      document.getElementById("btrfs-volume-info").replaceChildren();
-      btrfsShowResult(null);
-      renderBtrfsOps();
+    const health = document.getElementById('btrfs-health');
+    if (!health) return;
+    const slot = ensureState(sid()).btrfs, vols = slot.overviewCache?.volumes || [];
+    const ops = document.getElementById('btrfs-ops');
+    if (ops.dataset.mount !== (slot.sel || '')) {
+      disarm();
+      renderBtrfsOps(); btrfsShowResult(slot.lastResult);
     }
-    if (!vols.length) {
-      healthEl.innerHTML = '<div class="tool-empty-sm">暂无数据，点击上方「扫描存储卷」。</div>';
-      progEl.innerHTML = '<div class="tool-empty-sm">暂无 balance 状态数据。</div>';
-      return;
-    }
-    // 左侧卡片列表：存储空间 N + 健康徽标 + 关键数字；长设备名只进悬浮 title
-    healthEl.innerHTML = vols.map((v) => {
-      const sel = btrfsMount() === v.mount ? " sel" : "";
-      const dataTxt = v.data ? `Data ${v.data.pct}%` : "Data —";
-      const unTxt = v.unalloc_h ? `Unalloc ${v.unalloc_h}` : "";
-      const msg = v.health && v.health !== "ok" ? `<div class="bf-vol-msg">${escapeHtml(v.health_msg || "")}</div>` : "";
-      return `<div class="bf-vol-card${sel}" data-mount="${escapeHtml(v.mount)}"`
-        + ` title="${escapeHtml(v.short || v.mount)} · ${escapeHtml(v.device || "")}">`
-        + `<div class="bf-vol-head"><span class="bf-vol-name">存储空间 ${escapeHtml(v.num)}</span>${btrfsHealthBadge(v.health)}</div>`
-        + `<div class="bf-vol-meta">${escapeHtml(dataTxt)}${unTxt ? " · " + escapeHtml(unTxt) : ""}</div>${msg}</div>`;
-    }).join("");
+    health.innerHTML = vols.map(v => `<button type="button" data-mount="${escapeHtml(v.mount)}" class="bf-vol-card ${v.mount===slot.sel?'sel':''}" aria-pressed="${v.mount===slot.sel}">
+      <span class="bf-device">${btduIcon('drive')}<span><b>存储空间 ${escapeHtml(String(v.num))}</b><small>${escapeHtml(v.mount)}</small></span></span>
+      ${v.health==='ok'?'':btrfsHealthBadge(v.health)}
+      <span class="bf-used">已用 ${escapeHtml(v.used || '—')} / ${escapeHtml(v.size || '—')}</span>
+      ${v.health_msg ? `<span class="bf-vol-msg">${escapeHtml(v.health_msg)}</span>` : ''}</button>`).join('') || '<div class="tool-empty-sm">'+(slot.overviewCache?'未发现 Btrfs 存储卷':'正在读取存储卷…')+'</div>';
+    for (const card of health.querySelectorAll('.bf-vol-card')) card.onclick = () => {
+      if (slot.busy || slot.sel === card.dataset.mount || !card.isConnected) return;
+      disarm(); rememberDraft(slot);
+      slot.sel = card.dataset.mount; slot.lastResult = slot.infoCache = null;
+      renderBtrfsOverview(); persist();
+    };
     renderBtrfsProgress(vols);
-    // 卡片点击 = 选中该卷 → 右侧操作面板联动（v1.82）
-    healthEl.querySelectorAll(".bf-vol-card").forEach((card) => {
-      if (card.dataset.bound) return;
-      card.dataset.bound = "1";
-      card.addEventListener("click", () => {
-        const st2 = ensureState(sid());
-        if (st2.btrfs.sel !== card.dataset.mount) {
-          btrfsShowResult(null);
-          document.getElementById("btrfs-volume-info").replaceChildren();
-          st2.btrfs.infoCache = null;
-        }
-        st2.btrfs.sel = card.dataset.mount;
-        healthEl.querySelectorAll(".bf-vol-card").forEach((c) => c.classList.remove("sel"));
-        card.classList.add("sel");
-        renderBtrfsOps();
-        persist();
-      });
-    });
   }
 
   // v2.14: 底部「Balance 进度」卡独立渲染（watch 只刷新这一块，不重绘健康卡）
@@ -1873,6 +2056,7 @@ const Tool = (() => {
       progEl.innerHTML = '<div class="tool-empty-sm">暂无 balance 状态数据。</div>';
       return;
     }
+    const slot = ensureState(sid()).btrfs;
     progEl.innerHTML = vols.map((v) => {
       const b = v.balance || {};
       let inner;
@@ -1887,6 +2071,8 @@ const Tool = (() => {
         inner = `<div class="bf-prog-txt ok">已完成（已迁移 ${b.relocated || 0} / ${b.chunks || 0} 块）</div>`;
       } else if (b.state === "starting") {
         inner = '<div class="bf-prog-txt">等待任务启动…</div>';
+      } else if (b.state === 'cancelling' || b.state === 'cancelled') {
+        inner = `<div class="bf-prog-txt">${b.state === 'cancelling'?'正在确认取消结果…':'已取消'}</div>`;
       } else if (b.state === "unknown") {
         inner = '<div class="bf-prog-txt">状态暂时未知，请刷新确认</div>';
       } else if (b.state === "error") {
@@ -1894,8 +2080,17 @@ const Tool = (() => {
       } else {
         inner = '<div class="bf-prog-txt">无任务</div>';
       }
-      return `<div class="bf-prog-row"><div class="bf-prog-name">存储空间 ${escapeHtml(v.num)}</div>${inner}</div>`;
+      const stale = slot.stale.has(v.mount);
+      const since = slot.lastSeen.get(v.mount);
+      return `<div class="bf-prog-row" ${slot.sel && slot.sel !== v.mount ? "hidden" : ""}><div class="bf-prog-name">${slot.sel ? (stale?'上次进度':'当前进度') : '存储空间 '+escapeHtml(String(v.num))}</div>${!b.state && stale?'':inner}
+        ${stale?`<div class="bf-stale" role="alert">更新失败，${since?'显示 '+escapeHtml(since)+' 的进度':'当前状态未知'}</div>`:''}</div>`;
     }).join("");
+    syncBalanceActions(slot);
+  }
+  function failWatch(s, st, readNo) {
+    const slot = st.btrfs, volumes = slot.overviewCache?.volumes || [];
+    for (const volume of volumes) mergeBalance(slot, volume, null, readNo);
+    if (s === sid() && st.module === 'btrfs') { disarm(); renderBtrfsProgress(volumes); btrfsShowResult(slot.lastResult); }
   }
 
   // v2.14: 20 秒轻量 watch——只拉各卷 balance 状态与百分比，合并进缓存后单刷进度卡
@@ -1907,51 +2102,80 @@ const Tool = (() => {
     try {
       const r = await fetch("/api/btrfs/balance/overview?sid=" + encodeURIComponent(s));
       const j = await r.json();
-      if (!j.ok || stateBySid.get(s) !== st) return;
-      const volumes = slot.overviewCache?.volumes;
-      if (!volumes) return;
-      for (const status of j.data.volumes || []) {
-        const volume = volumes.find(v => v.mount === status.mount);
-        if (volume) mergeBalance(slot, volume, status, readNo);
+      if (stateBySid.get(s) !== st) return;
+      if (!j.ok || !Array.isArray(j.data?.volumes)) throw new Error('进度读取失败');
+      const volumes = slot.overviewCache?.volumes || [];
+      for (const volume of volumes) {
+        const status = j.data.volumes.find(v => v.mount === volume.mount);
+        mergeBalance(slot, volume, status?.balance || status, readNo);
       }
-      if (s === sid() && st.module === "btrfs") renderBtrfsProgress(volumes);
-    } catch (e) { /* watch 静默失败，下个周期重试 */ }
+      if (s === sid() && st.module === 'btrfs') {renderBtrfsProgress(volumes); if (slot.lastResult) btrfsShowResult(slot.lastResult);}
+    } catch { if (stateBySid.get(s) === st) failWatch(s, st, readNo); }
     finally { slot.watching = false; }
   }
 
-  // v1.82：右侧操作面板——选中卷后才出现 dusage 填写与操作按钮（图标 + hover 详情）
   function renderBtrfsOps() {
-    const ops = document.getElementById("btrfs-ops");
+    const ops = document.getElementById('btrfs-ops'), slot = ensureState(sid()).btrfs;
     if (!ops) return;
-    const st = ensureState(sid());
-    const sel = st.btrfs.sel;
-    if (!sel) {
-      ops.innerHTML = '<div class="bf-ops-empty">选择存储卷卡片后，<br/>在此填写 dusage 并开始平衡。</div>';
-      return;
+    ops.dataset.mount = slot.sel || '';
+    if (!slot.sel) { ops.replaceChildren(); return; }
+    const draft = slot.drafts.get(slot.sel);
+    const input = (id, val, label, min=0) => `<label>${label}<input type="number" autocomplete="off" id="btrfs-${id}" min="${min}" max="100" step="1" value="${val}"></label>`;
+    const metaBox = prefix => `<label class="bf-ck"><input type="checkbox" id="btrfs-${prefix}musage"> 元数据</label>`;
+    ops.innerHTML = `<div class="bf-links"><button class="btn btn-sm" id="btrfs-info-btn" aria-controls="btrfs-volume-info" aria-expanded="false">${btduIcon('down')} <span>用量详情</span></button><button class="btn btn-sm" id="btrfs-status-btn">${btduIcon('refresh')} 刷新进度</button></div>
+      <div class="tool-info" id="btrfs-volume-info" aria-live="polite"></div>
+      <div class="bf-modes"><button id="btrfs-single">单次平衡</button><button id="btrfs-prog">渐进平衡</button></div>
+      <div id="bf-single-panel"><div class="bf-fields">${input('dusage',10,'dusage (%)')}${metaBox('')}</div>
+        <button class="btn btn-primary" id="btrfs-start">开始单次平衡</button></div>
+      <div id="btrfs-prog-panel" hidden><div class="bf-fields">${input('prog-start',0,'起点 (%)')}${input('prog-end',10,'终点 (%)')}${input('prog-step',5,'步长',1)}</div>
+        ${metaBox('prog-')}<p class="bf-note">每轮结束后自动步进，后续轮次需保持连接。</p>
+        <button class="btn btn-primary" id="btrfs-prog-go">开始渐进平衡</button></div>
+      <div id="bf-invalid" role="alert"></div><div id="bf-chain"></div>
+      <div id="bf-cancel-row"><button class="btn btn-warn" id="btrfs-cancel">取消当前任务</button></div>
+      <details class="bf-extra"><summary>高级操作 · 全量平衡</summary><p>全量平衡可能持续数小时。请先确认工作空间和目标卷。</p><button class="btn btn-warn" id="btrfs-full">全量平衡</button></details>`;
+    for (const el of ops.querySelectorAll('input')) {
+      const val = draft?.fields[el.id];
+      if (val != null) el[el.type==='checkbox'?'checked':'value'] = val;
     }
-    const vols = (st.btrfs.overviewCache && st.btrfs.overviewCache.volumes) || [];
-    const v = vols.find((x) => x.mount === sel);
-    const nameHtml = v ? `存储空间 ${escapeHtml(v.num)} <span class="bf-vol-sub">(${escapeHtml(v.short || "")})</span>`
-      : escapeHtml(sel);
-    const usedHtml = v && v.used ? `<div class="bf-ops-meta">已用 ${escapeHtml(v.used)} / ${escapeHtml(v.size || "—")} · ${escapeHtml(v.use_pct || "")}</div>` : "";
-    ops.innerHTML = `
-      <div class="bf-sec-title">操作</div>
-      <div class="bf-ops-vol">${nameHtml}</div>${usedHtml}
-      <div class="bf-ops-row">
-        <label>dusage</label>
-        <input autocomplete="off" type="number" id="btrfs-dusage" value="${st.btrfs.dusageVal || 10}" min="1" max="100" />
-        <label class="bf-ck"><input type="checkbox" id="btrfs-musage" />Metadata</label>
-      </div>
-      <div class="tool-actions bf-actions">
-        <button class="btn btn-sm ibtn" id="btrfs-info-btn" title="btrfs fi usage 块使用详情" aria-label="查看块使用详情">${btduIcon("scan")}</button>
-        <button class="btn btn-sm ibtn" id="btrfs-start" title="开始平衡（单次，当前 dusage）" aria-label="开始单次平衡">${btduIcon("balance")}</button>
-        <button class="btn btn-sm ibtn" id="btrfs-prog" title="渐进平衡（区间步进）：设置区间与步长，逐轮跑到结束值" aria-label="配置渐进平衡">${btduIcon("progressive")}</button>
-        <button class="btn btn-sm ibtn" id="btrfs-status-btn" title="刷新 balance 状态" aria-label="刷新平衡状态">${btduIcon("refresh")}</button>
-        <button class="btn btn-sm btn-warn ibtn" id="btrfs-cancel" title="取消进行中的平衡" aria-label="取消平衡">${btduIcon("stop")}</button>
-        <button class="btn btn-sm btn-warn ibtn" id="btrfs-full" title="全量平衡 --full-balance（最后手段，耗时数小时）" aria-label="全量平衡">${btduIcon("warn")}</button>
-        <span class="ibtn-help" title="平衡只回收利用率低于 dusage 的数据块；按 SOP 从 10 起逐步加大。本轮后台运行；渐进后续轮次需保持客户端连接。">?</span>
-      </div>`;
+    paintBtrfsInfo(slot);
+    setBalanceMode(!!draft?.progressive);
     rebind();
+  }
+  function setBalanceMode(progressive) {
+    disarm();
+    document.getElementById('bf-single-panel').hidden = progressive;
+    document.getElementById('btrfs-prog-panel').hidden = !progressive;
+    document.getElementById('btrfs-single').setAttribute('aria-pressed', String(!progressive));
+    document.getElementById('btrfs-prog').setAttribute('aria-pressed', String(progressive));
+    document.getElementById('bf-invalid').textContent = '';
+  }
+  function syncBalanceActions(slot) {
+    const ops = body.querySelector('#btrfs-ops');
+    if (!slot.sel || !ops?.querySelector('#btrfs-start')) return;
+    const v = slot.overviewCache?.volumes.find(x=>x.mount===slot.sel), b = v?.balance;
+    const stale = slot.stale.has(slot.sel) || !b || !!slot.scanFailed || !!slot.probing;
+    const active = ['running','starting','cancelling','paused','active'].includes(b?.state);
+    const prog = slot.prog, own = prog?.active && prog.mount === slot.sel;
+    const locked = stale || slot.busy || active || !!prog?.active || !['none','done','error','cancelled'].includes(b?.state);
+    for (const id of ['btrfs-start','btrfs-prog-go','btrfs-full']) ops.querySelector('#'+id).disabled = locked;
+    if (armed?.st?.btrfs === slot && ((locked && armed.kind === 'full') || (armed.kind === 'cancel' && (stale || !active || armed.job !== b?.task_id)))) disarm();
+    const query = ops.querySelector('#btrfs-status-btn');
+    query.textContent = slot.scanFailed ? '需重新扫描' : stale ? '重新查询进度' : '刷新进度';
+    query.disabled = !!slot.scanFailed || !!slot.busy || !!slot.polling?.[slot.sel];
+    ops.classList.toggle('bf-tracking', !!(active || stale));
+    const cancel = ops.querySelector('#btrfs-cancel');
+    cancel.parentElement.hidden = !active;
+    cancel.disabled = stale || slot.busy || b?.state === 'cancelling' || !b?.task_id || slot.jobs[slot.sel] !== b.task_id;
+    const unowned = active && !stale && (!b.task_id || slot.jobs[slot.sel] !== b.task_id);
+    cancel.title = unowned ? '仅可取消已确认身份的本会话任务' : '';
+    if (!cancel.hasAttribute('data-armed')) cancel.textContent = unowned ? '其他任务 · 仅查看进度' : b?.state === 'cancelling' ? '正在确认取消结果…' : '取消当前任务';
+    ops.querySelector('#bf-chain').innerHTML = own ? `<p>渐进平衡 · 当前 ${prog.cur}% / 目标 ${prog.end}%</p><button class="btn btn-sm" id="btrfs-prog-stop">停止自动步进</button>` : '';
+  }
+  function balanceNumber(id, label, min=0) {
+    const el = document.getElementById('btrfs-'+id), val = el.value;
+    if (/^[0-9]{1,3}$/.test(val) && +val >= min && +val <= 100) return +val;
+    document.getElementById('bf-invalid').textContent = `${label}须为 ${min}–100 的整数`;
+    el.focus(); return null;
   }
 
   function btrfsLog(msg, cls) {
@@ -1979,7 +2203,12 @@ const Tool = (() => {
       persist();
       return;
     }
+    disarm(); persist();
+    const slot = ensureState(s).btrfs;
+    slot.infoCache = null;
+    paintBtrfsInfo(slot);
     const probe = beginProbe(s, "btrfs");
+    paintTask();
     clearLog();
     clearBanner();
     logLine("正在扫描 /volume* 下的 BTRFS 挂载点…", "info");
@@ -1988,27 +2217,14 @@ const Tool = (() => {
       const r = await fetch("/api/btrfs/scan?sid=" + encodeURIComponent(s));
       const j = await r.json();
       if (!j.ok) throw new Error(j.message || "扫描失败");
-      if (!probe.apply("volCache", j.data || {})) return;
-      renderBtrfs(j.data || {});
-      const vols = (j.data && j.data.volumes) || [];
-      logLine(vols.length ? `扫描完成，发现 ${vols.length} 个 BTRFS 存储卷。`
-        : "扫描完成：/volume* 下未发现 BTRFS 文件系统。", vols.length ? "ok" : "warn");
+      if (!probe.apply(j.data || {})) return;
     } catch (e) {
-      if (!probe.fail()) return;
-      const st = ensureState(s);
-      if (st.btrfs.volCache) {
-        renderBtrfs(st.btrfs.volCache);
-        btrfsShowResult({ ok: false, msg: "扫描失败：" + e.message });
-        setBanner("⚠ 连接异常：以下为最后一次数据，请重新连接会话");
-      } else {
-        setBanner("⚠ 连接异常：无法获取数据，请重新连接会话");
-        logLine("扫描失败：" + e.message, "err");
-      }
+      if (!probe.fail(e)) return;
     }
     persist();
   }
 
-  function btrfsInfoHtml(u) {
+  function btrfsInfoHtml(u, overviewWarning) {
     const row = (k, v, cls) =>
       `<div class="bc-kv"><span class="k">${escapeHtml(k)}</span><span class="v ${cls || ""}">${escapeHtml(v)}</span></div>`;
     let html = `<div class="bc-dev-card"><div class="bc-dev-title">btrfs fi usage — ${escapeHtml(u.mount)}</div>`;
@@ -2021,87 +2237,110 @@ const Tool = (() => {
         u.metadata.pct > 80 ? "warn" : "ok");
     }
     html += row("Unallocated", u.unalloc_h || "—", "ok");
-    (u.warnings || []).forEach((w) => {
-      html += `<div class="tool-hint warn" style="display:block">${escapeHtml(w)}</div>`;
-    });
+    for (const warning of u.warnings || []) {
+      if (!overviewWarning?.includes(warning)) html += `<div class="bf-vol-msg">${escapeHtml(warning)}</div>`;
+    }
     html += "</div>";
     return html;
   }
 
-  function renderBtrfs(d) {
+  function renderBtrfs(d, restored = false) {
     const st = ensureState(sid());
-    const infoHtml = st.btrfs.sel && st.btrfs.infoCache?.mount === st.btrfs.sel ? btrfsInfoHtml(st.btrfs.infoCache) : "";
-    // v1.82：左列 = 存储卷卡片列表（点击选中），右列 = 操作面板（选中后出现 dusage + 图标按钮）
-    const html = `
-      <div class="bf-layout">
-        <div class="bf-left">
-          <div class="bf-sec-title">存储卷</div>
-          <div id="btrfs-health"></div>
-        </div>
-        <div class="bf-right" id="btrfs-ops"></div>
-      </div>
-      <div class="tool-info" id="btrfs-volume-info">${infoHtml}</div>
-      <div class="tool-result" id="btrfs-result"></div>
-      <div class="bf-prog-box">
-        <div class="bf-prog-title">平衡进度</div>
-        <div id="btrfs-progress" role="status"></div>
-      </div>
-      <div class="tool-log-wrap"><div class="tool-log-title">日志</div><div class="tool-log-box" id="tool-log"></div></div>
-      <div class="tool-foot-hint" id="btrfs-foot-hint"></div>`;
-    body.innerHTML = html;
-    rebind();
+    body.innerHTML = `<section class="bf-summary"><div id="btrfs-health"></div>
+        <div id="btrfs-progress" role="status"></div></section>
+      <div id="btrfs-ops"></div><div class="tool-result" id="btrfs-result"></div>
+      ${logPanel(st.btrfs.logs, false)}`;
     const stB = ensureState(sid());
     if (stB && stB.btrfs && stB.btrfs.lastResult) btrfsShowResult(stB.btrfs.lastResult);
     // v1.81：先渲染缓存总览，再拉最新数据并启动轻量轮询；操作面板按选中态联动
     renderBtrfsOps();
     renderBtrfsOverview();
-    btrfsOverview(sid());
-    btrfsStartOverviewPoller(sid());
+    if (!restored || !st.btrfs.overviewCache) btrfsOverview(sid());
+    if (balanceVisible(sid())) btrfsStartOverviewPoller(sid());
+  }
+
+  function paintBtrfsInfo(slot) {
+    const btn = body.querySelector('#btrfs-info-btn'), panel = body.querySelector('#btrfs-volume-info');
+    if (!btn || !panel) return;
+    const info = slot.infoCache;
+    btn.setAttribute('aria-expanded', String(!!info));
+    btn.querySelector('span').textContent = info ? '收起详情' : '用量详情';
+    if (!info) panel.replaceChildren();
+    else if (info.data) {
+      const volume = slot.overviewCache?.volumes.find(v => v.mount === info.mount);
+      panel.innerHTML = btrfsInfoHtml(info.data, volume?.health_msg);
+    } else panel.textContent = info.error || '正在读取空间用量…';
   }
 
   async function btrfsInfo() {
-    const mount=btrfsMount(),ctx=taskContext("btrfs",mount,"读取空间用量");if(!ctx)return;
+    const s = sid(), st = stateBySid.get(s), slot = st?.btrfs, mount = slot?.sel;
+    if (!mount || st.module !== 'btrfs') return;
+    disarm();
+    if (slot.infoCache) {
+      slot.infoCache = null;
+      paintBtrfsInfo(slot);
+      return;
+    }
+    // This disclosure is a read, not a balance task. Closing it retires just this request.
+    const info = slot.infoCache = {mount};
+    paintBtrfsInfo(slot);
     try {
-      const j=await (await fetch(ctx.url("/api/btrfs/info")+"&mount="+encodeURIComponent(mount))).json();
-      if(!j.ok)throw new Error(j.message||"读取失败");
-      if (!ctx.valid() || ctx.slot.sel !== mount) return;
-      ctx.slot.infoCache=j.data;
-      ctx.ui(()=>{if(btrfsMount()===mount)document.getElementById("btrfs-volume-info").innerHTML=btrfsInfoHtml(j.data);});
-      ctx.result({ok:true,msg:j.data.health==="unknown"?"部分字段未知，请核对原始用量。":(j.data.warnings?.length?"读取完成，请查看空间提示。":"读取完成。")});
-    }catch(e){ctx.result({ok:false,msg:e.message});}finally{ctx.finish();}
+      const query = new URLSearchParams({sid:s, mount});
+      const j = await (await fetch('/api/btrfs/info?' + query, {method:'GET'})).json();
+      if (!j.ok) throw new Error(j.message || '读取失败');
+      if (j.data?.mount !== mount) throw new Error('目标存储卷已变化，请重新扫描');
+      info.data = j.data;
+    } catch (e) { info.error = '读取失败：' + e.message; }
+    if (stateBySid.get(s) !== st || slot.infoCache !== info || slot.sel !== mount || st.token !== (meta(s).toolToken || '')) return;
+    if (sid() === s && st.module === 'btrfs') paintBtrfsInfo(slot);
   }
   async function btrfsStart(mode) {
     const mount=btrfsMount(),st=ensureState(sid());
     if(!mount){btrfsShowResult({ok:false,msg:"请先选择目标存储卷"});return;}
-    if(mode==="progressive"){btrfsRenderProgPanel();persist();return;}
-    if(st.btrfs.prog?.active){btrfsShowResult({ok:false,msg:"渐进链正在执行，请先停止自动步进"});return;}
-    const dusage=Number(getInputValue("btrfs-dusage","10")),musage=!!document.getElementById("btrfs-musage")?.checked;
-    if(!Number.isInteger(dusage)||dusage<0||dusage>100){btrfsShowResult({ok:false,msg:"dusage 须为 0–100 的整数"});return;}
-    st.btrfs.dusageVal=dusage;
-    await balanceStart(sid(),mount,dusage,musage,mode==="full",false);
+    const slot = st.btrfs;
+    if (slot.busy || slot.prog?.active || slot.stale.has(mount) || !balanceVisible(sid()) || st.token !== (meta(sid()).toolToken || '')) return;
+    document.getElementById('bf-invalid').textContent = '';
+    if (mode === 'progressive') {
+      const start = balanceNumber('prog-start','起点'); if (start == null) return;
+      const end = balanceNumber('prog-end','终点'); if (end == null) return;
+      const step = balanceNumber('prog-step','步长',1); if (step == null) return;
+      if (start > end) { document.getElementById('bf-invalid').textContent = '起点不能大于终点'; return; }
+      const musage = document.getElementById('btrfs-prog-musage').checked;
+      slot.prog = {active:true, start, end, step, cur:start, mount, musage};
+      return balanceStart(sid(),mount,start,musage,false,true);
+    }
+    const full = mode === 'full', dusage = full ? 100 : balanceNumber('dusage','dusage');
+    if (dusage == null) return;
+    await balanceStart(sid(), mount, dusage, !full && document.getElementById('btrfs-musage').checked, full, false);
   }
   async function balanceStart(s,mount,dusage,musage,full,progressive) {
     // Background rounds must not create a task on whichever NAS is currently selected.
     const st=stateBySid.get(s);if(!st)return;
     const token=st.token;
-    if(st.btrfs.busy)return;
+    const volume = st.btrfs.overviewCache?.volumes.find(v=>v.mount===mount);
+    if(st.btrfs.busy || st.btrfs.probing || !volume || !['none','done','error','cancelled'].includes(volume.balance?.state) || st.btrfs.scanFailed || st.btrfs.stale.has(mount)) {
+      if (progressive) st.btrfs.prog.active = false;
+      return;
+    }
+    if (armed?.st === st) disarm();
     st.btrfs.busy=true;
     const valid=()=>stateBySid.get(s)===st&&(meta(s).toolToken||"")===token;
     const visible=()=>valid()&&sid()===s&&st.module==="btrfs"&&st.btrfs.sel===mount;
-    st.btrfs.task={id:crypto.randomUUID(),device:meta(s).host||s,target:mount,operation:progressive?"渐进平衡":"启动平衡",started:Date.now(),status:"正在提交"};
+    st.btrfs.task={id:crypto.randomUUID(),device:deviceLabel(s),target:mount,operation:progressive?"渐进平衡":"启动平衡",started:Date.now(),status:"正在提交"};
     if(visible())paintTask();
     const result=obj=>{if(!valid()||st.btrfs.sel!==mount)return;st.btrfs.lastResult=obj;if(visible()){btrfsShowResult(obj);persist();}};
     try {
-      const j=await (await fetch("/api/btrfs/balance/start?sid="+encodeURIComponent(s)+"&token="+encodeURIComponent(token)+"&mount="+encodeURIComponent(mount)+"&dusage="+dusage+(musage?"&musage=1":"")+(full?"&full=1":""),{method:"POST"})).json();
+      const j=await (await fetch("/api/btrfs/balance/start?sid="+encodeURIComponent(s)+"&token="+encodeURIComponent(token)+"&mount="+encodeURIComponent(mount)+"&device="+encodeURIComponent(volume.device || "")+"&dusage="+dusage+(musage?"&musage=1":"")+(full?"&full=1":""),{method:"POST"})).json();
       if(!j.ok)throw new Error(j.message||"启动失败");
       if(!valid())return;
+      if(!j.data?.task_id) throw new Error("未收到任务编号，请重新扫描确认状态");
       st.btrfs.jobs=st.btrfs.jobs||{};st.btrfs.jobs[mount]=j.data.task_id;
       st.btrfs.task.status="NAS 本轮执行中";
-      updateBalanceProgress(s, st, mount, {state:"starting"});
-      if(visible())btrfsLog("balance 已启动。","ok");
+      updateBalanceProgress(s, st, mount, {state:"starting",task_id:j.data.task_id});
+      if(visible())btrfsLog(`${mount} · balance 已启动。${full?"全量平衡":`dusage=${dusage}${musage?"，包含元数据":""}`}`,"ok");
       btrfsStartPoller(s,mount,progressive?20000:60000);
-      btrfsOverview(s);
-      setTimeout(()=>{if(valid())btrfsPollFor(s,mount);},3000);
+      const job = j.data.task_id;
+      setTimeout(()=>{if(valid() && st.btrfs.jobs[mount]===job)btrfsPollFor(s,mount);},3000);
     } catch(e) {
       if(st.btrfs.prog?.mount===mount)st.btrfs.prog.active=null;
       st.btrfs.task.status="失败／待核实";
@@ -2109,120 +2348,29 @@ const Tool = (() => {
     } finally {st.btrfs.busy=false;if(visible()){paintTask();persist();}}
   }
 
-  // v2.14: 渐进平衡内嵌配置面板（UI 内展开/收起，非弹窗）
-  function btrfsRenderProgPanel() {
-    const ops = document.getElementById("btrfs-ops");
-    if (!ops) return;
-    const old = document.getElementById("btrfs-prog-panel");
-    if (old) { old.remove(); return; } // 再点一次 🚀 收起面板
-    const st = ensureState(sid());
-    const p = st.btrfs.prog;
-    const vols = (st.btrfs.overviewCache && st.btrfs.overviewCache.volumes) || [];
-    const v = vols.find((x) => x.mount === btrfsMount());
-    const volName = v ? `存储空间 ${escapeHtml(v.num)}` : escapeHtml(btrfsMount());
-    const div = document.createElement("div");
-    div.className = "bf-prog-panel";
-    div.id = "btrfs-prog-panel";
-    if (p && p.active && typeof p.end === "number") {
-      div.innerHTML = `
-        <div class="bf-sec-title">渐进平衡（区间步进）</div>
-        <div class="bf-prog-desc" style="color:var(--focus-success)">渐进平衡进行中：当前 dusage=${p.cur}（区间 ${p.start}-${p.end}，步长 ${p.step}）</div>
-        <div class="bf-prog-desc">每轮完成后自动 +${p.step}。关闭客户端或断线将停止后续步进，当前轮仍在 NAS 继续。</div>
-        <div class="tool-actions"><button class="btn btn-sm btn-warn" id="btrfs-prog-stop">⏹ 停止自动步进</button></div>`;
-    } else {
-      div.innerHTML = `
-        <div class="bf-sec-title">渐进平衡（区间步进）</div>
-        <div class="bf-prog-grid">
-          <div class="bf-prog-field">
-            <div class="bf-prog-label">① 平衡区间（dusage）</div>
-            <div class="bf-prog-ctl">
-              <input autocomplete="off" type="number" id="btrfs-prog-start" value="${p && typeof p.start === "number" ? p.start : 0}" min="0" max="100" />
-              <span>–</span>
-              <input autocomplete="off" type="number" id="btrfs-prog-end" value="${p && typeof p.end === "number" ? p.end : (st.btrfs.dusageVal || 50)}" min="0" max="100" />
-            </div>
-          </div>
-          <div class="bf-prog-field">
-            <div class="bf-prog-label">② 步长（每轮完成后递增）</div>
-            <div class="bf-prog-ctl">
-              <input autocomplete="off" type="number" id="btrfs-prog-step" value="${p && typeof p.step === "number" ? p.step : 5}" min="1" max="100" />
-              <label class="bf-ck"><input type="checkbox" id="btrfs-prog-musage" ${p && p.musage ? "checked" : ""} />Metadata</label>
-            </div>
-          </div>
-        </div>
-        <div class="bf-prog-desc">需保持客户端和 SSH 连接。重连后请先刷新并确认当前轮，手动重设剩余区间。每轮完成后 +步长（如区间 0-50、步长 5 → 依次跑 0 5 10 … 50），跑到结束值为止。</div>
-        <div class="tool-actions"><button class="btn btn-sm btn-primary" id="btrfs-prog-go">🚀 开始渐进平衡</button></div>`;
-    }
-    ops.appendChild(div);
+  // Confirmation belongs only to this live button, never to a session draft.
+  function confirmBalance(kind) {
+    const s = sid(), st = stateBySid.get(s), slot = st?.btrfs, mount = slot?.sel;
+    const vol = slot?.overviewCache?.volumes.find(v=>v.mount===mount);
+    const button = document.getElementById('btrfs-'+kind);
+    if (!balanceVisible(s) || !vol || !button || button.disabled || slot.busy || slot.stale.has(mount) || st.token !== (meta(s).toolToken || '')) return;
+    const job = slot.jobs[mount];
+    const ok = armed && armed.kind === kind && armed.button === button && armed.st === st && armed.mount === mount &&
+      armed.device === vol.device && armed.job === job && performance.now() < armed.until;
+    disarm();
+    if (ok) return kind === 'full' ? btrfsStart('full') : btrfsCancel();
+    armed = {kind, button, label:button.textContent, job, st, mount, device:vol.device, until:performance.now()+6000, timer:setTimeout(disarm,6000)};
+    button.dataset.armed='1'; button.textContent = `再次点击确认${kind==='full'?'全量平衡':'取消'} · ${mount}`;
   }
-
-  body.addEventListener("click", event => {
-    if(event.target.closest("#btrfs-prog-go")) {
-      const st2 = ensureState(sid());
-      if(st2.btrfs.busy||st2.btrfs.prog?.active)return;
-      const start = parseInt((document.getElementById("btrfs-prog-start") || {}).value, 10);
-      const end = parseInt((document.getElementById("btrfs-prog-end") || {}).value, 10);
-      const step = parseInt((document.getElementById("btrfs-prog-step") || {}).value, 10);
-      const musage = !!(document.getElementById("btrfs-prog-musage") || {}).checked;
-      const mount = btrfsMount();
-      if (!(start >= 0 && start <= 100) || !(end >= 0 && end <= 100)) {
-        btrfsShowResult({ ok: false, msg: "区间需在 0-100 之间" }); return;
-      }
-      if (!(step >= 1)) { btrfsShowResult({ ok: false, msg: "步长需 ≥ 1" }); return; }
-      if (start > end) { btrfsShowResult({ ok: false, msg: "起始不能大于结束" }); return; }
-      if (!mount) { btrfsShowResult({ ok: false, msg: "请先选择目标存储卷" }); return; }
-      st2.btrfs.prog = { active: true, start, end, step, cur: start, mount, musage };
-      persist();
-      document.getElementById("btrfs-prog-panel")?.remove();
-      btrfsLog(`【渐进平衡】启动：区间 ${start}-${end}，步长 ${step}，从 dusage=${start} 开始。`, "ok");
-      btrfsProgStartRun(sid(), mount, start, musage);
-    }
-    if(event.target.closest("#btrfs-prog-stop")) {
-      const st3 = ensureState(sid());
-      if (st3.btrfs.prog) st3.btrfs.prog.active = null;
-      btrfsShowResult({ ok: true, msg: "渐进链将在本轮结束后停止自动步进（当前 balance 不中断，可用 ⏹ 取消）。" });
-      btrfsLog("【渐进平衡】已请求停止自动步进。", "warn");
-      persist();
-      btrfsRenderProgPanel(); // 重绘面板为配置态
-    }
+  body.addEventListener('click', e => {
+    if (!e.target.closest('#btrfs-prog-stop')) return;
+    const slot = stateBySid.get(sid())?.btrfs;
+    if (slot?.prog?.mount !== slot?.sel) return;
+    slot.prog.active = false;
+    btrfsShowResult({ok:true,msg:'已停止自动步进，本轮仍在 NAS 执行。'});
+    syncBalanceActions(slot); persist();
   });
 
-  // v2.14: 渐进链单轮启动（绕过 dusage 输入框校验，允许 0 起步）
-  async function btrfsProgStartRun(s, mount, dusage, musage) {
-    return balanceStart(s,mount,dusage,musage,false,true);
-  }
-
-  async function btrfsFull() {
-    const btn = document.getElementById("btrfs-full");
-    if (!btn) return;
-    // 二次确认（同 bcache 卸载的武装态模式，v1.82 图标按钮：换图标 + 换 title）
-    const ARM_TITLE = "全量平衡 --full-balance（最后手段，耗时数小时）";
-    if (btn.dataset.armed !== "1") {
-      btn.dataset.armed = "1";
-      btn.classList.add("btn-danger");
-      btn.innerHTML = btduIcon("confirm");
-      btn.setAttribute("aria-label", "再次点击确认全量平衡");
-      btn.title = "全量平衡非常耗时（可能数小时），再点一次确认";
-      setTimeout(() => {
-        if (btn.isConnected && btn.dataset.armed === "1") {
-          btn.dataset.armed = "";
-          btn.classList.remove("btn-danger");
-          btn.innerHTML = btduIcon("warn");
-          btn.setAttribute("aria-label", "全量平衡");
-          btn.title = ARM_TITLE;
-        }
-      }, 6000);
-      return;
-    }
-    btn.dataset.armed = "";
-    btn.classList.remove("btn-danger");
-    btn.innerHTML = btduIcon("warn");
-    btn.setAttribute("aria-label", "全量平衡");
-    btn.title = ARM_TITLE;
-    btrfsStart("full");
-  }
-
-  // Render each successful status once, in its volume's progress row. A
-  // background poll can update its own cache but must not touch another view.
   function updateBalanceProgress(s, st, mount, status, readNo = ++st.btrfs.readNo) {
     const slot = st.btrfs;
     const volumes = slot.overviewCache?.volumes || [];
@@ -2239,6 +2387,7 @@ const Tool = (() => {
     expected.btrfs.polling=expected.btrfs.polling||{};
     if(expected.btrfs.polling[mount])return;
     expected.btrfs.polling[mount]=true;
+    if (s === sid() && expected.module === 'btrfs') syncBalanceActions(expected.btrfs);
     const readNo = ++expected.btrfs.readNo, job = expected.btrfs.jobs?.[mount];
     const valid=()=>stateBySid.get(s)===expected&&(meta(s).toolToken||"")===expected.token && expected.btrfs.jobs?.[mount] === job;
     const ui = (fn) => { if(valid()&&s===sid()&&expected.module==="btrfs"&&expected.btrfs.sel===mount)fn(); };
@@ -2250,7 +2399,17 @@ const Tool = (() => {
       const d = j.data || {};
       if(!valid())return;
       const st=expected;
-      if(job&&d.task_id&&job!==d.task_id)throw new Error("任务身份改变，停止自动步进");
+      if ((st.btrfs.progressNo.get(mount) || 0) > readNo) return;
+      if (job && job !== d.task_id) {
+        btrfsStopPoller(s, mount);
+        if (st.btrfs.prog?.mount === mount) st.btrfs.prog.active = false;
+        updateBalanceProgress(s, st, mount, d, readNo);
+        if (st.btrfs.sel === mount) st.btrfs.lastResult = {ok:false,msg:'任务身份改变，已停止自动步进，请重新扫描。'};
+        ui(()=>btrfsShowResult(st.btrfs.lastResult));
+        delete st.btrfs.jobs[mount];
+        return;
+      }
+      if (!d.state || d.state==='unknown') throw new Error('任务状态未知');
       updateBalanceProgress(s, st, mount, d, readNo);
       if (d.state === "done") {
         btrfsStopPoller(s,mount);
@@ -2262,7 +2421,7 @@ const Tool = (() => {
             const next = Math.min(prev + p.step, p.end);
             p.cur = next;
             ui(() => btrfsLog(`【渐进平衡】dusage=${prev} 轮完成，步进到 ${next}。`, "info"));
-            btrfsProgStartRun(s, mount, next, p.musage);
+            balanceStart(s, mount, next, p.musage, false, true);
           } else {
             p.active = null;
             ui(() => btrfsLog(`【渐进平衡】完成：区间 ${p.start}-${p.end} 已全部跑完。`, "ok"));
@@ -2270,21 +2429,28 @@ const Tool = (() => {
         } else {
           ui(() => btrfsLog("balance 已完成。", "ok"));
         }
-      } else if (d.state === "error") {
+      } else if (["error","cancelled","none"].includes(d.state)) {
         btrfsStopPoller(s,mount);
         if (st.btrfs.prog?.mount === mount) st.btrfs.prog.active = null;
-        ui(() => btrfsLog("平衡异常结束，请查看平衡进度。", "err"));
+        if (d.state === 'error') ui(() => btrfsLog("平衡异常结束，请查看平衡进度。", "err"));
       }
     } catch (e) {
       if (!valid()) return;
-      btrfsStopPoller(s,mount);
+      if ((expected.btrfs.progressNo.get(mount) || 0) > readNo) return;
+      const volume = expected.btrfs.overviewCache?.volumes.find(v=>v.mount===mount);
       const prog = expected.btrfs.prog;
       const stopped = prog?.mount === mount && prog.active;
+      if (volume) mergeBalance(expected.btrfs, volume, null, readNo);
       if (stopped) prog.active = null;
       const msg = stopped ? "状态查询失败，自动步进已停止：" : "状态查询失败：";
       if (expected.btrfs.sel === mount) expected.btrfs.lastResult = {ok:false, msg:msg + e.message};
       ui(() => btrfsShowResult(expected.btrfs.lastResult));
-    } finally {expected.btrfs.polling[mount]=false;}
+    } finally {
+      expected.btrfs.polling[mount]=false;
+      if (stateBySid.get(s) === expected && sid() === s && expected.module === 'btrfs') {
+        renderBtrfsProgress(expected.btrfs.overviewCache?.volumes);
+      }
+    }
     if(valid()&&s===sid())persist();
   }
 
@@ -2297,7 +2463,7 @@ const Tool = (() => {
 
   function btrfsStartPoller(s, mount, interval) {
     btrfsStopPoller(s,mount);
-    // v2.14: 渐进链传 20s（单轮低 dusage 可能很快跑完，快速衔接下一轮）；单次/全量默认 5 分钟
+    // 渐进链 20 秒，单次/全量 60 秒，取消后 5 秒确认最终状态。
     btrfsPollers[s+"|"+mount] = setInterval(() => btrfsPollFor(s, mount), interval || 5 * 60 * 1000);
   }
 
@@ -2306,14 +2472,20 @@ const Tool = (() => {
     // Cancel automatic continuation before waiting for the remote cancel command.
     if(ctx.slot.prog?.mount===mount)ctx.slot.prog.active=null;
     try{
-      const j=await (await fetch(ctx.url("/api/btrfs/balance/cancel")+"&mount="+encodeURIComponent(mount),{method:"POST"})).json();
-      if(!j.ok)throw new Error(j.message||"取消失败");
-      if (!ctx.valid()) return;
-      if (ctx.slot.jobs) delete ctx.slot.jobs[mount];
-      updateBalanceProgress(ctx.s, ctx.st, mount, {state:"unknown"});
-      ctx.result({ok:true,msg:j.data.msg});btrfsStopPoller(ctx.s,mount);
-      btrfsOverview(ctx.s);
-    }catch(e){ctx.result({ok:false,msg:e.message});}finally{ctx.finish();}
+      const id = ctx.slot.jobs[mount];
+      if (!id) return;
+      const j = await (await fetch(ctx.url('/api/btrfs/balance/cancel')+'&mount='+encodeURIComponent(mount)+'&task_id='+encodeURIComponent(id),{method:'POST'})).json();
+      if (!ctx.valid() || ctx.slot.jobs[mount] !== id) return;
+      if (j.data?.task_id === id && j.data.state) {
+        // A refused early cancel can still carry an authoritative starting state.
+        updateBalanceProgress(ctx.s,ctx.st,mount,{...j.data,ok:true});
+      }
+      ctx.result({ok:j.ok,msg:j.message || j.data?.msg || '请重新查询当前状态'});
+    } catch(e){ctx.result({ok:false,msg:e.message});}
+    finally {
+      ctx.finish();
+      if (ctx.valid() && ctx.slot.jobs[mount]) btrfsStartPoller(ctx.s,mount,5000);
+    }
   }
 
   // =====================================================================
@@ -2350,10 +2522,12 @@ const Tool = (() => {
     };
     btrfsBtn("btrfs-info-btn", () => btrfsInfo());
     btrfsBtn("btrfs-start", () => btrfsStart("manual"));
-    btrfsBtn("btrfs-prog", () => btrfsStart("progressive"));
+    btrfsBtn('btrfs-single', () => {setBalanceMode(false); persist();});
+    btrfsBtn('btrfs-prog', () => {setBalanceMode(true); persist();});
+    btrfsBtn('btrfs-prog-go', () => btrfsStart('progressive'));
     btrfsBtn("btrfs-status-btn", btrfsPoll);
-    btrfsBtn("btrfs-cancel", () => btrfsCancel());
-    btrfsBtn("btrfs-full", () => btrfsFull());
+    btrfsBtn("btrfs-cancel", () => confirmBalance('cancel'));
+    btrfsBtn("btrfs-full", () => confirmBalance('full'));
     btrfsBtn("btdu-install", btduInstall);
     const btduMount = document.getElementById('btdu-mount');
     if (btduMount) btduMount.onchange = () => { updateBtduSelection(); persist(); };
@@ -2363,18 +2537,9 @@ const Tool = (() => {
       const visible = () => stateBySid.get(s) === st && sid() === s && st.module === 'btdu' && (meta(s).toolToken || '') === st.token;
       try {
         if (!await Status.copyText(command)) throw new Error('复制失败，请重试');
-        if (visible()) Status.toast('复制成功', '', 'ok', 3000, {compact:true});
-      } catch (e) { if (visible()) Status.toast('复制失败', e.message, 'err', 4000); }
+        if (visible()) toolToast('复制成功', '', 'ok', 3000, {compact:true});
+      } catch (e) { if (visible()) toolToast('复制失败', e.message, 'err', 4000); }
     });
-    // v1.82：dusage 填写值实时记住，操作面板重绘（切换选中卷）后回填
-    const dusageInput = document.getElementById("btrfs-dusage");
-    if (dusageInput && !dusageInput.dataset.bound) {
-      dusageInput.dataset.bound = "1";
-      dusageInput.addEventListener("change", () => {
-        const v = parseInt(dusageInput.value, 10);
-        if (v >= 1 && v <= 100) ensureState(sid()).btrfs.dusageVal = v;
-      });
-    }
     // ---- 卷占用扫描模块（v2.00：统一走 bindVolScanButtons） ----
     bindVolScanButtons();
     paintTask();
@@ -2453,6 +2618,11 @@ const Tool = (() => {
       parts.push(recoveryMetrics('剩余脏数据', job.dirty, job.device));
       parts.push(`<div class="rc-progress"><progress aria-label="回写进度" max="100" ${progress === null ? '' : `value="${progress}"`}></progress>${progress === null ? '' : `<span>${progress}%</span>`}</div>`);
     }
+    const stage = {flushing:0,mounted:1,unmounted:3,done:4}[job.stage];
+    if (stage != null && stage<4) {
+      const steps = ['缓存回写','只读挂载，核对数据','卸载验证数据卷','确认后移除缓存'];
+      parts.push(`<ol class="rc-steps">${steps.map((name,i)=>`<li class="${i<stage?'complete':i===stage?'current':''}">${name}</li>`).join('')}</ol>`);
+    }
     if (job.writeback_verified === true && !job.manual_mount) parts.push('<p class="rc-note">缓存数据已回写完成，无需回写</p>');
     if (job.stage === 'done') {
       if (job.manual_mount) {
@@ -2474,7 +2644,7 @@ const Tool = (() => {
     if (['flushing','mounted','unmounted'].includes(job.stage)) {
       const reason = job.stage === 'mounted' ? '请先卸载验证数据卷，再勾选。'
         : job.stage === 'flushing' ? '请等待回写完成，核对数据并卸载验证数据卷。' : '等待确认验证数据卷可安全移除。';
-      parts.push(`<div class="rc-actions rc-delete"><label><input type="checkbox" data-bc-check="${key}" ${ready && slot.checked?.[job.id]?'checked':''} ${ready?'':`disabled aria-describedby="rc-lock-${key}"`}>已核对数据无误</label>
+      parts.push(`<div class="rc-actions rc-delete ${ready?'':'locked'}"><label><input type="checkbox" data-bc-check="${key}" ${ready && slot.checked?.[job.id]?'checked':''} ${ready?'':`disabled aria-describedby="rc-lock-${key}"`}>已核对数据无误</label>
         <button type="button" class="btn btn-sm" data-bc="delete" data-key="${key}" ${ready && slot.checked?.[job.id]?'':'disabled'}>删除 bcache</button>
         ${ready ? '' : `<span class="rc-locked" id="rc-lock-${key}"><b>已锁定</b>${reason}</span>`}</div>`);
     }
@@ -2483,6 +2653,7 @@ const Tool = (() => {
   }
 
   function paintRecovery(slot) {
+    headDetect.disabled = !!slot.busy;
     const groups = new Map();
     function add(record, card) {
       const pool = record.pool_name || '';
@@ -2617,12 +2788,12 @@ const Tool = (() => {
       if (!st || st.module !== 'recovery') return;
       const copied = await Status.copyText(recoveryCatalogQuery);
       if (stateBySid.get(s) === st && sid() === s && st.module === 'recovery' && (meta(s).toolToken || '') === token)
-        Status.toast(copied ? '复制成功' : '复制失败，请重试', '', copied ? 'ok' : 'err', 2400, {compact:true});
+        toolToast(copied ? '复制成功' : '复制失败，请重试', '', copied ? 'ok' : 'err', 2400, {compact:true});
       return;
     }
     const btn=e.target.closest('[data-bc]');
     if(!btn || btn.disabled || !sid()) return;
     recoveryRequest(sid(),btn.dataset.bc,btn.dataset.key);
   });
-  return { detect, renderForm, show, drop, pause, onReconnect, renderModuleList, initOrder };
+  return { paneChanged, detect, renderForm, show, drop, pause, onReconnect, renderModuleList, initOrder };
 })();

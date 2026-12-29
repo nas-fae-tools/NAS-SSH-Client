@@ -49,6 +49,7 @@ async function main(){
     });
     await check('TXT export replaces random suffix with SN',async()=>{
       await p.evaluate(()=>{window.pywebview.api.pick_save_path=async name=>{window.snExportName=name;return null;};});
+      await p.locator('.snap-export-actions summary').click();
       await p.locator('#snap-export').click();
       await p.waitForFunction(()=>!!window.snExportName);
       assert.equal(await p.evaluate(()=>window.snExportName),`20261116-093946_小达_${sn}.txt`);

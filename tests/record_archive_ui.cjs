@@ -85,7 +85,8 @@ async function main(){
   await check('TXT export filename includes start time and stable record ID',async()=>{
    await p.evaluate(()=>SnapMgr.open('nas-12345678','20261116-141234.snap'));
    await p.evaluate(()=>{window.pywebview.api.pick_save_path=async name=>{window.archiveExportName=name;return null;};});
-   await p.locator('#snap-export').click();
+   await p.locator('.snap-export-actions summary').click();
+      await p.locator('#snap-export').click();
    await p.waitForFunction(()=>!!window.archiveExportName);
    assert.equal(await p.evaluate(()=>window.archiveExportName),'20261116-141234_NAS_0123456789abcdef01234567.txt');
   });

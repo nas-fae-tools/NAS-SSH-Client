@@ -222,18 +222,35 @@ trap - EXIT'''
         _check_size(expected, total)
         return total
 
-    async def _save_file(self, path, destination, shell):
-        check = self._guard_transfer(shell=shell)
+    async def _save_file(self, path, destination, shell, *, cancel_ev=None, progress=None):
+        check = self._guard_transfer(cancel_ev, shell=shell)
+
+        async def disk_call(fn, *args):
+            # Never close/unlink a staging file while a cancelled write still owns it.
+            task = asyncio.create_task(asyncio.to_thread(fn, *args))
+            try:
+                return await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await asyncio.gather(task, return_exceptions=True)
+                raise
         directory = os.path.dirname(os.path.abspath(destination))
         output = tempfile.NamedTemporaryFile(dir=directory, prefix='.nssh-', suffix='.part', delete=False)
         tmp = output.name
         try:
             with output as stream:
+                written = 0
                 async def write(data):
-                    stream.write(data)
+                    nonlocal written
+                    check()
+                    written += await disk_call(stream.write, data)
+                    check()
+                    if progress:
+                        progress(written)
                 total = await self._read_file(path, write, shell)
-                stream.flush()
-                os.fsync(stream.fileno())
+                _check_size(total, written)
+                check()
+                await disk_call(stream.flush)
+                await disk_call(os.fsync, stream.fileno())
             check()
             os.replace(tmp, destination)
             return total
@@ -241,11 +258,11 @@ trap - EXIT'''
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
 
-    async def download_to_local(self, remotepath, localpath):
-        return await self._save_file(remotepath, localpath, False)
+    async def download_to_local(self, remotepath, localpath, **options):
+        return await self._save_file(remotepath, localpath, False, **options)
 
-    async def shell_download_to_local(self, remotepath, localpath):
-        return await self._save_file(remotepath, localpath, True)
+    async def shell_download_to_local(self, remotepath, localpath, **options):
+        return await self._save_file(remotepath, localpath, True, **options)
 
     async def download(self, remotepath, resp):
         return await self._read_file(remotepath, resp.write, False)

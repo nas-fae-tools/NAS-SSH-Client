@@ -63,7 +63,7 @@ async function fixture(options = {}) {
   const evidence = { requests: [], sockets: [], inputs: [], resizes: [], pageErrors: [], violations: [], downloads: 0 };
   const terminalSockets = new Map();
   const saved = clone(options.savedRecords || (options.empty ? [] : initialSaved));
-  const sessions = clone(options.empty ? [] : initialSessions);
+  const sessions = clone(options.sessionRecords || (options.empty ? [] : initialSessions));
   if (options.manySessions) {
     sessions[0].name = '生产环境与备份同步专用连接（用于检查长名称显示和切换）';
     for (let index = 0; index < 8; index++) sessions.push({ ...initialSessions[1], sid: 'fixture-extra-' + index,
@@ -640,17 +640,24 @@ async function main() {
         return next >= 1000 && b.getLine(next - 1000)?.translateToString(true).endsWith('history line 0') &&
           b.getLine(next - 1)?.translateToString(true) === 'history line 999';
       });
-      // xterm writes asynchronously; compare the completed buffer, not a partially painted viewport.
-      const bufferLength = () => page.evaluate(() => TermMgr.attach('fixture-a').term.buffer.active.length);
-      const originalLength = await bufferLength();
+      // A late fit changes the number of empty rows below the cursor. Compare all actual content.
+      const history = () => page.evaluate(() => {
+        const b = TermMgr.attach('fixture-a').term.buffer.active;
+        const lines = Array.from({length:b.length}, (_,i) => b.getLine(i).translateToString(true));
+        while (lines.at(-1) === '') lines.pop();
+        return lines;
+      });
+      const originalHistory = await history();
+      assert.deepEqual(originalHistory.slice(-1000).map(line=>line.match(/history line (\d+)$/)?.[1]),
+        Array.from({length:1000}, (_,i) => String(i)));
       const originalHeight = await scrollbackHeight(page);
       const beforeCalls = (await f.bridges()).filter(value => value.method === 'save_ui_state' && 'scrollback' in value.value).length;
       await page.click('#btn-settings');
       await page.locator('#scrollback-range').focus(); await page.locator('#scrollback-range').press('Home');
       assert.equal(await page.inputValue('#scrollback-range'), '500');
-      assert.equal(await bufferLength(), originalLength, 'Pending scrollback reduction must not truncate terminal history');
+      assert.deepEqual(await history(), originalHistory, 'Pending scrollback reduction must not truncate terminal history');
       await page.click('#settings-cancel');
-      assert.equal(await bufferLength(), originalLength, 'Cancel must preserve terminal history');
+      assert.deepEqual(await history(), originalHistory, 'Cancel must preserve terminal history');
       assert.equal((await f.bridges()).filter(value => value.method === 'save_ui_state' && 'scrollback' in value.value).length,
         beforeCalls, 'Cancel must not persist scrollback reduction');
       await page.click('#btn-settings');
@@ -896,13 +903,13 @@ async function main() {
       await (await chooser).setFiles({ name: 'fixture-upload.txt', mimeType: 'text/plain', buffer: Buffer.from('UI fixture only') });
       await waitUntil(() => evidence.requests.some(value => value.path === '/api/sftp/upload'), 'Upload picker must reach binary transfer');
       await visible(page, '#sftp-progress'); await visible(page, '#sp-cancel');
-      await page.waitForFunction(() => document.getElementById('sp-info').textContent === '40%');
+      await page.waitForFunction(() => document.getElementById('sp-info').textContent.includes('40%'));
       await page.click('#sp-cancel');
       await waitUntil(() => evidence.requests.some(value => value.path === '/api/sftp/upload/cancel'), 'Cancel must address active upload task');
       await hidden(page, '#sftp-progress');
-      await page.waitForFunction(() => document.getElementById('sftp-foot').textContent.includes('已取消上传'));
-      assert.match(await page.locator('#sftp-foot').innerText(), /已取消上传/);
-      await page.click('#sftp-stop'); await visible(page, '#sftp-manual-connect');
+      await page.waitForFunction(() => document.getElementById('sftp-recent').textContent.includes('已取消上传'));
+      assert.match(await page.locator('#sftp-recent').innerText(), /已取消上传/);
+      await page.click('.file-more summary');await page.click('#sftp-stop'); await visible(page, '#sftp-manual-connect');
       await page.click('#sftp-manual-connect'); await page.locator('.sftp-row').first().waitFor();
       await settledScreenshot(page, 'files-workspace.png');
     });
@@ -1087,9 +1094,9 @@ async function main() {
       const originalFont = await page.locator('#setting-font-pct').innerText();
       const originalSide = await page.locator('#setting-sidebar-pct').innerText();
       const beforeCalls = (await f.bridges()).filter(value => value.method === 'save_ui_state').length;
-      await page.locator('.pct-control[data-target="font"] [data-step="+5"]').click();
-      await page.locator('.pct-control[data-target="sidebar"] [data-step="+5"]').click();
-      await page.uncheck('#set-confirm-delete'); await page.click('#settings-cancel'); await hidden(page, '#settings-modal');
+      await page.locator('.pct-control[data-target="font"] input').evaluate(el=>{el.value=Number(el.value)+5;el.dispatchEvent(new Event('input'))});
+      await page.locator('.pct-control[data-target="sidebar"] input').evaluate(el=>{el.value=Number(el.value)+5;el.dispatchEvent(new Event('input'))});
+      await page.click('[data-section=connection]');await page.uncheck('#set-confirm-delete'); await page.click('#settings-cancel'); await hidden(page, '#settings-modal');
       const afterCancel = await readSizes(page);
       assert.deepEqual(afterCancel, sizes, 'Cancel settings should restore the existing visual layout and terminal size');
       assert.equal((await f.bridges()).filter(value => value.method === 'save_ui_state').length, beforeCalls, 'Cancel must not persist pending settings');
@@ -1097,10 +1104,10 @@ async function main() {
       assert.equal(await page.locator('#setting-font-pct').innerText(), originalFont);
       assert.equal(await page.locator('#setting-sidebar-pct').innerText(), originalSide);
       assert.equal(await page.isChecked('#set-confirm-delete'), true);
-      await page.locator('.pct-control[data-target="font"] [data-step="+5"]').click();
-      await page.locator('.pct-control[data-target="sidebar"] [data-step="+5"]').click();
-      await page.locator('.pct-control[data-target="sftp"] [data-step="-5"]').click();
-      await page.uncheck('#set-sftp-auto'); await page.click('#settings-confirm');
+      await page.locator('.pct-control[data-target="font"] input').evaluate(el=>{el.value=Number(el.value)+5;el.dispatchEvent(new Event('input'))});
+      await page.locator('.pct-control[data-target="sidebar"] input').evaluate(el=>{el.value=Number(el.value)+5;el.dispatchEvent(new Event('input'))});
+      await page.locator('.pct-control[data-target="sftp"] input').evaluate(el=>{el.value=Number(el.value)-5;el.dispatchEvent(new Event('input'))});
+      await page.click('[data-section=connection]');await page.uncheck('#set-sftp-auto'); await page.click('#settings-confirm');
       const calls = await f.bridges();
       assert.equal(calls.some(value => value.method === 'save_ui_state' && value.value.ui_pct?.font === 113 &&
         value.value.ui_pct.sidebar === 23 && value.value.ui_pct.sftp === 19), true, 'Apply must persist layout percentages and terminal font');
@@ -1219,7 +1226,7 @@ async function main() {
       await hidden(page, '#update-notice-modal');
       assert.equal(evidence.requests.some(value => ['/api/update/download', '/api/update/apply'].includes(value.path)), false, 'Reminder and checking must never auto-download or restart');
       assert.equal((await f.bridges()).some(value => value.method === 'confirm_update'), false);
-      await page.locator('#update-download').scrollIntoViewIfNeeded();
+      await page.click('[data-section=updates]');await page.locator('#update-download').scrollIntoViewIfNeeded();
       await page.mouse.move(0, 0); await checkDownloadStyles(page, 'normal');
       await page.locator('#update-download').hover(); await checkDownloadStyles(page, 'hover');
       await page.mouse.move(0, 0); await page.locator('#update-check').focus(); await page.keyboard.press('Tab');
@@ -1230,6 +1237,64 @@ async function main() {
       await page.locator('#update-download').evaluate(button => { button.disabled = false; });
       await settledScreenshot(page, 'updates-settings.png');
     }, { updateAvailable: true });
+
+    await run('update-hidden-tab-and-complete-lifecycle', async f => {
+      const {page, update} = f;
+      const posts = [];
+      await page.setViewportSize({width: 900, height: 610});
+      await page.selectOption('#theme-select','light');
+      Object.assign(update, {version: updateVersion, available: true, state: 'available', message: '发现新版', notes:'修复测试'});
+      await page.click('#btn-settings');
+      await page.waitForFunction(() => !document.querySelector('#update-download').hidden);
+      await page.click('[data-section=connection]');
+      await hidden(page, '#update-notice-modal');
+      await page.click('#settings-close');
+      await visible(page, '#update-notice-modal');
+      await page.click('#update-notice-go');
+      await visible(page, '#settings-updates');
+      assert(await page.locator('#update-download').evaluate(el => el === document.activeElement));
+      let failOnce = true;
+      await page.route('**/api/update/*', async route => {
+        const request = route.request(), action = new URL(request.url()).pathname.split('/').at(-1);
+        if (request.method() === 'GET') return route.fallback();
+        posts.push({action, token:request.headers()['x-update-token'], body:request.postDataJSON()});
+        if (action === 'download' && failOnce) {
+          failOnce = false;
+          return route.fulfill({json:{ok:false,message:'下载失败，请重试'}});
+        }
+        if (action === 'download') Object.assign(update,{state:'downloading',busy:true,progress:.42,message:'正在下载'});
+        if (action === 'cancel') Object.assign(update,{state:'available',busy:false,progress:0,message:'已取消'});
+        if (action === 'apply') Object.assign(update,{state:'applying',busy:true,committed:true,message:'正在安装'});
+        return route.fulfill({json:{ok:true}});
+      });
+      await page.click('#update-download');
+      await visible(page,'#toasts .toast[data-title="更新未完成"]');
+      await page.click('#update-download');
+      await visible(page, '#update-progress');
+      assert.equal(await page.locator('#update-progress').evaluate(el => el.value),42);
+      await hidden(page,'#update-apply');
+      await page.click('#update-cancel');
+      await hidden(page, '#update-progress');
+      await page.click('#settings-close');
+      await page.selectOption('#theme-select','dark');
+      await page.click('#btn-settings');
+      await page.click('[data-section=updates]');
+      await page.click('#update-download');
+      await visible(page, '#update-progress');
+      Object.assign(update,{state:'downloaded',busy:false,progress:1,message:'下载完成'});
+      await visible(page, '#update-apply');
+      await hidden(page, '#update-download');
+      await page.click('#update-apply');
+      await waitUntil(async () => (await f.bridges()).some(b => b.method==='confirm_update'), 'native confirmation');
+      assert.equal(posts.filter(p => p.action==='apply').length,0,'Declining the native prompt never installs');
+      await page.evaluate(() => {window.pywebview.api.confirm_update = async () => true;});
+      await page.click('#update-apply');
+      await hidden(page, '#update-apply');
+      await hidden(page, '#update-cancel');
+      assert.deepEqual(posts.map(p=>p.action),['download','download','cancel','download','apply']);
+      assert(posts.every(p=>p.token==='ui-fixture-only'));
+      assert.deepEqual(posts.at(-1).body,{confirm_disconnect:true});
+    });
 
     await run('preview-default-layout-captures', async f => {
       const { page } = f;

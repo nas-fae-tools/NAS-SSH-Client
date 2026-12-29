@@ -997,12 +997,6 @@ button, input, select, textarea { font-family: inherit; }
 .tool-line.info { color: var(--text); }
 .tool-line.ok { color: var(--ok); }
 .tool-line.err { color: var(--danger); }
-/* v1.83：工具面板日志收纳为可滚动代码块（限高，避免日志把页面越顶越长） */
-.tool-log-wrap { margin-top: 12px; }
-.tool-log-title { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .3px; margin-bottom: 4px; }
-.tool-log-box { border: 1px solid var(--border); border-radius: 8px; background: var(--term-bg, var(--hover)); padding: 6px 10px; max-height: 150px; min-height: 44px; overflow-y: auto; }
-.tool-log-box .tool-line { font-family: Consolas, "Courier New", monospace; font-size: 12px; padding: 2px 0; }
-.tool-log-box .tool-line.info { color: var(--muted); }
 .tool-form { display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
 .tool-row { display: flex; align-items: center; gap: 10px; }
 .tool-row label { width: 80px; flex-shrink: 0; color: var(--muted); font-size: 12px; }
@@ -1198,11 +1192,9 @@ select.theme-select { max-width: 100%; }
 /* v2.24：分层导航。返回、标题、探测各占一行，窄面板保持完整标签。 */
 #body-tool .tool-header { flex: 0 0 auto; padding: 14px; border-bottom: 1px solid var(--border); background: var(--panel-solid); }
 #body-tool .tool-back { display: flex; width: 100%; align-items: center; justify-content: center; min-height: 36px; margin: 0 0 14px; white-space: nowrap; color: var(--focus-accent, var(--primary)); border-color: currentColor; background: var(--focus-soft, var(--hover)); }
-#body-tool .tool-back[hidden], #body-tool .tool-probe-bar[hidden] { display: none; }
+#body-tool .tool-back[hidden], #body-tool #tool-detect[hidden] { display: none; }
 #tool-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 #tool-subtitle { margin: 3px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
-#body-tool .tool-probe-bar { flex: 0 0 auto; padding: 14px 14px 0; }
-#tool-detect { display: block; width: 100%; min-height: 36px; white-space: nowrap; }
 #body-tool .tool-body { padding: 14px; }
 #body-tool .tool-row { flex-direction: column; align-items: stretch; gap: 6px; }
 #body-tool .tool-row label { width: auto; }
@@ -1653,7 +1645,9 @@ body.snap-active .terminal-pane { flex: 1 1 auto; width: auto; }
 .snap-headbar .btn.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 16%, var(--panel-solid)); }
 .snap-headbar #snap-count { font-size: 12px; overflow-wrap: anywhere; color: var(--text); }
 .snap-wrap-label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; }
-.snap-export-actions { display: flex; gap: 6px; margin-left: auto; }
+.snap-export-actions { position:relative; margin-left:auto; }
+.snap-export-actions summary {list-style:none;cursor:pointer}
+.snap-export-actions > div {display:grid;position:absolute;right:0;top:calc(100% + 4px);z-index:8;min-width:132px;gap:4px;padding:6px;background:var(--panel-solid);border:1px solid var(--border);border-radius:8px;box-shadow:0 7px 24px #0002}
 body.snap-active #terminal-pane > .pane-head { flex-wrap: wrap; opacity: 1; }
 body.snap-active #terminal-pane > .pane-head .hint, body.snap-active .terminal-status { display: none; }
 /* 二次隔离：即使后台重连触发 show，实况终端也不能穿透只读视图。 */
@@ -1704,11 +1698,6 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 .session-item .snap-badge { display: inline-block; font-size: 10px; line-height: 16px; color: var(--focus-warning); border: 1px solid currentColor; background: var(--warn-bg, var(--panel)); border-radius: 4px; padding: 0 4px; margin-right: 6px; vertical-align: 1px; }
 
 /* Bcache recovery uses the same volume card throughout the workflow. */
-#body-tool.rc-view .tool-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-#body-tool.rc-view #tool-title { font-size:19px; line-height:1.35; }
-#body-tool.rc-view #tool-subtitle { display:none; }
-#body-tool.rc-view #tool-detect { width:auto; min-height:30px; padding:4px 10px; flex:none; }
-#body-tool.rc-view #tool-detect::before { content:'↻'; margin-right:5px; }
 .rc-view { --rc-green:#176741; --rc-green-bg:#e3f5eb; --rc-blue:#205f96; --rc-blue-bg:#e3effa; --rc-amber:#734708; --rc-amber-bg:#fff0cc; --rc-red:#a32c3d; --rc-red-bg:#fce7ea; }
 :is([data-theme=dark],[data-theme=carbonfox],[data-theme=kanagawa],[data-theme=obsidian],[data-theme=rosepine]) .rc-view { --rc-green:#8ae5b0; --rc-green-bg:#19372a; --rc-blue:#a6d5ff; --rc-blue-bg:#233849; --rc-amber:#f0ce8c; --rc-amber-bg:#3c3020; --rc-red:#ffadb4; --rc-red-bg:#40252b; }
 .rc-stack { display:grid; gap:10px; min-width:0; font:14px/1.5 'Segoe UI','Microsoft YaHei UI','Microsoft YaHei',sans-serif; color:var(--text); }
@@ -1758,3 +1747,46 @@ body.snap-active #term-host > div:not(.snap-replay) { display: none !important; 
 
 /* Plain Readline paste echo inherits the active terminal theme. */
 #term-host .xterm-rows .term-paste-echo { color:inherit !important; background-color:transparent !important; }
+
+/* Secondary views follow each skin's semantic accents. */
+:is(#settings-modal,#services-modal,#smart-modal,#background-tasks-modal) .modal {font:14px/1.5 'Segoe UI','Microsoft YaHei UI',sans-serif;font-variant-numeric:tabular-nums}
+:is(#services-modal,#smart-modal) .srv-summary {display:block;font-size:14px;font-weight:600;margin:0 0 6px}
+.probe-scope {color:var(--muted);font-size:12px;margin:2px 0 10px}
+.probe-scope summary,.smart-disk-head {cursor:pointer}
+#smart-result .smart-disk-head {margin:0;gap:6px}
+#smart-result .smart-disk-head::after {content:'⌄';font-size:15px;color:var(--muted)}
+#smart-result details[open]>.smart-disk-head::after {transform:rotate(180deg)}
+#smart-result .smart-disk-dev {flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
+#smart-result .smart-disk-rows {display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:3px 12px;margin:10px 0}
+#smart-modal .smart-disk.review,#smart-modal .review .farm-block {border-color:color-mix(in srgb,var(--focus-warning) 55%,var(--border))}
+#smart-modal :is(.smart-disk-tag.review,.srv-summary.review,.review .farm-verdict,.review .res) {color:var(--focus-warning)}
+#smart-modal .smart-disk-tag.review {background:color-mix(in srgb,var(--focus-warning) 12%,transparent)}
+#smart-modal .unknown {color:var(--muted)}
+#smart-modal .review .farm-block {background:var(--panel-solid)}
+#smart-modal .review .mismatch {background:color-mix(in srgb,var(--focus-warning) 8%,transparent)}
+#settings-modal .modal {width:min(560px,95vw)}
+.setting-tabs {display:flex;background:var(--panel-2);border:1px solid var(--border);padding:3px;border-radius:9px;margin-bottom:15px}
+.setting-tabs button {flex:1;border:none;cursor:pointer;font-size:13px;border-radius:6px;padding:7px 3px;background:transparent;color:var(--muted)}
+.setting-tabs button[aria-pressed=true] {background:var(--panel-solid);color:var(--focus-accent);font-weight:600;box-shadow:0 1px 4px #0001}
+.layout-preview {display:grid;height:72px;gap:1px;border:1px solid var(--border);border-radius:7px;overflow:hidden}
+.layout-preview>* {display:grid;place-items:center;min-width:0;overflow:hidden;font-size:12px;background:var(--panel-2);white-space:nowrap}
+.layout-preview code {font-family:Consolas,monospace;background:var(--term-bg);color:var(--term-fg)}
+#settings-layout .pct-control {display:flex;flex:1;flex-wrap:nowrap;align-items:center;gap:10px}
+#settings-layout input[type=range] {flex:1;min-width:60px;accent-color:var(--focus-accent)}
+#settings-layout .settings-row {padding-block:11px}
+#bt-editor {margin:8px 0 10px} #bt-editor summary {width:max-content;cursor:pointer;color:var(--focus-accent);font-weight:600;font-size:13px;list-style:none}
+#bt-editor[open] {border:1px solid var(--border);border-radius:8px;padding:10px;background:var(--panel-2)}
+#bt-editor[open] summary {margin-bottom:8px} #bt-editor[open] summary::after {content:' · 收起';font-weight:400;color:var(--muted)}
+#bt-filter {color:var(--text);background:var(--input-bg);border:1px solid var(--border);padding:5px;border-radius:6px}
+.bt-table-wrap {max-height:clamp(175px,calc(100vh - 333px),365px);border-radius:9px}
+.bt-table .bt-when {color:var(--muted);font-size:11px;margin-left:8px}
+.bt-table .bt-command-cell strong {display:inline} .bt-table .bt-failure {color:var(--focus-error);overflow-wrap:anywhere}
+.bt-table :is(.bt-command,.bt-log-path) {font-size:11px;line-height:1.4}
+.bt-table .bt-state.running {color:var(--focus-accent)} .bt-table .bt-state.completed {color:var(--focus-success)}
+.bt-table .bt-state.failed,.bt-table [data-task-stop] {color:var(--focus-error)}
+.snap-bottom {display:none}
+body.snap-active .snap-bottom {display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:7px;background:var(--panel-solid);padding:6px 12px;border-top:1px solid var(--border)}
+.snap-bottom #snap-status {margin-left:auto;overflow-wrap:anywhere;min-width:0}
+.snap-headbar .snap-page-row {margin:0 0 7px} .snap-headbar #snap-q {max-width:none}
+.snap-readonly {font-size:12px;color:var(--focus-warning);background:color-mix(in srgb,var(--focus-warning) 10%,transparent);padding:3px 6px;border-radius:5px;white-space:nowrap}
+.snap-text-line:has(.snap-match-current) {background:color-mix(in srgb,var(--focus-accent) 16%,transparent)}
