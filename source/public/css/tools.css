@@ -109,19 +109,19 @@ body {
 #sftp-pane [data-module="btdu"], #btrfs-status-btn, #sftp-refresh { --tone: var(--tools-accent); }
 #sftp-pane [data-module="wake"] { --tone: var(--focus-success); }
 #btrfs-full { --tone: var(--focus-warning); }
-#sftp-pane .tm-icon, #sftp-pane .btdu-volume-icon {
+#sftp-pane .tm-icon {
   color: var(--tone, var(--tools-accent));
   background: color-mix(in srgb, currentColor 12%, var(--tools-card));
   border-color: color-mix(in srgb, currentColor 33%, var(--tools-card));
 }
 #sftp-pane .tm-arrow { color: var(--tone); }
 #sftp-pane .tool-module-card:hover { border-color: var(--tone); background: color-mix(in srgb, var(--tone) 7%, var(--tools-card)); }
-#sftp-pane :is(.bf-actions .ibtn, #tool-detect, #device-refresh, .sftp-tools .btn, #btdu-install):not(.btn-danger) {
+#sftp-pane :is(.bf-actions .ibtn, #device-refresh, .sftp-tools .btn):not(.btn-danger) {
   color: var(--tone, var(--tools-text)); background: var(--tools-button);
   background: color-mix(in srgb, currentColor 9%, var(--tools-button));
   border-color: color-mix(in srgb, currentColor 38%, var(--tools-button));
 }
-#sftp-pane :is(.bf-actions .ibtn, #tool-detect, #device-refresh, .sftp-tools .btn, #btdu-install):enabled:hover:not(.btn-danger) {
+#sftp-pane :is(.bf-actions .ibtn, #device-refresh, .sftp-tools .btn):enabled:hover:not(.btn-danger) {
   background: var(--tools-hover); background: color-mix(in srgb, currentColor 16%, var(--tools-button)); border-color: currentColor;
 }
 #sftp-pane .bf-layout { margin-top: 12px; }
@@ -135,7 +135,6 @@ body {
   width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round;
   stroke-linejoin: round; fill: none; pointer-events: none;
 }
-#tool-detect svg { vertical-align: middle; margin-right: 6px; }
 #sftp-pane .bf-prog-box { background: var(--tools-card); border-color: var(--tools-card-line); }
 #sftp-pane .bf-prog-bar { background: var(--tools-card-line); background: color-mix(in srgb, var(--tools-text) 21%, var(--tools-card)); }
 #sftp-pane .bf-prog-fill { background: var(--focus-ui-jade); }
@@ -178,7 +177,7 @@ body {
 #sftp-pane .pane-tab-indicator { visibility: hidden; }
 #sftp-pane #body-tool .tool-header { padding: 17px 16px 21px; border-bottom: 0; background: transparent; }
 #sftp-pane #body-tool .tool-header:has(> .tool-back[hidden]) { padding-block: 14px 13px; }
-#sftp-pane #body-tool .tool-header:has(> .tool-back:not([hidden])) { padding-block: 14px 16px; }
+#sftp-pane #body-tool .tool-header:has(> .tool-back:not([hidden])) { padding-block: 14px 12px; }
 #sftp-pane #body-tool .tool-back {
   width: fit-content; justify-content: flex-start; gap: 7px; min-height: 33px; margin: 0 0 14px;
   padding: 0 11px; border: 1px solid var(--tools-tab-line); border-radius: 8px; box-shadow: none;
@@ -191,43 +190,117 @@ body {
 }
 #sftp-pane #body-tool #tool-title { margin: 0; color: var(--tools-text); font-size: 17px; font-weight: 600; line-height: 1.5; letter-spacing: .1px; }
 #sftp-pane #body-tool .tool-body { padding: 0 16px 16px; }
-#body-tool.btdu-view .btdu-form { gap: 18px; margin: 0; min-width: 0; }
-.btdu-volume-card { min-width: 0; padding: 16px 14px 15px; border: 1px solid var(--tools-card-line); border-radius: 11px; background: var(--tools-card); }
-.btdu-volume-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-.btdu-volume-head label { margin: 0; font-size: 13px; font-weight: 500; line-height: 1.5; color: var(--tools-text); }
-.btdu-view svg { flex-shrink: 0; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.btdu-volume-icon { display: flex; align-items: center; justify-content: center; width: 33px; height: 33px; flex-shrink: 0; border: 1px solid var(--tools-icon-line); border-radius: 8px; background: var(--tools-icon); color: var(--tools-icon-ink); }
-.btdu-volume-icon svg { width: 19px; height: 19px; }
-.btdu-select-wrap { position: relative; }
-#body-tool.btdu-view #btdu-mount {
-  appearance: none; display: block; width: 100%; min-width: 0; height: 43px; padding: 0 35px 0 12px;
-  border: 1px solid var(--tools-field-line); border-radius: 7px; background: var(--tools-field); color: var(--tools-text);
-  font: 14px Consolas, "Microsoft YaHei UI", monospace; cursor: pointer;
+
+/* All six detail views use the same fixed toolbar, form controls and status surfaces. */
+#body-tool {
+  --tool-gap: 12px; --tool-inset: 12px; --tool-radius: 10px; --tool-control: 36px;
+  --tool-stroke: var(--tools-button-line);
+  --tool-stroke: color-mix(in srgb, var(--tools-field-line) 36%, var(--tools-card-line));
 }
-.btdu-select-wrap > svg { position: absolute; right: 12px; top: 15px; width: 14px; height: 14px; pointer-events: none; color: var(--tools-muted); }
-#btdu-volume-note { margin: 10px 0 0; color: var(--tools-muted); font-size: 12px; line-height: 1.5; }
-.btdu-actions { display: flex; flex-direction: column; gap: 10px; }
-#body-tool.btdu-view .btdu-actions .btn {
-  display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 40px;
-  padding: 0 12px; border: 1px solid var(--tools-button-line); border-radius: 7px; background: var(--tools-button);
-  color: var(--tools-text); box-shadow: none; font-size: 12px; font-weight: 500;
+#body-tool .tool-heading {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px;
 }
-#body-tool.btdu-view .btdu-actions .btn svg { width: 15px; height: 15px; }
-#body-tool.btdu-view .btdu-actions .btn:hover:not(:disabled) { background: var(--tools-hover); border-color: var(--tools-field-line); }
-#body-tool.btdu-view .btdu-actions #btdu-copy { min-height: 42px; background: var(--tools-accent); border-color: var(--tools-accent); color: var(--tools-on-accent); font-weight: 600; }
-#body-tool.btdu-view .btdu-actions #btdu-copy:hover:not(:disabled) { background: var(--tools-accent-hover); border-color: var(--tools-accent-hover); }
-#body-tool.btdu-view .btdu-actions .btn:disabled, #body-tool.btdu-view #btdu-mount:disabled { cursor: not-allowed; opacity: .55; }
-#body-tool.btdu-view .btdu-actions .btn:active:not(:disabled) { transform: translateY(1px); }
+#body-tool:not([data-tool=list]) #tool-title { min-height: 32px; display: flex; align-items: center; }
+#body-tool #tool-subtitle { grid-column: 1 / -1; color: var(--tools-muted); }
+#body-tool #tool-subtitle:empty { display: none; }
+#sftp-pane #body-tool .tool-heading :is(#tool-detect, #wake-info):not([hidden]) {
+  grid-column: 2; grid-row: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  min-width: 66px; height: 32px; min-height: 32px; padding: 0 9px; margin: 0; white-space: nowrap;
+  font-size: 12px; font-weight: 500; border-radius: 7px; box-shadow: none;
+  color: var(--tools-tab-ink); background: var(--tools-tab); border: 1px solid var(--tools-card-line);
+}
+#sftp-pane #body-tool .tool-heading button[hidden] { display: none; }
+#sftp-pane #body-tool .tool-heading button:enabled:hover { border-color: var(--tools-accent); }
+#body-tool .tool-heading svg, #body-tool :is(.volume-field,.btdu-actions) svg {
+  width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
+}
+#body-tool .tool-heading svg, #body-tool .volume-field svg { color: var(--tools-accent); }
+#sftp-pane #body-tool :is(.tool-card, .bf-summary, .wake-box, .rc-card, .vol-group, .tool-log-wrap, .tool-empty) {
+  min-width: 0; border: 1px solid var(--tools-card-line); border-radius: var(--tool-radius);
+  padding: var(--tool-inset); background: var(--tools-card); overflow-wrap: anywhere;
+}
+#body-tool .tool-body { color: var(--tools-text); font: 13px/1.55 'Segoe UI','Microsoft YaHei UI',sans-serif; }
+#body-tool :is(.tool-card,.rc-stack,.wake-panel,.btdu-form) { gap: var(--tool-gap); }
+#body-tool :is(.rc-stack,.rc-card code) { font-size: 13px; }
+#body-tool .rc-heading h3 { font-size: 16px; }
+#body-tool .rc-metrics strong { font-size: 21px; }
+#body-tool :is(.rc-pool span,.rc-metrics span,.rc-foot,.rc-note,.rc-location span,.rc-details dt) { font-size: 12px; }
+#body-tool .wake-panel { padding: 0; }
+#body-tool .tool-row label, #body-tool .bf-fields label { color: var(--tools-text); font-size: 12px; font-weight: 500; }
+#sftp-pane #body-tool :is(.tool-row, .bf-fields) :is(select, input[type=text], input[type=number]) {
+  height: var(--tool-control); min-width: 0; border: 1px solid var(--tool-stroke); border-radius: 7px;
+  background: var(--tools-field); color: var(--tools-text); padding: 0 8px; font-size: 13px;
+}
+#sftp-pane #body-tool :is(.tool-row,.bf-fields) :is(select,input):enabled:is(:hover,:focus) { border-color: var(--tools-focus); }
+#body-tool .volume-field { gap: 8px; }
+#body-tool .volume-field label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+#body-tool .volume-field select { font-family: Consolas, 'Microsoft YaHei UI', monospace; }
+#body-tool .volume-field small { font-size: 12px; color: var(--tools-muted); }
+#body-tool .btdu-actions { display: grid; gap: 9px; }
+#body-tool .btdu-actions .btn { display: flex; align-items: center; justify-content: center; gap: 6px; white-space: normal; }
+#body-tool .btdu-form { min-width: 0; margin: 0; }
+#sftp-pane #body-tool .tool-body .btn:not(.ibtn,.wake-mini) {
+  min-height: 32px; border-radius: 7px; font-size: 12px; font-weight: 500; box-shadow: none;
+}
+#sftp-pane #body-tool .tool-body :is(.btdu-actions,.vol-actions,.snapshot-form,.wake-panel,.rc-actions,#btrfs-ops) .btn:not(.wake-mini,#wake-export,.bf-links .btn) {
+  min-height: var(--tool-control); font-size: 13px;
+}
+#sftp-pane #body-tool .tool-body :is(.btn-primary,#btdu-copy):not([data-armed]):enabled {
+  color: var(--tools-on-accent); background: var(--tools-accent); border-color: var(--tools-accent); font-weight: 600;
+}
+#sftp-pane #body-tool .tool-body :is(.btn-primary,#btdu-copy):not([data-armed]):enabled:hover {
+  background: var(--tools-accent-hover); border-color: var(--tools-accent-hover);
+}
+#sftp-pane #body-tool .tool-body .btn:disabled:not(.wake-mini) {
+  color: var(--tools-muted); background: var(--tools-card); border-color: var(--tools-card-line); opacity: 1; cursor: not-allowed;
+}
+#sftp-pane #body-tool .tool-body :is(.snapshot-form,.rc-card,.wake-box) .btn:disabled {
+  background: color-mix(in srgb, var(--tools-text) 7%, var(--tools-card)); border-color: var(--tool-stroke);
+}
+#body-tool :is(.tool-log-wrap,.vol-group,.vol-actions) { margin: var(--tool-gap) 0 0; }
+#body-tool .tool-log-wrap summary { cursor: pointer; color: var(--tools-text); font-weight: 600; }
+#body-tool .tool-log-wrap summary::marker, #body-tool .vol-group summary::marker { color: var(--tools-muted); }
+#body-tool .tool-log-box { max-height: 150px; overflow-y: auto; user-select: text; }
+#body-tool .tool-log-box:empty::after { content: '暂无记录'; color: var(--tools-muted); font-size: 12px; }
+#body-tool .tool-log-box:not(:empty) { margin-top: 6px; }
+#body-tool .tool-log-box .tool-line {
+  position: relative; padding: 3px 0 3px 14px; font-size: 12px; line-height: 1.6; color: var(--tools-text);
+}
+#body-tool .tool-log-box .tool-line::before {
+  content: ''; position: absolute; top: 10px; left: 1px; width: 6px; height: 6px; border-radius: 50%; background: var(--tools-muted);
+}
+#body-tool .tool-log-box .tool-line.ok::before { background: var(--focus-success); }
+#body-tool .tool-log-box .tool-line.err::before { background: var(--focus-error); }
+#body-tool .tool-log-box .tool-line.warn::before { background: var(--focus-warning); }
+#body-tool #tool-task { font-size: 12px; color: var(--tools-muted); overflow-wrap: anywhere; margin-top: 6px; }
+#body-tool .tool-body > #tool-task { margin: 0 0 10px; color: var(--tools-accent); }
+#body-tool .tool-result:empty { display: none; }
+#body-tool .tool-result .result-msg, #body-tool #btdu-result.result-msg {
+  --signal: var(--tools-accent); background: var(--tools-card); color: var(--tools-text);
+  border: 1px solid var(--tools-card-line); border-left: 3px solid var(--signal); font-weight: 400;
+  line-height: 1.6; margin-top: 10px; overflow-wrap: anywhere;
+}
+#body-tool .tool-result .result-msg.ok { --signal: var(--focus-success); }
+#body-tool .tool-result .result-msg.warn { --signal: var(--focus-warning); }
+#body-tool .tool-result .result-msg.err, #body-tool #btdu-result.result-msg.err { --signal: var(--focus-error); }
+#body-tool .lv-space { display: grid; gap: 5px; min-width: 0; grid-template-columns: minmax(0,1fr); }
+#body-tool .tool-card.snapshot-form { gap: 9px; }
+#body-tool .tool-card.snapshot-form .tool-row { gap: 4px; }
+#body-tool .tool-snaps { margin-top: 0; border-top: 0; padding: 0; }
+#body-tool .tool-snaps-title { margin-bottom: 3px; }
+#body-tool .tool-snap-table td { line-height: 1.45; }
+@container (max-width: 420px) {
+  #body-tool .tool-snap-table tr { padding: 9px var(--tool-inset); background: var(--tools-card); border-radius: var(--tool-radius); }
+}
+@container (max-width: 285px) {
+  #body-tool { --tool-inset: 10px; --tool-gap: 10px; }
+  #sftp-pane #body-tool .tool-heading #tool-detect { padding-inline: 6px; }
+  #sftp-pane #body-tool #tool-title { font-size: 15px; }
+}
 #sftp-pane :is(.tool-back, #btdu-mount, .btn, .pane-tab):focus-visible { outline: 2px solid var(--tools-focus); outline-offset: 3px; }
 
 /* Disk sleep monitoring and its session-owned HTML report. */
-#body-tool .wake-heading {display:flex;align-items:center;justify-content:space-between;gap:8px}
-#sftp-pane #wake-info {
-  display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;
-  height:32px;margin-block:-3.25px;padding:0 10px;border-radius:8px;box-shadow:none;
-  font-size:13px;line-height:1;white-space:nowrap;font-weight:500;
-}
-#sftp-pane #wake-info svg {width:16px;height:16px;color:var(--tools-accent);fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
 #sftp-pane #wake-info:disabled {opacity:.5;cursor:not-allowed}
 .wake-panel {display:grid;gap:9px;min-width:0;padding:2px 0 14px;overflow-wrap:anywhere}
 .wake-box {background:var(--tools-card);border:1px solid var(--tools-card-line);border-radius:12px;padding:13px;display:grid;gap:9px;font-size:12px}
@@ -260,7 +333,7 @@ body {
 .wake-state {font-size:15px}.wake-state.on,.wake-user {color:var(--tools-accent)}
 .wake-state:before {content:'';display:inline-block;width:8px;height:8px;margin-right:7px;background:currentColor;border-radius:50%}
 .wake-chip,.wake-badge,.wake-disk {display:inline-block;background:var(--tools-tab);color:var(--tools-tab-ink);padding:3px 7px;border-radius:6px;font-size:12px;white-space:nowrap}
-.wake-host,.wake-note {color:var(--tools-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.wake-note {color:var(--tools-muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .wake-box progress {display:block;width:100%;height:6px;accent-color:var(--tools-accent)}
 .wake-box progress[value] {appearance:none;border:0;border-radius:6px;overflow:hidden}
 .wake-box progress[value]::-webkit-progress-bar {background:var(--tools-card-line)}
@@ -315,3 +388,109 @@ body {
 #wake-report .wake-io-phase {margin-top:3px;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 #wake-report .wake-evidence-ID {font-size:12px;font-weight:600;margin:8px 0 2px;font-variant-numeric:tabular-nums}
 #wake-report .wake-row details[open] {margin-top:8px;border-top:1px solid var(--tools-nav-line);padding-top:3px}
+
+/* Btrfs: one live target, separate progress and explicit confirmation. */
+#body-tool .bf-summary {border:1px solid var(--tools-card-line);border-radius:10px;background:var(--tools-card);padding:10px}
+#btrfs-health {display:grid;gap:6px;max-height:210px;overflow:auto}
+#btrfs-health .bf-vol-card {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;min-width:0;text-align:left;color:var(--tools-text);font:inherit}
+#btrfs-health .bf-device,#btrfs-ops .bf-links,#btrfs-ops .bf-fields {display:flex;align-items:center;gap:9px;justify-content:space-between}
+#btrfs-health small,.bf-used,.bf-note {display:block;color:var(--tools-muted);font-size:12px}
+#btrfs-health small {font-family:Consolas,monospace}
+#btrfs-health .bf-device svg,#btrfs-ops svg,.sftp-tools svg,.sftp-row svg {width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+#btrfs-health .bf-device svg {color:var(--tools-accent)}
+#btrfs-progress .bf-prog-row {padding:10px 0 2px;gap:6px}
+#body-tool #btrfs-progress .bf-prog-txt {flex:1 1 115px;text-align:right;font-variant-numeric:tabular-nums;color:var(--tools-accent)}
+#btrfs-progress .bf-prog-bar {order:2;flex:0 0 100%;height:6px}
+#btrfs-progress .bf-stale {order:3;flex-basis:100%;color:var(--focus-warning)}
+#btrfs-ops .bf-modes {display:flex;background:var(--tools-card);padding:3px;border:1px solid var(--tools-card-line);border-radius:8px;margin:10px 0}
+#btrfs-ops .bf-modes button {background:none;color:var(--tools-text);border:none;padding:7px 2px;flex:1;border-radius:5px;cursor:pointer;font:inherit}
+#btrfs-ops .bf-modes button[aria-pressed=true] {color:var(--tools-accent);background:var(--tools-tab);font-weight:600}
+#btrfs-ops .bf-fields {margin:12px 0;flex-wrap:wrap}
+#btrfs-ops .bf-fields label {flex:1 1 55px;min-width:0;font-size:12px}
+#btrfs-ops .bf-fields input[type=number] {width:100%;margin-top:5px;padding:7px;border-radius:6px;color:var(--tools-text);border:1px solid var(--tools-field-line);background:var(--tools-field)}
+#btrfs-ops .btn-primary,#btrfs-ops .btn-warn {width:100%;min-height:35px;white-space:normal;overflow-wrap:anywhere;margin:4px 0 8px}
+#btrfs-ops .bf-links .btn {background:transparent;border-color:transparent;color:var(--tools-accent);padding:4px 0}
+#body-tool .bf-extra {border-top:1px solid var(--tools-card-line);padding:10px 0;overflow-wrap:anywhere}
+#body-tool .bf-extra summary {cursor:pointer;font-weight:500}
+#body-tool #bf-invalid,#body-tool #btrfs-progress .bf-prog-txt.err {color:var(--focus-error)}
+#body-tool #bf-invalid:not(:empty) {padding:4px 0 9px}
+#btrfs-ops [data-armed] {border-color:var(--focus-warning);color:var(--focus-warning)}
+
+/* Compact tool pages and transfer tray; keep workspace chrome and connection form untouched. */
+#sftp-pane .dev-remaining {color:var(--focus-warning);display:block;font-size:11px;margin-top:2px}
+#body-sftp .pane-head {justify-content:space-between;gap:5px}
+#body-sftp .panel-section-title {min-width:0;flex:1;display:flex;gap:6px;align-items:center}
+#sftp-owner {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:46%;font:12px Consolas,monospace}
+#body-sftp .sftp-view-toggle {flex-basis:auto;margin:0;font-size:12px}
+#body-sftp .sftp-tools {flex-basis:100%;margin-top:5px;gap:5px;align-items:center}
+#body-sftp .sftp-tools>.btn {min-height:30px;min-width:30px;padding:5px 8px}
+#body-sftp #sftp-mkdir {margin-left:auto}
+.file-more {position:relative;flex:none}
+.file-more summary {list-style:none;cursor:pointer;border:1px solid var(--tools-card-line);border-radius:6px;display:grid;place-items:center;height:30px;width:30px;font-size:11px}
+#sftp-stop {position:absolute;right:0;top:33px;z-index:20;box-shadow:0 4px 12px #0002}
+#sftp-pane #sftp-list .sftp-row {height:38px;box-sizing:border-box;grid-template-columns:18px minmax(0,1fr) max-content;padding:0 12px;align-items:center;gap:7px;font-size:13px}
+#sftp-list .sftp-row .nm {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#sftp-list .sftp-row .mt {display:none}
+#sftp-recent:not([hidden]),#sftp-progress:not([hidden]) {margin:5px 10px;flex:none;border:1px solid var(--tools-card-line);border-radius:8px;padding:10px;background:var(--tools-card);font-size:12px}
+#sftp-recent:not([hidden]) {display:flex;align-items:center;gap:6px;justify-content:space-between;max-height:88px;overflow:auto}
+#sftp-recent span,#sp-name {overflow-wrap:anywhere;min-width:0}
+#sftp-recent.ok {color:var(--focus-success)} #sftp-recent.err {color:var(--focus-error)}
+#sftp-recent .btn {flex:none} #sp-info {font-variant-numeric:tabular-nums}
+#body-tool .tm-state {font-size:11px;color:var(--focus-ui-jade);margin-top:3px}
+#body-tool .tool-subtitle,#tool-subtitle {overflow-wrap:anywhere}
+#body-tool .bf-prog-row[hidden],#body-tool .rc-delete.locked :is(label,button) {display:none}
+#body-tool .lv-pair {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(99px,100%),1fr));gap:8px}
+#body-tool .lv-pair .tool-row {display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+#body-tool .lv-pair .tool-row :is(select,label) {width:100%;min-width:0;text-align:left}
+.lv-readout,.vol-item {display:flex;gap:6px;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
+.lv-readout {font-size:12px;color:var(--tools-muted)}
+#snap-create,.vol-actions .btn {width:100%;min-height:34px}
+#snap-img,.vol-item span {font-family:Consolas,'Microsoft YaHei UI',monospace}
+#body-tool .vol-group {max-height:none;overflow:visible;line-height:1.6;font-family:inherit;text-align:left}
+#body-tool .vol-group summary,.wake-evidence>summary {cursor:pointer;font-weight:600;color:var(--tools-text)}
+#body-tool .vol-item {padding:9px 0 3px;font-size:13px}
+#body-tool .vol-item+.vol-item {border-top:1px solid var(--tools-card-line);margin-top:6px}
+#body-tool .vol-item small {color:var(--tools-muted);text-align:right;flex:0 0 auto;max-width:48%}
+#body-tool .vol-items, #volscan-stopall-banner ul {
+  max-height: clamp(92px, 18vh, 156px); overflow-y: auto; overscroll-behavior: contain;
+  padding-inline-end: 4px; scrollbar-width: thin;
+}
+#body-tool .vol-actions:has(+ #volscan-result #volscan-stopall-go),
+#volscan-stopall-banner:has(#volscan-stopall-go) ~ .vol-candidates { display: none; }
+#volscan-stopall-banner {overflow-wrap:anywhere}
+#volscan-stopall-banner .vol-review-hint {color:var(--tools-muted);font-size:12px;margin-top:5px}
+#volscan-stopall-banner ul {
+  padding-left: 19px; margin: 8px 0 10px; font-size: 12px; line-height: 1.8;
+  max-height: clamp(72px, 15vh, 128px); border-block: 1px solid var(--tools-card-line);
+}
+#volscan-stopall-banner .vol-confirm-actions { display:flex; gap:6px; flex-wrap:wrap; }
+#volscan-stopall-banner .vol-confirm-actions .btn { white-space:normal; min-width:0; padding-inline:8px; }
+#volscan-stopall-go { flex: 1 1 auto; }
+#body-tool .rc-steps {display:grid;gap:8px;padding:8px 0 8px 24px;font-size:13px;color:var(--tools-muted)}
+#body-tool .rc-steps li {padding-left:5px} #body-tool .rc-steps .current {font-weight:600;color:var(--tools-accent)} #body-tool .rc-steps .complete {color:var(--focus-success)}
+#body-tool #btdu-install:disabled {opacity:1;color:var(--tools-muted);background:var(--tools-card)}
+#body-tool #wake-stop {order:9;color:var(--focus-error)}
+.wake-evidence>summary {font-size:12px;margin:4px 0}
+
+#body-tool .snap-usage-bar {display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:space-between; margin-bottom:8px; font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums}
+#body-tool .snap-cow {display:inline-block; font-variant-numeric:tabular-nums; font-weight:600; color:var(--focus-ui-blue); white-space:nowrap; margin-left:4px}
+
+#sftp-pane #body-tool #btrfs-ops .bf-links {margin:5px 0 2px;flex-wrap:wrap;gap:4px}
+#btrfs-info-btn[aria-expanded="true"] svg {transform:rotate(180deg)}
+#sftp-pane #body-tool #btrfs-volume-info {margin-top:6px;padding:var(--tool-inset);border:1px solid var(--tools-card-line);border-radius:var(--tool-radius);background:var(--tools-card)}
+#body-tool #btrfs-volume-info .bc-dev-card {border:0;background:transparent;padding:0;box-shadow:none}
+#body-tool #btrfs-volume-info .bc-kv {justify-content:space-between}
+#body-tool #btrfs-volume-info .bc-kv .k {width:auto}
+#sftp-pane #body-tool #btrfs-ops .bf-links .btn {padding:4px 7px;min-height:29px;white-space:normal}
+#sftp-pane #body-tool #btrfs-ops.bf-tracking #btrfs-status-btn {background:var(--tools-accent);color:var(--tools-on-accent);border-color:transparent}
+#sftp-pane #body-tool #btrfs-ops.bf-tracking :is(#btrfs-start,#btrfs-prog-go,.bf-note) {display:none}
+#sftp-pane #body-tool #btrfs-ops .bf-fields {margin:8px 0}
+#sftp-pane #body-tool #bf-chain:not(:empty) {display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;margin-block:6px}
+#sftp-pane #body-tool #bf-chain p {margin:0}
+#sftp-pane #body-tool #btrfs-ops .bf-modes button[aria-pressed=true] {color:var(--tools-tab-ink);background:var(--tools-tab);box-shadow:0 1px 3px #0001}
+#sftp-pane #body-tool .bf-vol-card.sel {background:transparent;padding:3px 1px 9px;border:0;border-bottom:1px solid var(--tools-card-line);border-radius:0}
+#sftp-pane #body-tool #btrfs-health {padding:1px}
+#sftp-pane #body-tool #btrfs-progress .bf-prog-txt {white-space:normal;min-width:0;overflow-wrap:anywhere}
+#sftp-pane #body-tool #btrfs-progress .bf-prog-fill {background:var(--tools-accent)}
+#sftp-pane #body-tool .snap-usage-bar .warn {color:var(--focus-warning)}
+#sftp-pane #body-tool #bf-cancel-row .btn:disabled {background:var(--tools-card);color:var(--tools-muted);border-color:var(--tools-card-line);opacity:1;cursor:default}

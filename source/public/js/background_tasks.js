@@ -87,7 +87,13 @@
   }
   function render() {
     const body = $('#bt-rows'); body.replaceChildren();
-    const rows = tab === 'jobs' ? snapshot?.jobs || [] : snapshot?.processes || [];
+    const jobs = snapshot?.jobs || [], running = new Set(['starting','running','stopping']);
+    const group = j => running.has(j.state) ? 'active' : ['failed','unknown'].includes(j.state) ? 'attention' : 'done';
+    const order = ['active','attention','done'];
+    const filter = $('#bt-filter');
+    filter.hidden = tab!=='jobs';
+    for (const opt of filter.options) opt.textContent = opt.dataset.label + ' · ' + jobs.filter(j=>!opt.value || group(j)===opt.value).length;
+    const rows = tab === 'jobs' ? jobs.filter(j=>!filter.value || group(j)===filter.value).sort((a,b)=>order.indexOf(group(a))-order.indexOf(group(b))) : snapshot?.processes || [];
     $('#bt-head').innerHTML = tab === 'jobs' ? '<tr><th>任务 / 日志路径</th><th>状态</th><th>PID</th><th>操作</th></tr>' :
       '<tr><th>进程命令（只读）</th><th>状态</th><th>PID</th><th>进程组</th></tr>';
     for (const job of rows) {
@@ -100,7 +106,9 @@
         const name = document.createElement('strong'); name.textContent = job.name;
         const command = document.createElement('code'); command.className='bt-command'; command.textContent = job.command; command.title=job.command;
         const path = document.createElement('code'); path.className='bt-log-path'; path.textContent=job.log_path || '无日志路径'; path.title=job.log_path || '';
-        title.append(name,command,path);
+        const when=document.createElement('small'); when.className='bt-when';when.textContent=stamp(job.created);
+        title.append(name,when,command,path);
+        if(job.error){const detail=document.createElement('div');detail.className='bt-failure';detail.textContent=job.error;title.append(detail);}
         const state=cell(row,(labels[job.state] || job.state)+(job.exit_code!=null?' ('+job.exit_code+')':''),'bt-state '+job.state);
         state.title=job.error || '';
         cell(row, job.pid || '—');
@@ -126,7 +134,7 @@
       body.append(row);
     }
     if (!rows.length) {
-      const row=document.createElement('tr');const empty=cell(row,tab==='jobs'?'还没有本工具创建的 root 任务':'未发现可显示的 root 后台进程');empty.colSpan=4;body.append(row);
+      const row=document.createElement('tr');const empty=cell(row,tab==='jobs'?(filter.value?'没有符合筛选条件的任务':'还没有本工具创建的 root 任务'):'未发现可显示的 root 后台进程');empty.colSpan=4;body.append(row);
     }
     for(const [id,value] of [['#bt-jobs-tab','jobs'],['#bt-processes-tab','processes']]){
       $(id).classList.toggle('on',tab===value);$(id).setAttribute('aria-pressed',String(tab===value));
@@ -245,6 +253,7 @@
     abort();saveDraft();sid=window.__currentSid||'';
     const live=info();binding={sid,token:live.toolToken,host:live.host,port:String(live.port),username:live.username};
     binding.key=JSON.stringify([sid,binding.host,binding.port,binding.username]);
+    tab='jobs'; $('#bt-filter').value=''; $('#bt-editor').open=false;
     snapshot=null;setBusy(false);clearConfirmation();$('#bt-stop-confirm').hidden=true;loadDraft();
     $('#bt-device').textContent=info().name?`${info().name} · ${info().username}@${info().host}:${info().port}`:'未选择会话';
     render();if(open()&&currentBinding())refresh();else message('SSH 未连接，请连接后刷新',true);
@@ -255,20 +264,24 @@
     modal.innerHTML=`<section class="modal bt-modal" role="dialog" aria-modal="true" aria-labelledby="bt-title">
       <div class="modal-head"><span id="bt-title">后台任务 <small class="bt-root-badge">root</small></span><button class="modal-close" id="bt-close" type="button" aria-label="关闭后台任务">×</button></div>
       <div class="modal-body">
-        <div id="bt-device" class="bt-device"></div>
+        <div class="bt-toolbar"><div id="bt-device" class="bt-device"></div><span class="bt-spacer"></span>
+          <label class="bt-check"><input id="bt-auto" type="checkbox" checked />自动刷新</label><button id="bt-refresh" class="btn btn-sm" type="button">刷新</button></div>
+        <details id="bt-editor"><summary>＋ 新建任务</summary>
         <p class="muted bt-help">root · 工作目录 /root · 断开后继续执行，无需追加 nohup 或 &amp;。</p>
         <label class="fld"><span>执行命令</span><textarea autocomplete="off" id="bt-command" rows="2" maxlength="16000" spellcheck="false" placeholder="支持多行命令"></textarea></label>
         <div class="row2"><label class="fld"><span>任务名称（可选）</span><input autocomplete="off" id="bt-name" maxlength="100" placeholder="例如：日志打包" /></label>
           <label class="fld bt-path-field"><span>日志文件路径</span><input autocomplete="off" id="bt-log-path" maxlength="4096" placeholder="留空自动生成 /tmp/nas-ssh-task-任务编号.log" spellcheck="false" /></label></div>
-        <div class="bt-toolbar"><button id="bt-start" class="btn btn-primary" type="button">后台运行</button>
-          <span class="bt-spacer"></span><label class="bt-check"><input id="bt-auto" type="checkbox" checked />自动刷新</label><button id="bt-refresh" class="btn btn-sm" type="button">刷新</button></div>
-        <div id="bt-start-confirm" class="bt-confirm bt-danger-confirm" role="alert" hidden></div>
+        <button id="bt-start" class="btn btn-primary" type="button">后台运行</button>
+        <div id="bt-start-confirm" class="bt-confirm bt-danger-confirm" role="alert" hidden></div></details>
         <div id="bt-status" class="bt-status" role="status" aria-live="polite"></div>
-        <div class="bt-tabs"><button id="bt-jobs-tab" class="btn btn-sm on" type="button">本工具任务</button><button id="bt-processes-tab" class="btn btn-sm" type="button">root 后台进程（只读）</button><span class="bt-spacer"></span><button id="bt-clear-finished" class="btn btn-sm" type="button" title="清理已结束任务记录及默认 /tmp 日志；自定义日志保留">清理已结束任务</button></div>
+        <div class="bt-tabs"><button id="bt-jobs-tab" class="btn btn-sm on" type="button">本工具任务</button><button id="bt-processes-tab" class="btn btn-sm" type="button">root 后台进程（只读）</button><select id="bt-filter" aria-label="筛选任务"><option value="" data-label="全部"></option><option value="active" data-label="进行中"></option><option value="attention" data-label="需关注"></option><option value="done" data-label="已结束"></option></select>
+        <span class="bt-spacer"></span><button id="bt-clear-finished" class="btn btn-sm" type="button" title="清理已结束任务记录及默认 /tmp 日志；自定义日志保留">清理已结束任务</button></div>
         <div id="bt-stop-confirm" class="bt-confirm" role="alert" hidden></div>
         <div class="bt-table-wrap"><table class="bt-table"><thead id="bt-head"></thead><tbody id="bt-rows"></tbody></table></div>
-      </div><div class="modal-foot"><span class="muted bt-footnote">日志在远端保存，可复制路径后自行查看</span><button id="bt-cancel" class="btn btn-sm" type="button">关闭</button></div></section>`;
+      </div><div class="modal-foot"><span class="muted bt-footnote">关闭窗口不会停止运行中的任务</span><button id="bt-cancel" class="btn btn-sm" type="button">关闭</button></div></section>`;
     document.body.append(modal);
+    $('#bt-editor').addEventListener('toggle',()=>{if(!$('#bt-editor').open)clearConfirmation();});
+    $('#bt-filter').onchange=()=>{$('#bt-stop-confirm').hidden=true;render();};
     $('#bt-close').addEventListener('click',close);$('#bt-cancel').addEventListener('click',close);
     modal.addEventListener('keydown',event=>{if(event.key==='Escape')close();});
     $('#bt-start').addEventListener('click',start);$('#bt-refresh').addEventListener('click',()=>{clearConfirmation();$('#bt-stop-confirm').hidden=true;refresh();});
@@ -279,7 +292,7 @@
   }
   document.getElementById('btn-background-tasks').addEventListener('click',()=>{
     if(!window.__currentSid||info().status!=='connected'){Status.toast('请先选择会话','选择已连接的 SSH 会话后再管理后台任务','warn',3000);return;}
-    if(!modal)create();modal.classList.add('show');bindSession();$('#bt-command').focus();
+    if(!modal)create();modal.classList.add('show');bindSession();$('#bt-editor summary').focus();
   });
   window.BackgroundTasks={onSessionChange(){if(open())bindSession();}};
 })();

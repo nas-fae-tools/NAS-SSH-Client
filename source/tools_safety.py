@@ -576,17 +576,18 @@ class StorageTools:
         return self._balance_state(res.returncode, _without_home_warning(res.stdout) + "\n" + _without_home_warning(res.stderr))
 
     @tool_operation(mutating=True)
-    async def btrfs_balance_start(self, mount, dusage, musage=False, full=False):
-        if not re.fullmatch(r"/(?:volume\d+|home)", mount or ""):
+    async def btrfs_balance_start(self, mount, dusage, musage=False, full=False, device=""):
+        if not re.fullmatch(r"/volume[0-9]+", mount or ""):
             raise ValueError("请选择有效存储卷挂载点")
-        dusage = int(dusage)
-        if not 0 <= dusage <= 100:
-            raise ValueError("dusage 须在 0–100 之间")
+        if type(dusage) is not int or not 0 <= dusage <= 100:
+            raise ValueError("dusage 须为 0–100 的整数")
         state = await self.btrfs_balance_status(mount)
         if not state["ok"]:
             return state
-        if state["state"] not in ("none", "done", "error"):
+        if state["state"] not in ("none", "done", "error", "cancelled"):
             return {"ok": False, "msg": "该卷已有 balance 任务，请等待或取消"}
+        if not device or (device, mount) not in await self._btrfs_volume_pairs():
+            return {"ok": False, "msg": "目标设备或挂载点已改变，请重新扫描"}
         task_id = uuid.uuid4().hex
         await self._tool_run("command -v setsid && command -v nohup")
         root = "/var/lib/ugreen-nssh-tools/balance-" + task_id
@@ -594,35 +595,55 @@ class StorageTools:
         args = "--full-balance" if full else f"-dusage={dusage}" + (f" -musage={dusage}" if musage else "")
         script = "LC_ALL=C btrfs balance start " + args + " " + q(mount) + "; rc=$?; printf '%s\\n' \"$rc\" > " + q(root + "/exit.tmp") + "; mv " + q(root + "/exit.tmp") + " " + q(root + "/exit")
         await self._tool_run("setsid nohup sh -c " + q(script) + " > " + q(root + "/log") + " 2>&1 < /dev/null &")
-        self.balance_jobs[mount] = {"id": task_id, "root": root, "token": self.tool_token}
+        self.balance_jobs[mount] = {"id": task_id, "root": root, "token": self.tool_token, "device": device}
         return {"ok": True, "task_id": task_id, "msg": "本轮 balance 已提交到 NAS 后台。渐进后续轮次需保持客户端和连接开启。", "log": root + "/log", "dusage": dusage}
 
     @tool_operation()
     async def btrfs_balance_status(self, mount):
         state = await self._balance_query(mount)
         job = self.balance_jobs.get(mount)
-        if not state["ok"] or state["state"] != "none" or not job or job["token"] != self.tool_token:
+        if not state["ok"] or not job or job["token"] != self.tool_token:
             return state
         root = job["root"]
         code = (await self._tool_run("if test -f " + q(root + "/exit") + "; then cat " + q(root + "/exit") + "; else echo pending; fi")).strip()
+        # An old exit file and a new balance on the same mount do not identify the same task.
+        if state["state"] != "none":
+            if code == "pending":
+                state["task_id"] = job["id"]
+                if job.get("cancelling"):
+                    state["state"] = "cancelling"
+            return state
         if code == "pending":
+            if job.get("cancelling"):
+                return {"ok": True, "state": "cancelling", "task_id": job["id"]}
             return {"ok": True, "state": "starting", "task_id": job["id"], "text": "等待本轮任务状态"}
         log = await self._tool_run("tail -c 2000 " + q(root + "/log"))
         m = re.search(r"Done, had to relocate (\d+) out of (\d+) chunks", log, re.I)
         if code == "0" and m:
             return {"ok": True, "state": "done", "task_id": job["id"], "relocated": int(m[1]), "chunks": int(m[2]), "text": log}
+        if job.get("cancelling") and re.search(r"cancel(?:l?ed)?", log, re.I):
+            return {"ok": True, "state": "cancelled", "task_id": job["id"], "text": log}
         return {"ok": True, "state": "error", "task_id": job["id"], "text": log or "任务退出状态：" + code}
 
     @tool_operation(mutating=True)
-    async def btrfs_balance_cancel(self, mount):
-        state = await self._balance_query(mount)
+    async def btrfs_balance_cancel(self, mount, task_id=""):
+        state = await self.btrfs_balance_status(mount)
         if not state["ok"]:
             return state
-        if state["state"] == "none":
-            return {"ok": True, "msg": "该卷没有进行中的 balance 任务，无需取消"}
-        await self._tool_run("LC_ALL=C btrfs balance cancel " + q(mount))
-        self.balance_jobs.pop(mount, None)
-        return {"ok": True, "msg": "取消请求已成功执行，请刷新状态确认当前轮次结束"}
+        job = self.balance_jobs.get(mount)
+        if not task_id or state.get("task_id") != task_id or not job or job["id"] != task_id:
+            return {"ok": False, "msg": "无法确认原任务身份，未执行取消。请重新查询进度。"}
+        if state["state"] == "starting":
+            return {**state, "ok": False, "msg": "任务尚在启动，未取消。请在进入运行状态后重新确认取消。"}
+        if state["state"] not in ("running", "paused"):
+            return {**state, "msg": "正在确认取消结果" if state["state"] == "cancelling" else "原任务已结束"}
+        if (job.get("device"), mount) not in await self._btrfs_volume_pairs():
+            return {"ok": False, "msg": "挂载设备已改变，未执行取消"}
+        # Do not queue a cancellation for a future balance. Re-check the original
+        # launcher's exit marker immediately before the mount-scoped command.
+        await self._tool_run("test ! -f " + q(job["root"] + "/exit") + " && LC_ALL=C btrfs balance cancel " + q(mount))
+        job["cancelling"] = True
+        return {"ok": True, "state": "cancelling", "task_id": task_id, "msg": "取消请求已提交，正在确认最终状态"}
 
     @tool_operation()
     async def get_btrfs_balance_overview(self):

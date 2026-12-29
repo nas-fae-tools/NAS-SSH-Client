@@ -297,6 +297,76 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         result=await op(s)
         self.assertFalse(result["ok"]);self.assertEqual(result["task"]["status"],"unknown")
 
+    async def test_snapshot_cow_tracks_lvs_without_full_probe(self):
+        s = session()
+        def output(pct, snap=''):
+            return response(f"vg|data|60G||-wi-a-----||origin-id|\nvg|s1|6G|data|swi-a-s---|{pct}|snap-id|{snap}\n")
+        s._sudo_run = AsyncMock(side_effect=[output('0.00'), output('0.00', '12.34'), output('67.89'),
+                                                output(''), output('100.00'), response('', 1, 'lvs failed')])
+        for value in ['0.00', '12.34', '67.89', None, '100.00']:
+            result = await s.snapshot_usage()
+            self.assertTrue(result['ok'])
+            self.assertEqual([(r['lv_uuid'], r['data_percent']) for r in result['snaps']], [('snap-id', value)])
+        self.assertFalse((await s.snapshot_usage())['ok'])
+        self.assertEqual(s._sudo_run.await_count, 6)
+        for call in s._sudo_run.await_args_list:
+            self.assertIn('lvs --noheadings', call.args[0])
+            self.assertIn('snap_percent', call.args[0])
+
+    async def test_legacy_lvs_data_percent_and_full_probe_agree(self):
+        s = session()
+        s._sudo_capture_rc = AsyncMock(return_value=(0, 'vg|100G|40G'))
+        s._sudo_capture = AsyncMock(return_value='')
+        s._is_lv_mounted = AsyncMock(return_value=(True, []))
+        s.snapshot_space = AsyncMock(return_value={'ok':True, 'overlay_free':'8G', 'overlay_limit_bytes':6000000000})
+        legacy = [response('',1,'Unrecognised field: snap_percent'),
+                  response('vg|data|60G||-wi-a-----||origin-id\nvg|s1|6G|data|swi-a-s---|21.85|snap-id')]
+        s._sudo_run = AsyncMock(side_effect=legacy * 2)
+        probe = await s.get_lvm_info()
+        live = await s.snapshot_usage()
+        self.assertTrue(probe['ok'], probe)
+        self.assertEqual(probe['snaps'][0]['data_percent'], '21.85')
+        self.assertEqual(live['snaps'][0]['data_percent'], '21.85')
+        self.assertEqual(live['snaps'][0]['lv_uuid'], probe['snaps'][0]['lv_uuid'])
+        self.assertEqual(s._is_lv_mounted.await_count, 1)
+
+    async def test_balance_rejects_coerced_values_and_changed_mount(self):
+        s = session()
+        s._sudo_run = AsyncMock(return_value=response("No balance found on '/volume1'", 1))
+        for value in (True, '', None, -1, 101, 1.9, '5'):
+            self.assertFalse((await s.btrfs_balance_start('/volume1', value))['ok'])
+        s._sudo_run.assert_not_awaited()
+        s._btrfs_volume_pairs = AsyncMock(return_value=[('/dev/dm-2','/volume1')])
+        self.assertFalse((await s.btrfs_balance_start('/volume1', 0, device='/dev/dm-1'))['ok'])
+        self.assertEqual(s._sudo_run.await_count, 1)
+
+    async def test_balance_cancel_does_not_forget_pending_launcher(self):
+        s = session()
+        s.balance_jobs['/volume1'] = {'id':'job','root':'/tmp/job','token':s.tool_token,'device':'/dev/dm-1'}
+        s._sudo_run = AsyncMock(side_effect=[response("No balance found on '/volume1'",1), response('pending')])
+        result = await s.btrfs_balance_cancel('/volume1','job')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['state'], 'starting')
+        self.assertEqual(s.balance_jobs['/volume1']['id'], 'job')
+        self.assertEqual(s._sudo_run.await_count, 2)
+
+    async def test_balance_cancel_checks_original_job_device_and_exit(self):
+        for task, device, exit_code in [('other', '1', 'pending'), ('job','2','pending'), ('job','1','0'), ('job','1','pending')]:
+            s = session()
+            s.balance_jobs['/volume1'] = {'id':'job','root':'/tmp/job','token':s.tool_token,'device':'/dev/dm-1'}
+            running = response("Balance on '/volume1' is running\n0 out of about 861 chunks balanced (0 considered), 100% left",1)
+            s._sudo_run = AsyncMock(side_effect=[running, response(exit_code), response()])
+            s._btrfs_volume_pairs = AsyncMock(return_value=[('/dev/dm-'+device,'/volume1')])
+            result = await s.btrfs_balance_cancel('/volume1', task)
+            if task != 'job' or device != '1' or exit_code != 'pending':
+                self.assertFalse(result['ok'])
+                self.assertEqual(s._sudo_run.await_count, 2)
+            else:
+                self.assertEqual(result['state'], 'cancelling')
+                self.assertIn('btrfs balance cancel', s._sudo_run.await_args.args[0])
+                s._sudo_run = AsyncMock(side_effect=[response("No balance found on '/volume1'",1), response('1'), response('balance canceled')])
+                self.assertEqual((await s.btrfs_balance_status('/volume1'))['state'], 'cancelled')
+
     async def test_cancel_preserves_authentication_failure(self):
         s=session();s._sudo_run=AsyncMock(return_value=response("",1,"sudo: permission denied"))
         r=await s.btrfs_balance_cancel("/volume1")

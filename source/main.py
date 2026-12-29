@@ -412,7 +412,7 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.44" if UI_PREVIEW else "NAS-SSH-Client"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.45" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -1828,13 +1828,28 @@ async def api_sftp_download_to(request: web.Request) -> web.Response:
         return json_err("用户取消或未选择保存位置", code=499)
 
     _file_session(body)
+    ticket = body.get('download_id', '')
+    job = UPLOADS.get(ticket) if ticket else None
+    if ticket and (not job or job.get('direction') != 'download' or job['started'] or
+                   job['sid'] != sid or job['token'] != session.tool_token or job['cancel'].is_set()):
+        return json_err('下载任务已失效，请重试', code=409)
+    options = {}
+    if job:
+        job['started'] = True
+        job['expiry'].cancel()
+        options = {'cancel_ev': job['cancel'], 'progress': lambda n: job.update(written=n)}
     try:
-        if use_shell:
-            n = await session.shell_download_to_local(path, local_path)
-        else:
-            n = await session.download_to_local(path, local_path)
+        download = session.shell_download_to_local if use_shell else session.download_to_local
+        n = await download(path, local_path, **options)
+    except asyncio.CancelledError:
+        if not job or not job['cancel'].is_set():
+            raise
+        return json_ok({'cancelled': True})
     except Exception as e:  # noqa: BLE001
         return json_err(f"下载失败：{e}", code=502)
+    finally:
+        if job:
+            UPLOADS.pop(ticket, None)
     return json_ok({"path": local_path, "bytes": n})
 
 
@@ -1888,12 +1903,12 @@ async def api_sftp_download_to_dir(request: web.Request) -> web.Response:
 
 
 async def api_sftp_upload_begin(request: web.Request) -> web.Response:
-    """申请一个上传任务 id，用于支持「取消」与「同名重命名探测」。"""
+    """为上传、下载分配一次性任务标识，供进度和取消共用。"""
     import uuid as _uuid
     upload_id = _uuid.uuid4().hex
     session = _file_session(request.query)
     job = {'sid': session.sid, 'token': session.tool_token, 'cancel': asyncio.Event(),
-           'started': False, 'written': 0}
+           'started': False, 'written': 0, 'direction': request.query.get('direction', 'upload')}
     job['expiry'] = asyncio.get_running_loop().call_later(60, UPLOADS.pop, upload_id, None)
     UPLOADS[upload_id] = job
     return json_ok({"upload_id": upload_id})
@@ -1909,16 +1924,16 @@ def _upload_job(request):
 async def api_sftp_upload_progress(request):
     job = _upload_job(request)
     if job is None:
-        return json_err('上传任务已结束', code=404)
+        return json_err('传输任务已结束', code=404)
     return json_ok({'written': job['written']})
 
 
 async def api_sftp_upload_cancel(request: web.Request) -> web.Response:
-    """取消一个进行中的上传任务。"""
+    """取消一个进行中的传输任务。"""
     upload_id = request.query.get("upload_id", "")
     job = _upload_job(request)
     if job is None:
-        return json_err("找不到该上传任务（可能已结束）", code=404)
+        return json_err("找不到该传输任务（可能已结束）", code=404)
     job['cancel'].set()
     if not job['started']:
         job['expiry'].cancel()
@@ -2028,6 +2043,13 @@ async def api_lvm_space(request: web.Request) -> web.Response:
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     return json_tool(await session.snapshot_space())
+
+
+async def api_lvm_usage(request: web.Request) -> web.Response:
+    session = get_session(request.query.get("sid", ""))
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
+    return json_tool(await session.snapshot_usage())
 
 
 async def api_lvm_info(request: web.Request) -> web.Response:
@@ -2426,14 +2448,14 @@ async def api_termsnap_open_folder(request: web.Request) -> web.Response:
 
 
 async def api_btrfs_balance_start(request: web.Request) -> web.Response:
-    """后台启动 btrfs balance：dusage 必填（1-100），musage=1 时同步平衡元数据，full=1 全量。"""
+    """后台启动当前连接、当前卷的一轮平衡。"""
     mount = request.query.get("mount", "")
-    if not mount:
-        return json_err("缺少 mount 参数")
-    try:
-        dusage = int(request.query.get("dusage", "10"))
-    except ValueError:  # noqa: PERF203
-        dusage = 10
+    raw = request.query.get("dusage", "")
+    if not mount or not raw.isascii() or not raw.isdecimal() or len(raw) > 3 or int(raw) > 100:
+        return json_err("请选择卷并明确填写 0–100 的整数 dusage")
+    dusage = int(raw)
+    if any(request.query.get(key, "0") not in ("0", "1") for key in ("musage", "full")):
+        return json_err("平衡选项无效，请重新核对")
     session = get_session(request.query.get("sid", ""))
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
@@ -2441,7 +2463,7 @@ async def api_btrfs_balance_start(request: web.Request) -> web.Response:
         result = await session.btrfs_balance_start(
             mount, dusage,
             musage=request.query.get("musage") == "1",
-            full=request.query.get("full") == "1")
+            full=request.query.get("full") == "1", device=request.query.get("device", ""))
     except Exception as e:  # noqa: BLE001
         return json_err(f"balance 启动失败：{e}", code=502)
     return json_tool(result)
@@ -2471,7 +2493,7 @@ async def api_btrfs_balance_cancel(request: web.Request) -> web.Response:
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
-        result = await session.btrfs_balance_cancel(mount)
+        result = await session.btrfs_balance_cancel(mount, request.query.get("task_id", ""))
     except Exception as e:  # noqa: BLE001
         return json_err(f"balance 取消失败：{e}", code=502)
     return json_tool(result)
@@ -2602,7 +2624,7 @@ async def api_sftp_upload(request: web.Request) -> web.Response:
     if not path:
         return json_err("目标路径为空")
     job = _upload_job(request)
-    if not job or job['started'] or job['cancel'].is_set():
+    if not job or job['direction'] != 'upload' or job['started'] or job['cancel'].is_set():
         return json_err('上传任务已失效，请重试', code=409)
     job['started'] = True
     job['expiry'].cancel()
@@ -2953,7 +2975,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.44",
+                "auto_check_enabled": False, "current_version": "2.45",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)
@@ -3019,6 +3041,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/version", api_version)  # v1.59 左上角版本号（读 EXE 版本资源）
     app.router.add_get("/api/lvm/space", api_lvm_space)
     app.router.add_get("/api/lvm/info", api_lvm_info)
+    app.router.add_get("/api/lvm/usage", api_lvm_usage)
     app.router.add_post("/api/snapshot/create", api_snapshot_create)
     app.router.add_post("/api/snapshot/delete", api_snapshot_delete)
     app.router.add_post("/api/snapshot/restore", api_snapshot_restore)

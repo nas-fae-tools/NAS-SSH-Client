@@ -70,6 +70,7 @@ const TermMgr = (() => {
     invalidateRetry(s);
     s.pasteAppearance.clear();
     const connectionToken = window.__toolSessionInfo?.(sid)?.toolToken || '';
+    s.pendingError = null;
     const ws = new WebSocket(`/ws/terminal?sid=${encodeURIComponent(sid)}`);
     ws.binaryType = "arraybuffer";
     s.ws = ws;
@@ -88,7 +89,11 @@ const TermMgr = (() => {
         try {
           const obj = JSON.parse(ev.data);
           if (obj.type === "error") {
-            Status.toast("终端错误", obj.message, "err");
+            const info = window.__toolSessionInfo?.(sid) || {};
+            if ((info.toolToken || '') !== connectionToken) return;
+            const title = `终端错误 · ${info.name || info.host || sid}`;
+            if (window.__currentSid === sid && !document.body.classList.contains('snap-active')) Status.toast(title, obj.message,'err');
+            else s.pendingError = {title, message:obj.message, connectionToken};
           } else if (obj.type === "shell_refused") {
             // 远端拒绝分配交互式 shell，继续重连无意义
             s.refused = true;
@@ -400,6 +405,11 @@ const TermMgr = (() => {
   }
 
   function show(sid) {
+    const owner = sessions[sid];
+    if (owner?.pendingError) {
+      const {title,message,connectionToken}=owner.pendingError; owner.pendingError=null;
+      if ((window.__toolSessionInfo?.(sid)?.toolToken || '') === connectionToken) Status.toast(title,message,'err');
+    }
     Object.keys(sessions).forEach((k) => {
       sessions[k].div.style.display = k === sid ? "block" : "none";
     });

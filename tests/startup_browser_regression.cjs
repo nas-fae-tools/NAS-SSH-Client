@@ -176,6 +176,13 @@ async function scenario(mode, root) {
       assert.equal(await page.locator('#update-notice-modal').isVisible(), false);
       await page.screenshot({ path: path.join(output, mode + '-no-popup.png'), fullPage: true });
       await page.click('#btn-settings');
+      // 当前前端默认打开布局页；归档的旧版前端仍在单页中显示更新按钮。
+      if (mode === 'compatible') {
+        assert.equal(await page.locator('#settings-layout').isVisible(), true);
+        assert.equal(await page.locator('#update-download').isVisible(), false);
+        await page.click('#settings-modal [data-section="updates"]');
+        assert.equal(await page.locator('#settings-updates').isVisible(), true);
+      }
       await page.waitForFunction(() => document.getElementById('update-status').textContent.includes('v2.16'));
       await Promise.all(responseJobs);
       assert.equal(s.statusGets.length, 2);

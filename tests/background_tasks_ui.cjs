@@ -62,7 +62,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
   const waitList=async()=>p.locator('#bt-rows tr[data-job]').first().waitFor();
   const release=()=>{held.splice(0).forEach(fn=>fn());holdList=false;holdStart=false;holdClear=false;};
   const close=async()=>{if(await p.locator('#background-tasks-modal.show').count())await p.click('#bt-close');};
-  const open=async()=>{await close();await p.click('#btn-background-tasks');await waitList();};
+  const open=async()=>{await close();await p.click('#btn-background-tasks');await waitList();assert(await p.isHidden('#bt-command'));await p.click('#bt-editor summary');};
   await check('toolbar entry follows disk health and opening without a session does not request tasks',async()=>{
    const smart=await p.locator('#btn-smart').boundingBox(),button=await p.locator('#btn-background-tasks').boundingBox();
    assert(button.x>smart.x);await p.click('#btn-background-tasks');assert.equal(calls.length,0);assert.equal(await p.locator('#background-tasks-modal.show').count(),0);
@@ -198,7 +198,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    await p.locator('.session-item[data-sid="fixture-b"]').click();await p.click('#btn-background-tasks');
    release();await p.waitForFunction(()=>document.querySelector('#bt-device').textContent.includes('备份 NAS'));await waitList();
    assert.equal(await p.locator('#bt-command').inputValue(),'');assert.equal(await p.locator('[data-job="'+ID+'"]').count(),0);
-   await p.fill('#bt-command','device b draft');await close();await p.locator('.session-item[data-sid="fixture-a"]').click();await open();
+   await p.click('#bt-editor summary');await p.fill('#bt-command','device b draft');await close();await p.locator('.session-item[data-sid="fixture-a"]').click();await open();
    assert.equal(await p.locator('#bt-command').inputValue(),'device a draft');
   });
   await check('switching devices clears rows and invalidates stop confirmation even with identical job IDs',async()=>{
@@ -234,12 +234,12 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    await p.locator('[data-task-stop]').first().click();assert.equal(stops().length,before);
    assert.equal(await p.locator('#bt-rows [data-job]').count(),0);
    await p.click('#bt-refresh');await waitList();
-   await p.fill('#bt-command','rm -rf /tmp/synthetic-reconnect-cancel');await p.click('#bt-start');
+   await p.click('#bt-editor summary');await p.fill('#bt-command','rm -rf /tmp/synthetic-reconnect-cancel');await p.click('#bt-start');
    await p.locator('#bt-start-confirm').waitFor({state:'visible'});const count=created.length;
    tokens['fixture-a']='fixture-again';
    await p.evaluate(()=>{const s=window.__toolSessionInfo('fixture-a');window.dispatchEvent(new CustomEvent('sessionreconnected',{detail:{sid:'fixture-a',data:{...s,toolToken:'fixture-again',status:'connected'}}}));});
    await waitList();assert.equal(await p.locator('#bt-start-confirm').isVisible(),false);assert.equal(created.length,count);
-   await p.fill('#bt-command','device a draft');
+   await p.click('#bt-editor summary');await p.fill('#bt-command','device a draft');
   });
   await check('a delayed launch reply never fills or enables actions for a different device',async()=>{
    await p.fill('#bt-command','echo delayed original device');holdStart=true;await p.click('#bt-start');
@@ -253,6 +253,7 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
   });
   await check('normalized literal path fills the editor and confirmation submits the exact preview',async()=>{
    const raw='rm -rf /volume1/Online Document/李钊&苏格子',final="rm -rf '/volume1/Online Document/李钊&苏格子'",before=created.length;
+   if (await p.isHidden('#bt-command')) await p.click('#bt-editor summary');
    await p.fill('#bt-command',raw);await p.click('#bt-start');await p.locator('#bt-start-confirm').waitFor({state:'visible'});
    assert.equal(await p.locator('#bt-command').inputValue(),final);assert.equal(await p.locator('#bt-start-confirm pre').textContent(),final);
    assert.equal(created.length,before);await p.click('#bt-confirm-start');await p.waitForFunction(()=>!document.querySelector('#bt-start').disabled);
@@ -355,11 +356,12 @@ const job=(id=ID)=>({id,name:'测试后台任务',command:'printf "fixture-only\
    await p.setViewportSize({width:900,height:600});
    for(const theme of ['light','dark']){
     await p.selectOption('#theme-select',theme);
+    if(await p.isVisible('#bt-command'))await p.click('#bt-editor summary');
     const modal=await p.locator('.bt-modal').boundingBox();assert(modal.width<=820);assert(modal.x>=0&&modal.x+modal.width<=900);assert(modal.y>=0&&modal.y+modal.height<=600);
     assert.equal(await p.locator('.bt-table-wrap').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
     const table=await p.locator('.bt-table-wrap').boundingBox(),foot=await p.locator('.bt-modal .modal-foot').boundingBox();
     assert(table.y+Math.min(table.height,65)<=foot.y,'a job row must be visible above the footer');
-    await p.locator('#bt-command').scrollIntoViewIfNeeded();await p.screenshot({path:path.join(output,'background-tasks-'+theme+'.png')});
+    assert(table.height>=180,'List view should fit multiple tasks');await p.screenshot({path:path.join(output,'background-tasks-'+theme+'.png')});
     await close();const bounds=await p.locator('#btn-background-tasks').boundingBox();assert(bounds.x>=0&&bounds.x+bounds.width<=900);
     await open();
    }

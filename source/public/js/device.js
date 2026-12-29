@@ -90,8 +90,9 @@ const DeviceInfo = (() => {
     const cpu = key === "cpu-usage";
     const title = cpu ? "CPU 利用率" : "内存占用率";
     const shown = width === null ? null : Number(width.toFixed(cpu ? 1 : 0));
-    const level = shown >= 90 ? "crit" : shown >= 75 ? "warn" : "";
-    const label = shown === null ? "—" : !cpu && width > 0 && width < 1 ? "&lt;1%" : `${shown}%`;
+    const level = width >= 90 ? "crit" : width >= 75 ? "warn" : "";
+    const label = shown === null ? "—" : width > 0 && width < 1 && !cpu ? "&lt;1%" :
+      width < 100 && shown === 100 ? "&gt;99%" : `${!key ? Math.floor(width) : shown}%`;
 
     // A round linecap makes tiny allocations visible. Omit the arc for zero,
     // and draw a continuous circle at 100% so the two ends never overlap.
@@ -127,14 +128,15 @@ const DeviceInfo = (() => {
     let html = heading(icon, title);
     html += '<div class="dev-mount-list">';
     mounts.forEach((m) => {
-      const ring = usageRing(usage(m.used, m.total));
+      const percent = usage(m.used, m.total), ring = usageRing(percent);
+      const remaining = percent >= 90 ? `<small class="dev-remaining">${percent>=100?'已用满':'剩余 '+fmtSize(m.total-m.used)}</small>` : '';
       const name = displayName(m.mount);
       const fs = m.fstype ? String(m.fstype).toLowerCase() : "";
       const fsTag = fs ? `<span class="fs">${escapeHtml(fs)}</span>` : "";
       html += `<div class="dev-mount">
         <div>
           <div class="mp">${escapeHtml(name)}${fsTag}</div>
-          <div class="ms dev-capacity">${capacityPair(fmtSize(m.used), fmtSize(m.total))}</div>
+          <div class="ms dev-capacity">${capacityPair(fmtSize(m.used), fmtSize(m.total))}${remaining}</div>
         </div>
         ${ring}
       </div>`;

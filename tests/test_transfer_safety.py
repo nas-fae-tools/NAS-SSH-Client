@@ -40,7 +40,7 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
     async def test_upload_ticket_ownership_progress_and_expiry(self):
         source = Path(__file__).resolve().parents[1] / 'source' / 'main.py'
         tree = ast.parse(source.read_text('utf-8-sig'))
-        names = {'_file_session', '_upload_job', 'json_ok', 'json_err'}
+        names = {'_file_session', '_upload_job', 'json_ok', 'json_err', 'api_sftp_download_to'}
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and (n.name in names or n.name.startswith('api_sftp_upload'))]
         self.s.status = 'connected'
@@ -74,6 +74,26 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await env['api_sftp_upload'](req)).status,200)
         self.assertFalse(env['UPLOADS'])
 
+        req.query['direction'] = 'download'
+        await begin()
+        self.assertEqual((await env['api_sftp_upload'](req)).status, 409)
+        payload = dict(req.query, download_id=req.query['upload_id'], local_path=str(self.root / 'download'))
+        req.json = AsyncMock(return_value=payload)
+        async def download(path, local, *, cancel_ev, progress):
+            self.assertEqual(path, '/file')
+            progress(123)
+            result = await env['api_sftp_upload_progress'](req)
+            self.assertEqual(json.loads(result.body)['data']['written'], 123)
+            self.assertEqual((await env['api_sftp_download_to'](req)).status, 409)
+            self.assertEqual((await env['api_sftp_upload_cancel'](req)).status, 200)
+            self.assertTrue(cancel_ev.is_set())
+            raise asyncio.CancelledError
+        self.s.download_to_local = download
+        result = await env['api_sftp_download_to'](req)
+        self.assertTrue(json.loads(result.body)['data']['cancelled'])
+        self.assertFalse(env['UPLOADS'])
+        self.assertEqual((await env['api_sftp_download_to'](req)).status, 409)
+
     async def test_real_sftp_binary_collision_empty_and_cancellation(self):
         remote = self.root / 'remote'
         remote.mkdir()
@@ -92,7 +112,19 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(progress[-1], len(data))
                     self.assertGreater(len(progress), 1)
                     self.assertEqual((remote / 'file.bin').read_bytes(), b'old')
-                    await self.s.download_to_local(saved[0], self.root / 'copy')
+                    progress = []
+                    await self.s.download_to_local(saved[0], self.root / 'copy', progress=progress.append)
+                    self.assertGreater(len(progress), 1)
+                    self.assertEqual(progress[-1], len(data))
+                    cancel_download = asyncio.Event()
+                    original = self.root / 'original.bin'
+                    original.write_bytes(b'keep me')
+                    before = set(self.root.iterdir())
+                    with self.assertRaises(asyncio.CancelledError):
+                        await self.s.download_to_local(saved[0], original, cancel_ev=cancel_download,
+                                                       progress=lambda _: cancel_download.set())
+                    self.assertEqual(original.read_bytes(), b'keep me')
+                    self.assertEqual(set(self.root.iterdir()), before)
                     self.assertEqual((self.root / 'copy').read_bytes(), data)
                     await self.s.upload('/empty', reader(b''), size=0)
                     self.assertEqual((remote / 'empty').stat().st_size, 0)

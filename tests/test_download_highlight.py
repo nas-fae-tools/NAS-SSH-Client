@@ -28,6 +28,10 @@ RECOVERY_TOKEN_SCOPES = {
     '.rc-good', '.rc-active', '.rc-attention', '.rc-error', '.rc-neutral',
 }
 FEATURE_BUTTON_RULES = {
+    '.setting-tabs button': {'flex':'1', 'border':'none', 'cursor':'pointer', 'font-size':'13px',
+        'border-radius':'6px', 'padding':'7px 3px', 'background':'transparent', 'color':'var(--muted)'},
+    '.setting-tabs button[aria-pressed=true]': {'background':'var(--panel-solid)', 'color':'var(--focus-accent)',
+        'font-weight':'600', 'box-shadow':'0 1px 4px #0001'},
     '.bt-actions .btn': {'display': 'inline-flex', 'align-items': 'center',
         'justify-content': 'center', 'vertical-align': 'middle'},
     '.bt-actions .btn + .btn': {'margin-left': '5px'},
