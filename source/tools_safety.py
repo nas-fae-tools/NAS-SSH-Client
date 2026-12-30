@@ -11,6 +11,7 @@ import functools
 import hashlib
 import json
 import math
+from pathlib import Path
 import posixpath
 import re
 import shlex
@@ -188,9 +189,15 @@ class StorageTools:
 
     async def _lv_info(self, vg, name):
         self._lvm_name(vg); self._lvm_name(name)
-        raw = await self._tool_run("lvs --reportformat json -o vg_name,lv_name,lv_uuid,origin,lv_attr,devices,data_percent " + q(vg))
+        raw = await self._tool_run("lvs --reportformat json -o vg_name,lv_name,lv_uuid,origin,origin_uuid,lv_attr,devices,data_percent " + q(vg))
         rows = json.loads(raw)["report"][0]["lv"]
-        return next((r for r in rows if r["vg_name"].strip() == vg and r["lv_name"].strip() == name), None)
+        matches = [r for r in rows if r['vg_name'].strip() == vg and r['lv_name'].strip() == name]
+        if len(matches) > 1:
+            # lvs -o devices can emit a row per segment of the same LV.
+            if len({(r['lv_uuid'], r['origin_uuid'], r['lv_attr'], r['origin']) for r in matches}) != 1:
+                raise RuntimeError('无法唯一确认逻辑卷，已停止')
+            matches[0]['devices'] = ','.join(r['devices'] for r in matches)
+        return matches[0] if matches else None
 
     async def _is_lv_mounted(self, vg_name, lv_name):
         self._lvm_name(vg_name); self._lvm_name(lv_name)
@@ -214,24 +221,6 @@ class StorageTools:
             raise RuntimeError("镜像关联多个 loop，需人工确认")
         return matches[0] if matches else ""
 
-    async def _find_img_for_loop(self, loop):
-        if not re.fullmatch(r"/dev/loop\d+", loop):
-            raise ValueError("loop 设备无效")
-        raw = await self._tool_run("losetup --json --output NAME,BACK-FILE " + q(loop))
-        rows = json.loads(raw).get("loopdevices", [])
-        matches = [r.get("back-file", "") for r in rows if r.get("name") == loop]
-        return matches[0] if len(matches) == 1 else ""
-
-    async def _find_loop_for_lv(self, vg_name, lv_name):
-        info = await self._lv_info(vg_name, lv_name)
-        if not info:
-            return ""
-        devices = info.get("devices", "")
-        loops = set(re.findall(r"/dev/loop\d+", devices))
-        if len(loops) == 1 and not re.search(r"/dev/(?!loop)\S+", devices):
-            return loops.pop()
-        return ""
-
     async def _pv_info(self, loop):
         raw = await self._tool_run("pvs --reportformat json --units b --nosuffix -o pv_name,pv_uuid,vg_name,pv_used " + q(loop))
         rows = json.loads(raw)["report"][0]["pv"]
@@ -239,56 +228,99 @@ class StorageTools:
             raise RuntimeError("无法唯一确认 PV")
         return rows[0]
 
-    async def _image_identity(self, image):
-        return (await self._tool_run("stat -Lc '%d:%i:%s' -- " + q(image))).strip()
+    async def _image_op(self, action, **args):
+        script = (Path(__file__).parent / 'remote' / 'snapshot_image.py').read_text('utf-8')
+        command = 'python3 -I -c ' + q(script) + ' ' + q(action) + ' ' + q(json.dumps(args))
+        return json.loads(await self._tool_run(command))
 
     def _owner_path(self, vg, snap):
-        name = hashlib.sha256((vg + "/" + snap).encode()).hexdigest()
-        return "/var/lib/ugreen-nssh-tools/snapshot-" + name + ".json"
+        name = hashlib.sha256((vg + '/' + snap).encode()).hexdigest()
+        return '/var/lib/ugreen-nssh-tools/snapshot-' + name + '.json'
 
-    async def _snapshot_owner(self, vg, snap, info):
-        path = self._owner_path(vg, snap)
-        res = await self._sudo_run("if test -f " + q(path) + "; then cat -- " + q(path) + "; else printf '{}'; fi")
-        if res.returncode != 0:
-            raise RuntimeError("无法读取快照资源归属记录")
-        owner = json.loads(res.stdout or "{}")
-        if not owner:
+    async def _read_owner(self, vg, snap):
+        path = q(self._owner_path(vg, snap))
+        raw = await self._tool_run(f'test ! -L {path} && (if test -e {path}; then test -f {path} && cat -- {path}; else echo absent; fi)')
+        if raw.strip() == 'absent':
             return None
-        if owner.get("lv_uuid") != info.get("lv_uuid", "").strip():
-            raise RuntimeError("快照 UUID 与归属记录不一致，操作已阻止")
+        owner = json.loads(raw)
+        if not isinstance(owner, dict) or owner.get('vg') != vg or owner.get('snap') != snap:
+            raise RuntimeError('快照归属记录与卷组或快照名不一致，已停止')
         return owner
 
-    async def _validate_owner(self, owner, empty=False):
-        if not owner or not owner.get("image") or not owner.get("loop") or not owner.get("pv_uuid"):
-            raise RuntimeError("缺少资源归属证明，已保留镜像和 loop")
-        if await self._find_img_for_loop(owner["loop"]) != owner["image"]:
-            raise RuntimeError("loop 镜像路径已改变，禁止清理")
-        if await self._image_identity(owner["image"]) != owner["image_identity"]:
-            raise RuntimeError("镜像文件已改变，禁止清理")
-        pv = await self._pv_info(owner["loop"])
-        if pv["pv_uuid"].strip() != owner["pv_uuid"] or pv.get("vg_name", "").strip() != owner["vg"]:
-            raise RuntimeError("PV UUID/卷组已改变，禁止清理")
-        if empty and float(pv["pv_used"].strip()) != 0:
-            raise RuntimeError("PV 仍有数据引用，已保留镜像和 loop")
+    async def _snapshot_owner(self, vg, snap, info):
+        owner = await self._read_owner(vg, snap)
+        if owner and (not owner.get('lv_uuid') or owner['lv_uuid'] != info.get('lv_uuid', '').strip()):
+            raise RuntimeError('快照 UUID 与归属记录不一致，操作已阻止')
+        return owner
 
-    async def _snapshot_cleanup(self, vg_name, loop, img_path, snap_name="snap", *, owner=None):
-        """No default/fallback path is ever sufficient authority to delete a file."""
+    @staticmethod
+    def _snapshot_binding(vg, snap, lv_uuid, origin, origin_uuid, owner):
+        # A confirmation is for this exact row, including legacy/no-record state.
+        if not all((vg, snap, lv_uuid, origin, origin_uuid)):
+            raise RuntimeError('快照或源卷身份不完整，请重新探测')
+        if owner and (owner.get('origin', origin) != origin or owner.get('origin_uuid', origin_uuid) != origin_uuid):
+            raise RuntimeError('源卷与归属记录不一致，请重新探测')
+        return hashlib.sha256(json.dumps([vg, snap, lv_uuid, origin, origin_uuid, owner], sort_keys=True).encode()).hexdigest()
+
+    async def _check_loop(self, owner):
+        loop = owner['loop']
+        if not re.fullmatch(r'/dev/loop[0-9]+', loop):
+            raise RuntimeError('loop 设备无效')
+        raw = await self._tool_run('losetup --json --output NAME,BACK-FILE,BACK-INO,BACK-MAJ:MIN')
+        rows = json.loads(raw)['loopdevices']
+        dev, inode, _ = owner['image_identity'].split(':')
+        dev = int(dev)
+        # Linux dev_t (major / minor); the client also runs on Windows.
+        disk = '%d:%d' % ((dev >> 8 & 0xfff) | (dev >> 32 & 0xfffff000), (dev & 255) | (dev >> 12 & 0xffffff00))
+        attached = [r for r in rows if r['name'] == loop or r.get('back-file') == owner['image'] or
+                    (str(r.get('back-ino')) == inode and r.get('back-maj:min') == disk)]
+        if (len(attached) != 1 or attached[0]['name'] != loop or attached[0].get('back-file') != owner['image']
+                or str(attached[0].get('back-ino')) != inode or attached[0].get('back-maj:min') != disk):
+            raise RuntimeError('loop 的路径、设备或文件编号不匹配，已停止')
+        await self._image_op('verify', **owner)
+
+    @staticmethod
+    def _check_snapshot_pv(info, owner):
+        # lvs reports classic snapshot COW extents as /dev/loopN(start).
+        devices = [s.strip() for s in info.get('devices', '').split(',')]
+        if not all(re.fullmatch(re.escape(owner['loop']) + r'\([0-9]+\)', s) for s in devices):
+            raise RuntimeError('快照实际占用的 PV 与归属记录不一致，已停止')
+
+    async def _validate_owner(self, owner, empty=False):
+        if not owner or not all(owner.get(k) for k in ('image', 'loop', 'pv_uuid', 'image_identity')):
+            raise RuntimeError('缺少资源归属证明，已保留镜像和 loop')
+        await self._check_loop(owner)
+        pv = await self._pv_info(owner['loop'])
+        if pv['pv_uuid'].strip() != owner['pv_uuid'] or pv.get('vg_name', '').strip() != owner['vg']:
+            raise RuntimeError('PV UUID/卷组已改变，禁止清理')
+        if empty and float(pv['pv_used'].strip()) != 0:
+            raise RuntimeError('PV 仍有数据引用，已保留镜像和 loop')
+
+    async def _snapshot_cleanup(self, vg_name, loop, img_path, snap_name='snap', *, owner=None):
+        if not owner or (vg_name, snap_name, loop, img_path) != tuple(owner.get(k) for k in ('vg','snap','loop','image')):
+            raise RuntimeError('快照资源归属不一致，禁止清理')
+        recorded = bool(owner.get('lv_uuid'))
+        if await self._read_owner(vg_name, snap_name) != (owner if recorded else None):
+            raise RuntimeError('快照归属记录已变化，禁止清理')
+        if await self._lv_info(vg_name, snap_name):
+            raise RuntimeError('同名快照仍存在，禁止清理')
         await self._validate_owner(owner, empty=True)
-        await self._tool_run(f"vgreduce {q(vg_name)} {q(loop)}")
-        # vgreduce may fail or the PV may be reused; verify identity before each stage.
+        await self._tool_run(f'vgreduce {q(vg_name)} {q(loop)}')
         pv = await self._pv_info(loop)
-        if pv["pv_uuid"].strip() != owner["pv_uuid"] or pv.get("vg_name", "").strip() or float(pv["pv_used"]) != 0:
-            raise RuntimeError("PV 清理状态不一致，已停止")
-        await self._tool_run("pvremove -y " + q(loop))
-        if await self._find_img_for_loop(loop) != img_path:
-            raise RuntimeError("loop 归属已变化，已停止")
-        await self._tool_run("losetup -d " + q(loop))
+        if pv['pv_uuid'].strip() != owner['pv_uuid'] or pv.get('vg_name', '').strip() or float(pv['pv_used']) != 0:
+            raise RuntimeError('PV 清理状态不一致，已停止')
+        await self._check_loop(owner)
+        await self._tool_run('pvremove -y ' + q(loop))
+        await self._check_loop(owner)
+        await self._tool_run('losetup -d ' + q(loop))
         if await self._find_loop_for_img(img_path):
-            raise RuntimeError("镜像仍被 loop 引用，已保留")
-        if await self._image_identity(img_path) != owner["image_identity"]:
-            raise RuntimeError("镜像身份已变化，已保留")
-        await self._tool_run("rm -- " + q(img_path))
-        await self._tool_run("rm -f -- " + q(self._owner_path(vg_name, snap_name)))
+            raise RuntimeError('镜像仍被 loop 引用，已保留')
+        await self._image_op('remove', **owner)
+        if recorded:
+            # Never remove a replacement record (or any record on create failure).
+            path = self._owner_path(vg_name, snap_name)
+            script = "import json,os,sys; p=sys.argv[1]; data=json.load(open(p)); data==json.loads(sys.argv[2]) or sys.exit('归属记录已变化'); os.unlink(p)"
+            await self._tool_run('python3 -I -c ' + q(script) + ' ' + q(path) + ' ' + q(json.dumps(owner)))
 
     async def _snapshot_available(self, directory):
         lines = (await self._tool_run("df -B1 --output=avail " + q(directory))).strip().splitlines()
@@ -304,120 +336,124 @@ class StorageTools:
                 "overlay_limit_bytes": max(0, free - _SNAPSHOT_METADATA - _SYSTEM_RESERVE)}
 
     @tool_operation(mutating=True, timeout=180)
-    async def snapshot_create(self, vg_name, lv_name, snap_size, img_path="/overlay/snap.img", snap_name=""):
-        snap_name = snap_name or lv_name + "-snap"
-        self._lvm_name(snap_name)
-        if not re.fullmatch(r"\d+(?:\.\d+)?[gG]", snap_size or "") or not 0 < float(snap_size[:-1]) <= 65536:
-            raise ValueError("快照大小须为大于 0 的 G 单位容量（如 9G）")
-        if not img_path.startswith("/") or "\n" in img_path or "\x00" in img_path:
-            raise ValueError("镜像须使用有效绝对路径")
-        if await self._lv_info(vg_name, snap_name):
-            return {"ok": False, "msg": "同名快照已存在，请先确认已有快照"}
-        origin = await self._lv_info(vg_name, lv_name)
-        if not origin or origin.get("origin", "").strip() or origin.get("lv_attr", "").startswith(("C", "s", "S", "O")):
-            return {"ok": False, "msg": "目标 LV 不存在、是快照或使用缓存，不能创建"}
-        parent = posixpath.dirname(img_path)
-        parent = (await self._tool_run("readlink -e -- " + q(parent))).strip()
-        if not parent:
-            raise RuntimeError("镜像父目录不存在")
-        img_path = parent.rstrip("/") + "/" + posixpath.basename(img_path)
-        fs = json.loads(await self._tool_run("findmnt -J -T " + q(parent) + " -o SOURCE,FSTYPE,TARGET"))["filesystems"][0]
-        source = (fs.get("source") or "").split("[", 1)[0]
-        # Backing storage must be outside the protected VG, including aliases/bind mounts.
-        if source.startswith("/dev/"):
-            backing = await self._tool_run("lsblk -s -r -n -o NAME " + q(source))
-            if vg_name.replace("-", "--") + "-" in backing or vg_name + "/" in backing:
-                raise RuntimeError("镜像位于目标卷组上，禁止建立循环依赖")
-        if fs.get("fstype") not in ("ext4", "xfs"):
-            raise RuntimeError("镜像底层文件系统不支持本工具的可靠空间预留，请使用独立 ext4/xfs 文件系统")
-        # Recheck the resolved target immediately before allocation. Never shrink
-        # a user's explicit request silently if free space changed after probing.
+    async def snapshot_create(self, vg_name, lv_name, snap_size='10G', img_path='/overlay/snap.img', *, expected_uuid):
+        snap_name = self._lvm_name(lv_name + '-snap')
+        if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?[gG]', snap_size or '') or not 0 < float(snap_size[:-1]) <= 65536:
+            raise ValueError('快照大小须为大于 0 的 G 单位容量（如 10G）')
+        if not img_path.startswith('/') or any(ord(c) < 32 for c in img_path):
+            raise ValueError('镜像须使用有效绝对路径')
+        if await self._lv_info(vg_name, snap_name) or await self._read_owner(vg_name, snap_name):
+            raise RuntimeError('同名快照或归属记录已存在，请先核实')
+        async def check_origin():
+            origin = await self._lv_info(vg_name, lv_name)
+            if not expected_uuid or not origin or origin['lv_uuid'].strip() != expected_uuid:
+                raise RuntimeError('源卷身份已变化，请重新探测')
+            if origin.get('origin', '').strip() or origin['lv_attr'][:1] in ('C', 's', 'S', 'o', 'O'):
+                raise RuntimeError('源卷已存在快照或使用缓存，不能创建')
+        await check_origin()
+        target = await self._image_op('resolve', path=img_path)
+        parent = target['parent']
+        filesystems = json.loads(await self._tool_run('findmnt -J -T ' + q(parent) + ' -o SOURCE,FSTYPE,TARGET'))['filesystems']
+        if len(filesystems) != 1:
+            raise RuntimeError('无法唯一确认镜像所在文件系统')
+        fs = filesystems[0]
+        volume = re.match(r'^(/volume[0-9]+)(?:/|$)', parent)
+        if volume and fs.get('target') != volume[1]:
+            raise RuntimeError('目标存储空间未挂载或挂载位置不符，请检查镜像目录')
+        source = (fs.get('source') or '').split('[', 1)[0]
+        if not source.startswith('/dev/') or fs.get('fstype') not in ('ext4', 'xfs'):
+            raise RuntimeError('请将快照镜像保存到独立的 ext4/XFS 存储空间')
+        backing = await self._tool_run('lsblk -s -r -n -o NAME ' + q(source))
+        if not backing.strip() or vg_name.replace('-', '--') + '-' in backing or vg_name + '/' in backing or re.search(r'\bloop\d+', backing):
+            raise RuntimeError('镜像存储须独立于目标卷组，禁止建立循环依赖')
         size = math.ceil(float(snap_size[:-1]) * _GIB) + _SNAPSHOT_METADATA
-        system = (fs.get("target") in ("/", "/overlay") or parent == "/overlay"
-                  or parent.startswith("/overlay/"))
-        free = await self._snapshot_available(parent)
-        if free < size + (_SYSTEM_RESERVE if system else _OTHER_RESERVE):
+        system = fs.get('target') in ('/', '/overlay') or parent == '/overlay' or parent.startswith('/overlay/')
+        reserve = _SYSTEM_RESERVE if system else _OTHER_RESERVE
+        if await self._snapshot_available(parent) < size + reserve:
             if system:
-                raise RuntimeError("系统盘空间不足，需额外预留 1 GiB 镜像元数据和 1 GiB 系统空间。请调小快照容量或更换镜像路径。")
-            raise RuntimeError("镜像所在文件系统空间不足（含 1GiB 元数据及 256MiB 保留空间）")
-        image = img_path
-        for i in range(1000):
-            image = img_path if not i else img_path + "." + str(i)
-            res = await self._sudo_run("(umask 077; set -C; : > " + q(image) + ")")
-            if res.returncode == 0:
-                break
-        else:
-            raise RuntimeError("无法独占创建镜像文件")
-        steps = ["已独占创建镜像 " + image]
+                raise RuntimeError(f'系统盘空间不足，无法创建 {snap_size} 快照。请将镜像保存到其他独立存储空间（如 /volume2）。镜像元数据和系统各需预留 1 GiB。')
+            raise RuntimeError('镜像所在存储空间不足（含 1 GiB 元数据及 256 MiB 保留空间），请更换目录')
+        allocation = await self._image_op('allocate', target=target, size=size, reserve=reserve)
+        image = allocation['image']
+        renamed = allocation.pop('renamed', False)
+        steps = [('同名文件已保留，新镜像另存为：' if renamed else '已独占创建并预留镜像空间：') + image]
         owner = None
-        loop = ""
-        image_identity = await self._image_identity(image)
-        loop_attempted = False
-        # In an uncertain failure, preserve resources; never run blind lvremove/rm.
+        loop = ''
         try:
-            await self._tool_run(f"fallocate -l {size} -- {q(image)}")
-            steps.append("已实际预留镜像空间（非稀疏 truncate）")
-            loop_attempted = True
-            loop = (await self._tool_run("losetup --find --show -- " + q(image))).strip()
-            if not re.fullmatch(r"/dev/loop\d+", loop) or await self._find_img_for_loop(loop) != image:
-                raise RuntimeError("无法确认新 loop 归属")
-            await self._tool_run(f"vgextend {q(vg_name)} {q(loop)}")
+            loop = (await self._tool_run('losetup --find --show -- ' + q(image))).strip()
+            await self._check_loop(dict(allocation, loop=loop))
+            await self._tool_run(f'vgextend {q(vg_name)} {q(loop)}')
             pv = await self._pv_info(loop)
-            owner = {"vg": vg_name, "snap": snap_name, "loop": loop, "image": image,
-                     "pv_uuid": pv["pv_uuid"].strip(), "image_identity": await self._image_identity(image)}
-            await self._tool_run(f"lvcreate -s -n {q(snap_name)} -L {q(snap_size)} {q(vg_name + '/' + lv_name)} {q(loop)}")
+            owner = dict(allocation, vg=vg_name, snap=snap_name, origin=lv_name, origin_uuid=expected_uuid,
+                         loop=loop, pv_uuid=pv['pv_uuid'].strip())
+            await self._validate_owner(owner, empty=True)
+            await check_origin()
+            await self._tool_run(f'lvcreate -s -n {q(snap_name)} -L {q(snap_size)} {q(vg_name + "/" + lv_name)} {q(loop)}')
             info = await self._lv_info(vg_name, snap_name)
-            if not info or info.get("origin", "").strip() != lv_name:
-                raise RuntimeError("创建后无法确认快照身份，已保留资源")
-            owner["lv_uuid"] = info["lv_uuid"].strip()
+            if (not info or info.get('origin', '').strip() != lv_name or not info.get('lv_uuid', '').strip()
+                    or not info['lv_attr'].startswith('s') or info['origin_uuid'].strip() != expected_uuid):
+                raise RuntimeError('创建后无法确认快照身份，已保留资源')
+            self._check_snapshot_pv(info, owner)
+            owner['lv_uuid'] = info['lv_uuid'].strip()
             path = self._owner_path(vg_name, snap_name)
-            await self._tool_run("install -d -m 700 /var/lib/ugreen-nssh-tools && (umask 077; printf %s " + q(json.dumps(owner)) + " > " + q(path + ".tmp") + " && mv -- " + q(path + ".tmp") + " " + q(path) + ")")
-            steps.append("已创建快照并记录 LV/PV UUID、loop 和镜像身份")
-            return {"ok": True, "img_path": image, "loop": loop, "snap_name": snap_name,
-                    "steps": steps, "msg": "快照创建成功；重启前须删除或还原快照，勿单独移除镜像/loop"}
+            # Publish the complete record with a non-replacing hard link under a root-only directory.
+            tmp = q(path + '.' + uuid.uuid4().hex)
+            await self._tool_run('install -d -m 700 /var/lib/ugreen-nssh-tools && (umask 077; set -C; printf %s ' +
+                                 q(json.dumps(owner)) + ' > ' + tmp + ' && ln -T -- ' + tmp + ' ' + q(path) + ' && rm -- ' + tmp + ')')
+            steps.append('已绑定源卷、快照、PV、loop 和镜像身份')
+            return {'ok': True, 'img_path': image, 'loop': loop, 'snap_name': snap_name,
+                    'steps': steps, 'msg': '快照创建成功；重启前须删除或还原快照，勿单独移除镜像/loop'}
         except Exception as exc:
-            # Roll back only proven stages. A timed out remote command may still run.
-            if not isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+            if owner and not owner.get('lv_uuid') and not isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
                 try:
-                    if owner and not await self._lv_info(vg_name, snap_name):
-                        await self._snapshot_cleanup(vg_name, loop, image, snap_name, owner=owner)
-                        steps.append("已核实快照不存在且 PV 无引用，清理本次创建的资源")
-                        return {"ok": False, "steps": steps, "msg": "创建失败：" + str(exc)}
-                    if not loop_attempted and not await self._find_loop_for_img(image):
-                        current = await self._image_identity(image)
-                        if current.rsplit(":", 1)[0] == image_identity.rsplit(":", 1)[0]:
-                            await self._tool_run("rm -- " + q(image))
-                            steps.append("已删除本次独占创建且尚未关联 loop 的镜像")
-                            return {"ok": False, "steps": steps, "msg": "创建失败：" + str(exc)}
+                    await self._snapshot_cleanup(vg_name, loop, image, snap_name, owner=owner)
+                    steps.append('已核实快照不存在且 PV 无引用，清理本次创建的资源')
+                    return {'ok': False, 'steps': steps, 'msg': '创建失败：' + str(exc)}
                 except Exception as cleanup_error:
-                    steps.append("回滚未完成：" + str(cleanup_error))
-            steps.append("资源已保留供检查：" + image + (" / " + loop if loop else ""))
-            return {"ok": False, "steps": steps, "img_path": image, "loop": loop,
-                    "msg": "创建失败：" + str(exc) + "。未执行不确定的自动删除。"}
+                    steps.append('回滚未完成：' + str(cleanup_error))
+            steps.append('资源已保留供检查：' + image + (' / ' + loop if loop else ''))
+            return {'ok': False, 'steps': steps, 'img_path': image, 'loop': loop,
+                    'msg': '创建失败：' + str(exc) + '。未执行不确定的自动删除。'}
+
+    async def _confirmed_snapshot(self, vg, snap, info, binding):
+        owner = await self._snapshot_owner(vg, snap, info)
+        actual = self._snapshot_binding(vg, snap, info['lv_uuid'].strip(), info['origin'].strip(),
+                                        info['origin_uuid'].strip(), owner)
+        if not binding or binding != actual:
+            raise RuntimeError('待确认的快照、源卷或镜像已变化，请重新探测并确认')
+        if owner:
+            self._check_snapshot_pv(info, owner)
+            await self._validate_owner(owner)
+        return owner
+
+    @staticmethod
+    def _guarded_snapshot_command(vg, snap, info, action):
+        # Repeat the fingerprint check inside the remote command, including
+        # inside the detached restore process, after its launch delay.
+        target = q(vg + '/' + snap)
+        key = '|'.join(info[k].strip() for k in ('lv_uuid','origin_uuid','origin','lv_attr'))
+        return ("actual=$(LC_ALL=C lvs --noheadings --separator '|' -o lv_uuid,origin_uuid,origin,lv_attr " + target +
+                ") && [ \"$(printf %s \"$actual\" | tr -d '[:space:]')\" = " + q(key) +
+                ' ] && ' + action + ' ' + target)
 
     @tool_operation(mutating=True, timeout=180)
-    async def snapshot_delete(self, vg_name, snap_name="snap", img_path="/overlay/snap.img"):
+    async def snapshot_delete(self, vg_name, snap_name='snap', *, binding=''):
         info = await self._lv_info(vg_name, snap_name)
         if not info:
-            return {"ok": False, "msg": "快照不存在，未执行任何资源清理"}
-        if not info.get("origin", "").strip() or not info.get("lv_attr", "").startswith("s"):
-            return {"ok": False, "msg": "目标不是可删除的普通快照"}
-        owner = await self._snapshot_owner(vg_name, snap_name, info)
-        if owner:
-            await self._validate_owner(owner)
-        fresh = await self._lv_info(vg_name, snap_name)
-        if not fresh or fresh["lv_uuid"] != info["lv_uuid"]:
-            raise RuntimeError("快照身份已改变")
-        await self._tool_run("lvremove -y " + q(vg_name + "/" + snap_name))
+            return {'ok': False, 'msg': '快照不存在，未执行任何资源清理'}
+        if not info.get('origin', '').strip() or not info.get('lv_attr', '').startswith('s'):
+            return {'ok': False, 'msg': '目标不是可删除的普通快照'}
+        owner = await self._confirmed_snapshot(vg_name, snap_name, info, binding)
+        await self._tool_run(self._guarded_snapshot_command(vg_name, snap_name, info, 'lvremove -y'))
         if await self._lv_info(vg_name, snap_name):
-            raise RuntimeError("快照仍然存在，未清理")
+            raise RuntimeError('快照仍然存在，未清理')
         if not owner:
-            return {"ok": True, "warning": True, "msg": "快照已删除。旧快照缺少资源归属记录，已保留 PV/loop/镜像，请人工核对后清理。"}
-        await self._snapshot_cleanup(vg_name, owner["loop"], owner["image"], snap_name, owner=owner)
-        return {"ok": True, "msg": "快照已删除，已验证并清理本工具所属资源"}
+            return {'ok': True, 'warning': True, 'msg': '快照已删除。旧快照缺少资源归属记录，已保留 PV/loop/镜像，请人工核对后清理。'}
+        await self._snapshot_cleanup(vg_name, owner['loop'], owner['image'], snap_name, owner=owner)
+        return {'ok': True, 'msg': '快照已删除，已验证并清理所属镜像：' + owner['image']}
 
     @tool_operation(mutating=True, timeout=180)
-    async def snapshot_restore(self, vg_name, snap_name="snap", img_path="/overlay/snap.img"):
+    async def snapshot_restore(self, vg_name, snap_name="snap", *, binding=""):
         info = await self._lv_info(vg_name, snap_name)
         origin = (info or {}).get("origin", "").strip()
         if not info or not origin or not info.get("lv_attr", "").startswith("s") or info.get("lv_attr", "")[4:5] in ("I", "S"):
@@ -425,25 +461,23 @@ class StorageTools:
         if info.get("data_percent", "").strip() and float(info["data_percent"]) >= 100:
             return {"ok": False, "msg": "快照 COW 空间已满，禁止还原"}
         origin_info = await self._lv_info(vg_name, origin)
-        if not origin_info:
-            raise RuntimeError("源 LV 身份未知，禁止还原")
+        if not origin_info or origin_info["lv_uuid"].strip() != info.get("origin_uuid", "").strip():
+            raise RuntimeError("源 LV 身份未知或已改变，禁止还原")
         mounted, mp = await self._is_lv_mounted(vg_name, origin)
         snap_mounted, snap_mp = await self._is_lv_mounted(vg_name, snap_name)
         if mounted or snap_mounted:
             return {"ok": False, "needs_unmount": True, "msg": "源卷或快照仍挂载于 " + (mp or snap_mp) + "，请先卸载"}
-        owner = await self._snapshot_owner(vg_name, snap_name, info)
-        if owner:
-            await self._validate_owner(owner)
+        owner = await self._confirmed_snapshot(vg_name, snap_name, info, binding)
         device = vg_name.replace("-", "--") + "-" + origin.replace("-", "--")
         await self._tool_run("command -v lvconvert && command -v setsid && command -v nohup")
         await self._tool_run("dmsetup status " + q(device))  # availability and exact target preflight
         task = _busy[(self.host.lower(), self.port)]
         root = "/var/lib/ugreen-nssh-tools/merge-" + task["id"]
         await self._tool_run("install -d -m 700 " + q(root))
-        script = "lvconvert --merge " + q(vg_name + "/" + snap_name) + "; rc=$?; printf '%s\\n' \"$rc\" > " + q(root + "/exit.tmp") + "; mv " + q(root + "/exit.tmp") + " " + q(root + "/exit")
+        script = self._guarded_snapshot_command(vg_name, snap_name, info, "lvconvert --merge") + "; rc=$?; printf '%s\\n' \"$rc\" > " + q(root + "/exit.tmp") + "; mv " + q(root + "/exit.tmp") + " " + q(root + "/exit")
         await self._tool_run("setsid nohup sh -c " + q(script) + " > " + q(root + "/log") + " 2>&1 < /dev/null &")
         job = {"id": task["id"], "status": "merging", "device": device, "vg": vg_name,
-               "snap": snap_name, "origin": origin, "origin_uuid": origin_info["lv_uuid"],
+               "snap": snap_name, "origin": origin, "origin_uuid": origin_info["lv_uuid"], "token": self.tool_token,
                "root": root, "owner": owner, "steps": [], "percent": None,
                "started_at": time.time(), "msg": "正在核实目标卷合并状态", "task": task}
         self.restore_job = job
@@ -465,14 +499,14 @@ class StorageTools:
                         rem, total = map(int, match.groups())
                         job.setdefault("start_remaining", rem)
                         job.update(remaining=rem, total=total, percent=round(100 * (1 - rem / max(1, job["start_remaining"])), 1))
-                elif not line.strip() or not all(re.match(r"^\d+\s+\d+\s+linear(?:\s|$)", x.strip()) for x in line.splitlines()):
+                elif not line.strip() or not all(re.match(r"^\d+\s+\d+\s+(?:linear|snapshot-origin)(?:\s|$)", x.strip()) for x in line.splitlines()):
                     raise RuntimeError("目标卷映射状态未知，禁止清理")
                 code = (await self._tool_run("if test -f " + q(job["root"] + "/exit") + "; then cat " + q(job["root"] + "/exit") + "; else echo pending; fi")).strip()
                 if code != "pending" and code != "0":
                     tail = await self._tool_run("tail -c 2000 " + q(job["root"] + "/log"))
                     raise RuntimeError("lvconvert 失败：" + tail)
                 if code == "0" and "snapshot-merge" not in line:
-                    if await self._lv_info(job["vg"], job["snap"]):
+                    if "snapshot-origin" in line or await self._lv_info(job["vg"], job["snap"]):
                         raise RuntimeError("合并未完成或延迟合并，已保留全部资源")
                     owner = job["owner"]
                     if owner:

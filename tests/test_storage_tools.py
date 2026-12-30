@@ -30,7 +30,7 @@ Device unallocated: 0.00B
 Data,single: Size:90.00GiB, Used:45.00GiB
 Metadata,DUP: Size:2.00GiB, Used:1.00GiB
 """
-SNAP = {"vg_name": "vg", "lv_name": "snap", "lv_uuid": "snap-uuid", "origin": "data", "lv_attr": "swi-a-s---", "devices": "/dev/loop7(0)", "data_percent": "2.00"}
+SNAP = {"vg_name": "vg", "lv_name": "snap", "lv_uuid": "snap-uuid", "origin": "data", "origin_uuid": "origin-uuid", "lv_attr": "swi-a-s---", "devices": "/dev/loop7(0)", "data_percent": "2.00"}
 ORIGIN = {"vg_name": "vg", "lv_name": "data", "lv_uuid": "origin-uuid", "origin": "", "lv_attr": "owi-a-----"}
 OWNER = {"vg": "vg", "snap": "snap", "lv_uuid": "snap-uuid", "pv_uuid": "pv-uuid", "loop": "/dev/loop7", "image": "/overlay/snap.img", "image_identity": "1:2:1000"}
 
@@ -95,7 +95,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_precheck_failure_never_cleans(self):
         s = session(); s._sudo_run = AsyncMock(side_effect=RuntimeError("SSH failed"))
-        r = await s.snapshot_create("vg", "data", "9G")
+        r = await s.snapshot_create("vg", "data", "10G", expected_uuid="origin-uuid")
         self.assertFalse(r["ok"])
         self.assertEqual(s._sudo_run.await_count, 1)
         self.assertTrue(s._sudo_run.call_args.args[0].startswith("lvs "))
@@ -112,11 +112,10 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
     def create_fixture(self, fail="", low_space=False):
         s=session();created=False
         async def lv(vg,name):
-            return ({**SNAP,"lv_name":"data-snap","origin":"data"} if created else None) if name=="data-snap" else ORIGIN
+            return ({**SNAP,"lv_name":"data-snap","origin":"data"} if created else None) if name=="data-snap" else {**ORIGIN,"lv_attr":"-wi-a-----"}
         async def run(command):
             nonlocal created
             if fail and command.startswith(fail): raise RuntimeError("fixture failure")
-            if command.startswith("readlink"): return "/overlay\n"
             if command.startswith("findmnt"): return json.dumps({"filesystems":[{"source":"/dev/sda1","fstype":"ext4","target":"/overlay"}]})
             if command.startswith("lsblk"):return "sda1\nsda\n"
             if command.startswith("df"):return "Avail\n"+str(1 if low_space else 100*1024**3)
@@ -125,15 +124,21 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             return ""
         s._tool_run=AsyncMock(side_effect=run);s._sudo_run=AsyncMock(return_value=response())
         s._lv_info=AsyncMock(side_effect=lv);s._pv_info=AsyncMock(return_value={"pv_uuid":"pv-uuid","vg_name":"vg","pv_used":"0"})
-        s._image_identity=AsyncMock(return_value=OWNER["image_identity"]);s._find_img_for_loop=AsyncMock(return_value=OWNER["image"])
+        async def image(action,**kw):
+            if action=="resolve":return {"parent":"/overlay","directory_id":"1:1","name":"snap.img"}
+            if action=="allocate":
+                if fail=="fallocate":raise OSError("fixture preallocation error")
+                return {"image":OWNER["image"],"image_identity":OWNER["image_identity"],"directory_id":"1:1"}
+            return {"ok":True}
+        s._read_owner=AsyncMock(return_value=None);s._image_op=AsyncMock(side_effect=image);s._check_loop=AsyncMock()
         return s
 
     async def test_create_reserves_space_pins_new_pv_and_records_uuid(self):
-        s=self.create_fixture();r=await s.snapshot_create("vg","data","9G")
+        s=self.create_fixture();r=await s.snapshot_create("vg","data","10G",expected_uuid="origin-uuid")
         self.assertTrue(r["ok"],r)
         commands=[c.args[0] for c in s._tool_run.call_args_list]
-        self.assertTrue(any(c.startswith("fallocate -l ") for c in commands))
-        self.assertIn("lvcreate -s -n data-snap -L 9G vg/data /dev/loop7",commands)
+        self.assertEqual(s._image_op.await_args_list[1].kwargs["size"],11 * 1024**3)
+        self.assertIn("lvcreate -s -n data-snap -L 10G vg/data /dev/loop7",commands)
         self.assertTrue(any("snap-uuid" in c and "pv-uuid" in c for c in commands))
 
     async def test_snapshot_space_reserves_metadata_and_system_headroom(self):
@@ -161,10 +166,10 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         async def run(command):
             if command.startswith("df "):
                 self.assertIn("/overlay", command)
-                return "Avail\n" + str(11 * 1024**3 - 1)
+                return "Avail\n" + str(12 * 1024**3 - 1)
             return await previous(command)
         s._tool_run.side_effect = run
-        result = await s.snapshot_create("vg", "data", "9G", "/alias/snap.img")
+        result = await s.snapshot_create("vg", "data", "10G", "/overlay/snap.img", expected_uuid="origin-uuid")
         self.assertFalse(result["ok"])
         self.assertIn("系统盘空间不足", result["msg"])
         s._sudo_run.assert_not_awaited()
@@ -177,14 +182,15 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s._sudo_run.await_count, 1)
 
     async def test_create_capacity_precheck_no_mutation(self):
-        s=self.create_fixture(low_space=True);r=await s.snapshot_create("vg","data","9G")
+        s=self.create_fixture(low_space=True);r=await s.snapshot_create("vg","data","10G",expected_uuid="origin-uuid")
         self.assertFalse(r["ok"]);s._sudo_run.assert_not_awaited()
 
-    async def test_create_reservation_failure_cleans_only_owned_unattached_file(self):
+    async def test_create_reservation_failure_never_reopens_or_removes_by_name(self):
         s=self.create_fixture(fail="fallocate");s._find_loop_for_img=AsyncMock(return_value="")
-        r=await s.snapshot_create("vg","data","9G");self.assertFalse(r["ok"])
+        r=await s.snapshot_create("vg","data","10G",expected_uuid="origin-uuid");self.assertFalse(r["ok"])
         commands=[c.args[0] for c in s._tool_run.call_args_list]
-        self.assertIn("rm -- /overlay/snap.img",commands)
+        self.assertIn("preallocation error",r["msg"])
+        self.assertFalse(any(c.startswith(("losetup", "rm ", "vgextend")) for c in commands))
         self.assertFalse(any(c.startswith("lvremove") for c in commands))
 
     async def test_loop_ambiguous_fails(self):
@@ -204,35 +210,78 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError): await s._snapshot_cleanup("vg", "", "/overlay/snap.img")
         s._sudo_run.assert_not_awaited()
 
+    def cleanup_fixture(self):
+        s=session();s._read_owner=AsyncMock(return_value=OWNER);s._lv_info=AsyncMock(return_value=None)
+        s._check_loop=AsyncMock();s._image_op=AsyncMock();s._find_loop_for_img=AsyncMock(return_value="")
+        s._pv_info=AsyncMock(side_effect=[{"pv_uuid":"pv-uuid","vg_name":"vg","pv_used":"0"},
+                                          {"pv_uuid":"pv-uuid","vg_name":"","pv_used":"0"}])
+        s._tool_run=AsyncMock(return_value="")
+        return s
+
     async def test_cleanup_checks_references_before_mutation(self):
-        s = session(); s._find_img_for_loop = AsyncMock(return_value=OWNER["image"]); s._image_identity = AsyncMock(return_value=OWNER["image_identity"])
-        s._pv_info = AsyncMock(return_value={"pv_uuid":"pv-uuid", "vg_name":"vg", "pv_used":"4096"}); s._sudo_run=AsyncMock()
+        s = self.cleanup_fixture()
+        s._pv_info=AsyncMock(return_value={"pv_uuid":"pv-uuid", "vg_name":"vg", "pv_used":"4096"})
         with self.assertRaises(RuntimeError): await s._snapshot_cleanup("vg", OWNER["loop"], OWNER["image"], owner=OWNER)
-        s._sudo_run.assert_not_awaited()
+        s._tool_run.assert_not_awaited();s._image_op.assert_not_awaited()
 
     async def test_cleanup_rejects_replaced_image(self):
-        s = session(); s._find_img_for_loop=AsyncMock(return_value=OWNER["image"]);s._image_identity=AsyncMock(return_value="other-inode");s._sudo_run=AsyncMock()
+        s=self.cleanup_fixture();s._check_loop.side_effect=RuntimeError('other inode')
         with self.assertRaises(RuntimeError):await s._snapshot_cleanup("vg", OWNER["loop"], OWNER["image"], owner=OWNER)
-        s._sudo_run.assert_not_awaited()
+        s._tool_run.assert_not_awaited();s._image_op.assert_not_awaited()
 
     async def test_cleanup_stops_on_vgreduce_failure(self):
-        s=session();s._validate_owner=AsyncMock();s._sudo_run=AsyncMock(return_value=response("",1,"still in use"))
+        s=self.cleanup_fixture();s._tool_run.side_effect=RuntimeError('still in use')
         with self.assertRaises(RuntimeError):await s._snapshot_cleanup("vg",OWNER["loop"],OWNER["image"],owner=OWNER)
-        self.assertEqual(s._sudo_run.await_count,1)
+        s._tool_run.assert_awaited_once_with('vgreduce vg /dev/loop7');s._image_op.assert_not_awaited()
 
     async def test_cleanup_happy_path_identity_checked_each_stage(self):
-        s=session();s._validate_owner=AsyncMock();s._pv_info=AsyncMock(return_value={"pv_uuid":"pv-uuid","vg_name":"","pv_used":"0"})
-        s._find_img_for_loop=AsyncMock(return_value=OWNER["image"]);s._find_loop_for_img=AsyncMock(return_value="");s._image_identity=AsyncMock(return_value=OWNER["image_identity"]);s._tool_run=AsyncMock(return_value="")
+        s=self.cleanup_fixture()
         await s._snapshot_cleanup("vg",OWNER["loop"],OWNER["image"],"snap",owner=OWNER)
         commands=[c.args[0] for c in s._tool_run.call_args_list]
-        self.assertEqual([c.split()[0] for c in commands],["vgreduce","pvremove","losetup","rm","rm"])
-        s._validate_owner.assert_awaited_once_with(OWNER,empty=True)
+        self.assertEqual([c.split()[0] for c in commands],["vgreduce","pvremove","losetup","python3"])
+        self.assertEqual(s._check_loop.await_count,3)
+        s._image_op.assert_awaited_once_with('remove', **OWNER)
 
     async def test_legacy_delete_preserves_unowned_resources(self):
-        s=session();s._lv_info=AsyncMock(side_effect=[SNAP,SNAP,None]);s._snapshot_owner=AsyncMock(return_value=None);s._tool_run=AsyncMock(return_value="")
-        r=await s.snapshot_delete("vg","snap")
-        self.assertTrue(r["ok"]);self.assertTrue(r["warning"])
-        self.assertEqual([x.args[0] for x in s._tool_run.call_args_list],["lvremove -y vg/snap"])
+        s=session();s._lv_info=AsyncMock(side_effect=[SNAP,None]);s._snapshot_owner=AsyncMock(return_value=None);s._tool_run=AsyncMock(return_value="")
+        key=s._snapshot_binding('vg','snap','snap-uuid','data','origin-uuid',None)
+        r=await s.snapshot_delete("vg","snap",binding=key)
+        self.assertTrue(r["ok"],r);self.assertTrue(r["warning"])
+        s._tool_run.assert_awaited_once();self.assertTrue(s._tool_run.await_args.args[0].endswith("&& lvremove -y vg/snap"))
+
+    async def test_binding_rejects_reused_snapshot_origin_owner_and_crossed_loop(self):
+        key = StorageTools._snapshot_binding('vg','snap','snap-uuid','data','origin-uuid',OWNER)
+        for info, owner in [({**SNAP,'lv_uuid':'replacement'},OWNER),({**SNAP,'origin_uuid':'other'},OWNER),
+                            (SNAP,None),(SNAP,{**OWNER,'image':'/overlay/snap-1.img'}),
+                            ({**SNAP,'devices':'/dev/loop8(0)'},OWNER),
+                            ({**SNAP,'devices':'/dev/loop7(0),/dev/loop8(0)'},OWNER)]:
+            s=session();s._lv_info=AsyncMock(return_value=info);s._read_owner=AsyncMock(return_value=owner)
+            s._tool_run=AsyncMock();s._validate_owner=AsyncMock()
+            self.assertFalse((await s.snapshot_delete('vg','snap',binding=key))['ok'])
+            s._tool_run.assert_not_awaited();s._validate_owner.assert_not_awaited()
+
+    async def test_cleanup_never_accepts_another_record_or_a_recreated_snapshot(self):
+        for record,existing in [(None,None),({**OWNER,'loop':'/dev/loop2'}, None),(OWNER,SNAP)]:
+            s=self.cleanup_fixture();s._read_owner.return_value=record;s._lv_info.return_value=existing
+            with self.assertRaises(RuntimeError): await s._snapshot_cleanup('vg',OWNER['loop'],OWNER['image'],owner=OWNER)
+            s._image_op.assert_not_awaited();s._tool_run.assert_not_awaited()
+
+    async def test_unmounted_volume_same_vg_and_unsupported_storage_never_allocate(self):
+        for mount,backing,fs in [('/', 'sda1', 'ext4'),('/volume2','vg-data','ext4'),('/volume2','sda1','btrfs')]:
+            s=self.create_fixture();s._image_op=AsyncMock(return_value={'parent':'/volume2','name':'snap.img','directory_id':'1:2'})
+            s._tool_run=AsyncMock(side_effect=[json.dumps({'filesystems':[{'source':'/dev/sda1','fstype':fs,'target':mount}]}),backing])
+            result=await s.snapshot_create('vg','data',img_path='/volume2',expected_uuid='origin-uuid')
+            self.assertFalse(result['ok']);s._image_op.assert_awaited_once_with('resolve',path='/volume2')
+
+    async def test_loop_requires_matching_device_inode_and_unique_mapping(self):
+        row={'name':'/dev/loop7','back-ino':2,'back-maj:min':'0:1','back-file':OWNER['image']}
+        s=session();s._image_op=AsyncMock()
+        for rows in [[{**row,'back-ino':3}],[{**row,'back-maj:min':'0:2'}],[row,{**row,'name':'/dev/loop8'}]]:
+            s._tool_run=AsyncMock(return_value=json.dumps({'loopdevices':rows}))
+            with self.assertRaises(RuntimeError):await s._check_loop(OWNER)
+        s._image_op.assert_not_awaited()
+        s._tool_run=AsyncMock(return_value=json.dumps({'loopdevices':[row]}))
+        await s._check_loop(OWNER);s._image_op.assert_awaited_once_with('verify', **OWNER)
 
     async def test_restore_rejects_unknown_origin(self):
         s=session();s._lv_info=AsyncMock(side_effect=[SNAP,None]);s._sudo_run=AsyncMock()
@@ -321,6 +370,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         s.snapshot_space = AsyncMock(return_value={'ok':True, 'overlay_free':'8G', 'overlay_limit_bytes':6000000000})
         legacy = [response('',1,'Unrecognised field: snap_percent'),
                   response('vg|data|60G||-wi-a-----||origin-id\nvg|s1|6G|data|swi-a-s---|21.85|snap-id')]
+        s._read_owner = AsyncMock(return_value=None)
         s._sudo_run = AsyncMock(side_effect=legacy * 2)
         probe = await s.get_lvm_info()
         live = await s.snapshot_usage()

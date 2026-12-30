@@ -412,7 +412,7 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.45" if UI_PREVIEW else "NAS-SSH-Client"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.46" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2056,6 +2056,8 @@ async def api_lvm_info(request: web.Request) -> web.Response:
     """探测远端 LVM 拓扑，供前端选择给哪个 LV 创建快照。"""
     sid = request.query.get("sid", "")
     session = get_session(sid)
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
     try:
         result = await session.get_lvm_info()
     except Exception as e:  # noqa: BLE001
@@ -2501,11 +2503,11 @@ async def api_btrfs_balance_cancel(request: web.Request) -> web.Response:
 
 
 async def api_snapshot_create(request: web.Request) -> web.Response:
-    """创建 LVM 快照：参数 vg, lv, size（如 9G），可选 img（镜像路径）。"""
+    """创建 LVM 快照：参数 vg, lv, size（默认 10G），可选 img（镜像路径）。"""
     sid = request.query.get("sid", "")
     vg = request.query.get("vg", "")
     lv = request.query.get("lv", "")
-    size = request.query.get("size", "")
+    size = request.query.get("size", "10G")
     img = request.query.get("img", "/overlay/snap.img")
     if not vg or not lv or not size:
         return json_err("缺少参数：vg / lv / size 均为必填")
@@ -2513,7 +2515,7 @@ async def api_snapshot_create(request: web.Request) -> web.Response:
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
-        result = await session.snapshot_create(vg, lv, size, img)
+        result = await session.snapshot_create(vg, lv, size, img, expected_uuid=request.query.get("lv_uuid", ""))
     except Exception as e:  # noqa: BLE001
         return json_err(f"快照创建失败：{e}", code=502)
     return json_tool(result)
@@ -2521,18 +2523,18 @@ async def api_snapshot_create(request: web.Request) -> web.Response:
 
 
 async def api_snapshot_delete(request: web.Request) -> web.Response:
-    """删除快照并清理。参数 vg、snap，可选 img。"""
+    """删除快照并清理。参数 vg、snap 和探测时绑定的快照身份。"""
     sid = request.query.get("sid", "")
     vg = request.query.get("vg", "")
-    snap = request.query.get("snap", "snap")
-    img = request.query.get("img", "/overlay/snap.img")
+    snap = request.query.get("snap", "")
+    binding = request.query.get("binding", "")
     if not vg or not snap:
         return json_err("缺少参数：vg / snap")
     session = get_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
-        result = await session.snapshot_delete(vg, snap, img)
+        result = await session.snapshot_delete(vg, snap, binding=binding)
     except Exception as e:  # noqa: BLE001
         return json_err(f"快照删除失败：{e}", code=502)
     return json_tool(result)
@@ -2540,18 +2542,18 @@ async def api_snapshot_delete(request: web.Request) -> web.Response:
 
 
 async def api_snapshot_restore(request: web.Request) -> web.Response:
-    """用快照还原并清理。参数 vg、snap，可选 img。"""
+    """用快照还原并清理。参数 vg、snap 和探测时绑定的快照身份。"""
     sid = request.query.get("sid", "")
     vg = request.query.get("vg", "")
-    snap = request.query.get("snap", "snap")
-    img = request.query.get("img", "/overlay/snap.img")
+    snap = request.query.get("snap", "")
+    binding = request.query.get("binding", "")
     if not vg or not snap:
         return json_err("缺少参数：vg / snap")
     session = get_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
-        result = await session.snapshot_restore(vg, snap, img)
+        result = await session.snapshot_restore(vg, snap, binding=binding)
     except Exception as e:  # noqa: BLE001
         return json_err(f"快照还原失败：{e}", code=502)
     return json_tool(result)
@@ -2563,7 +2565,9 @@ async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
     sid = request.query.get("sid", "")
     session = get_session(sid)
     job = getattr(session, "restore_job", None)
-    if not job:
+    if request.query.get("token") != session.tool_token:
+        return json_err("连接已改变，请重新探测后操作", code=409)
+    if not job or job.get("token") != session.tool_token:
         return json_ok({"status": "none"})
     return json_ok({k: job.get(k) for k in
                     ("status", "percent", "remaining", "total",
@@ -2975,7 +2979,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.45",
+                "auto_check_enabled": False, "current_version": "2.46",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)

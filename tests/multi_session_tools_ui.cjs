@@ -26,7 +26,7 @@ function mockTools() {
     const key=`${i}:${api}`, action=opts.body?JSON.parse(opts.body).action:q.action;
     mock.calls.push({api,...q,action,active:window.__currentSid});
     if (!token || token!==window.__toolSessionInfo(sid)?.toolToken) mock.errors.push('wrong generation '+key);
-    const snap={vg:'pool1', name:'data-snap',origin:'data',size:'9G',lv_uuid:`uuid-${i}`,origin_mounted:false,data_percent:String(mock.cow[i])};
+    const snap={vg:'pool1', name:'data-snap',origin:'data',size:'9G',lv_uuid:`uuid-${i}`,binding:`binding-${i}`,origin_mounted:false,data_percent:String(mock.cow[i])};
     const space={overlay_free:'14.65 GiB',overlay_limit_bytes:12*1024**3};
     const vol={device:'/dev/dm-1',num:'1',mount:'/volume1',short:'volume1',health:'ok',data:{pct:40+i},
       unalloc_h:'20G',used:`${40+i}G`,size:'100G',use_pct:`${40+i}%`,balance:{state:'none'}};
@@ -34,7 +34,7 @@ function mockTools() {
       status:'job',mode:'writeback',header:'/dev/pool4_bcache/volume4_bmeta',cache:'/dev/pool4_bcache/volume4_bdata',
       origin:'/dev/pool4_bcache/volume4',stage:'flushing',device:'/dev/bcache2',dirty:'4.0M',progress:62};
     const data={
-      'lvm/info':{...space,ok:true,vgs:[{name:'pool1',free:'40G',lvs:[{name:'data',size:'1T'}]}],snaps:[snap],free_loops:['/dev/loop7']},
+      'lvm/info':{...space,ok:true,vgs:[{name:'pool1',free:'40G',lvs:[{name:'data',size:'1T',lv_uuid:'origin-id'}]}],snaps:[snap],free_loops:['/dev/loop7']},
       'lvm/space':space, 'lvm/usage':{ok:true,snaps:[snap]},
       'volume/occupants':{ok:true,complete:true,scan_id:'scan-'+sid,scanned_at:Date.now()/1000,mount:q.mount||'/volume1',
         mounts:['/volume1','/volume2'],total:2,device:'253:1',services:[{unit:`media-${i}.service`,count:1},{unit:'ctl_serv.service',count:1}],

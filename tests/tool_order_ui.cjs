@@ -84,7 +84,7 @@ const success = name => { report.checks.push(name); console.log('PASS', name); }
     await f.context.route('**/api/lvm/info?**', async route => {
       probes++;
       if (probes === 2) { arrived(); await gate; }
-      await route.fulfill({json: {ok:true, data:{ok:true, vgs:[{name:'vg_a',free:'100G',lvs:[{name:'data',size:'1T'}]}],
+      await route.fulfill({json: {ok:true, data:{ok:true, vgs:[{name:'vg_a',free:'100G',lvs:[{name:'data',size:'1T',lv_uuid:'origin-id'}]}],
         snaps:[], free_loops:['/dev/loop9'], overlay_free:'100G'}}});
     });
     await p.locator('[data-module=snapshot]').click(); await p.locator('#tool-detect').click();

@@ -228,6 +228,10 @@ const DeviceInfo = (() => {
     if (connected || detected) {
       html += '<div class="dev-row"><span class="k">型号</span><span class="v" data-key="ups-model"></span></div>';
     }
+    const firmware = connected && String(d.ups_brand || '').trim().toUpperCase() === 'UGREEN' && d.ups_firmware;
+    if (firmware) {
+      html += '<div class="dev-row"><span class="k">固件版本</span><span class="v" data-key="ups-fw"></span></div>';
+    }
     if (battery !== null && battery < 10) {
       html += `<div class="dev-row"><span class="k">电池电量</span><span class="v" data-key="ups-batt">${battery}%</span></div>`;
     }
@@ -270,6 +274,14 @@ const DeviceInfo = (() => {
     }
     set('cpu', cpuModel || '—');
     set('ups-model', d.ups_model || '-');
+    if (firmware) {
+      const value = content.querySelector('[data-key="ups-fw"]');
+      const {version, confidence, transport, target, raw, reason} = firmware;
+      value.textContent = version && ['reported', 'estimated'].includes(confidence)
+        ? version + (confidence === 'estimated' ? '（推测）' : '') : '未知';
+      value.title = [target, transport === 'nut_socket' ? 'NUT 驱动直读' : transport,
+        raw && `outlet.id = ${raw}`, reason].filter(Boolean).join(' · ');
+    }
 
     if (uglink) {
       const link = content.querySelector("#uglink-jump");
