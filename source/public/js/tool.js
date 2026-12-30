@@ -624,22 +624,12 @@ const Tool = (() => {
   // 模块 1：自动打快照（LVM）—— 原有逻辑，原样保留
   // =====================================================================
   const GiB = 1024 ** 3;
-  function snapshotDefault(d) {
-    const bytes = d.overlay_limit_bytes;
-    if (!Number.isFinite(bytes)) return "";
-    if (bytes >= 9 * GiB) return "9G";
-    const scale = bytes < GiB ? 10 : 1;
-    const size = Math.floor(bytes * scale / GiB) / scale;
-    return size > 0 ? `${size}G` : "";
-  }
-
-  function snapshotWarning(d) {
-    const size = snapshotDefault(d);
-    if (size === "9G") return "";
+  const defaultSnapshotSize = '10G';
+  function snapshotWarning(d, size = defaultSnapshotSize) {
     if (!Number.isFinite(d.overlay_limit_bytes)) return "无法读取 /overlay 可用空间，请重新探测或更换镜像路径。";
-    return `系统盘空间不足，/overlay 剩余 ${d.overlay_free}。` +
-      (size ? `建议快照大小为 ${size}，也可更换镜像路径。` : "请清理空间或更换镜像路径。") +
-      "镜像元数据和系统各预留 1 GiB。";
+    if (Math.ceil(parseFloat(size) * GiB) <= d.overlay_limit_bytes) return '';
+    return `系统盘空间不足，/overlay 剩余 ${d.overlay_free}，无法创建 ${size} 快照。` +
+      '请将镜像保存到其他独立存储空间（如 /volume2）。镜像元数据和系统各需预留 1 GiB。';
   }
 
   // Refresh free space independently of LVM discovery, including on return to
@@ -691,6 +681,7 @@ const Tool = (() => {
     }
     if (ensureState(s).snap.busy) return;
     stopCow(renderedState);
+    body.querySelector("#snap-confirm")?.parentElement?.remove();
     const probe = beginProbe(s, "snapshot");
     paintTask();
     clearLog();
@@ -741,7 +732,6 @@ const Tool = (() => {
     const snaps = rawSnaps.filter((s) => !isCacheRelated(s.name, s.origin));
     const freeLoops = d.free_loops || [];
     const overlayFree = d.overlay_free || "未知";
-    const defaultSize = snapshotDefault(d);
 
     let vgOpts = '<option value="">选择卷组</option>';
     vgs.forEach((v) => {
@@ -764,11 +754,12 @@ const Tool = (() => {
         </div><div class="tool-hint warn" id="snap-vg-hint" style="display:none">请先选择VG卷组。</div>
         <div class="lv-space">
           <div class="tool-row"><label for="snap-size">快照大小</label>
-            <input autocomplete="off" type="text" id="snap-size" value="${defaultSize}" placeholder="如 5G" aria-describedby="snap-space-hint" /></div>
+            <input autocomplete="off" type="text" id="snap-size" value="${defaultSnapshotSize}" placeholder="如 10G" aria-describedby="snap-space-hint" /></div>
           <div class="tool-hint warn" id="snap-space-hint" role="status" hidden></div>
           <div class="lv-readout">/overlay 剩余 <b id="snap-free">${escapeHtml(overlayFree)}</b></div>
         </div>
-        <div class="tool-row"><label for="snap-img">镜像路径</label><input autocomplete="off" type="text" id="snap-img" value="/overlay/snap.img" /></div>
+        <div class="tool-row"><label for="snap-img">镜像路径</label><input autocomplete="off" type="text" id="snap-img" value="/overlay/snap.img" aria-describedby="snap-path-hint" /></div>
+        <div class="lv-readout" id="snap-path-hint">填写独立 ext4/XFS 目录或完整 .img 路径。仅填目录时使用 snap.img；重名自动加序号，保留原文件。</div>
         <div class="lv-readout">可用 loop <span>${freeLoops.length ? freeLoops.map(escapeHtml).join('、') : '自动探测'}</span></div>
         <div class="tool-actions">
           <button class="btn btn-sm btn-primary" id="snap-create" disabled>创建快照</button>
@@ -827,13 +818,11 @@ const Tool = (() => {
       const hasSnap = selected && selected.dataset.hassnap === "1";
       const overlay = /^\/overlay(?:\/|$)/.test(img.value.trim());
       const validSize = /^\d+(?:\.\d+)?G$/i.test(size.value.trim()) && parseFloat(size.value) > 0;
-      const exceeds = overlay && (!Number.isFinite(space.overlay_limit_bytes) ||
-        Math.ceil(parseFloat(size.value) * GiB) > space.overlay_limit_bytes);
-      const warning = overlay ? snapshotWarning(space) : "";
-      hint.textContent = exceeds && validSize && Number.isFinite(space.overlay_limit_bytes)
-        ? `系统盘空间不足，无法创建 ${size.value.trim()} 快照。请调小容量或更换镜像路径。` : warning;
+      const warning = overlay && validSize ? snapshotWarning(space, size.value.trim()) : '';
+      const exceeds = !!warning;
+      hint.textContent = warning;
       hint.hidden = !hint.textContent;
-      if (createBtn) createBtn.disabled = !lvSel.value || hasCache || hasSnap || !validSize || !img.value.trim() || exceeds;
+      if (createBtn) createBtn.disabled = !lvSel.value || !selected?.dataset.uuid || hasCache || hasSnap || !validSize || !img.value.trim().startsWith("/") || exceeds;
       if (cacheHint) cacheHint.style.display = hasCache ? "block" : "none";
       const existHint = document.getElementById("snap-exist-hint");
       if (existHint) existHint.style.display = hasSnap ? "block" : "none";
@@ -851,6 +840,7 @@ const Tool = (() => {
           o.value = l.name;
           const cache = isCacheRelated(l.name, l.origin);
           const hasSnap = snapOrigins.has(vgSel.value + "/" + l.name);
+          o.dataset.uuid = l.lv_uuid || "";
           o.dataset.cache = cache ? "1" : "0";
           o.dataset.hassnap = hasSnap ? "1" : "0";
           o.textContent = `${l.name}（${l.size}）${cache ? " [缓存]" : ""}${hasSnap ? " [已有快照]" : ""}`;
@@ -862,13 +852,9 @@ const Tool = (() => {
     });
 
     lvSel.addEventListener("change", updateCreateState);
-    size.addEventListener("input", () => { size.dataset.edited = "1"; updateCreateState(); });
-    function updateDefaultSize() {
-      if (!size.dataset.edited) size.value = /^\/overlay(?:\/|$)/.test(img.value.trim()) ? snapshotDefault(space) : "9G";
-      updateCreateState();
-    }
-    img.addEventListener("input", updateDefaultSize);
-    img.addEventListener("spacechange", updateDefaultSize);
+    size.addEventListener("input", updateCreateState);
+    img.addEventListener("input", updateCreateState);
+    img.addEventListener("spacechange", updateCreateState);
     updateCreateState();
 
     // v2.14: 未选 VG 直接点 LV 下拉 → LV 下方常驻黄色提示（不刷日志）；
@@ -887,6 +873,7 @@ const Tool = (() => {
   }
   function snapBlock(row) {
     if (row.changed) return '快照已变化';
+    if (!row.binding) return '归属待核实';
     if (row.invalid) return '已失效';
     if (Number(row.data_percent) >= 100) return 'COW 已满';
     if (row.origin_mounted !== false) return row.origin_mounted ? '已挂载' : '挂载状态未知';
@@ -938,7 +925,7 @@ const Tool = (() => {
           const blocked = snapBlock(row);
           const restore = tr.querySelector('[data-action="snap-restore"]');
           restore.disabled = !!blocked;
-          tr.querySelector('[data-action="snap-delete"]').disabled = !!row.changed;
+          tr.querySelector('[data-action="snap-delete"]').disabled = !!row.changed || !row.binding;
           let badge = tr.querySelector('.tool-badge');
           if (blocked) {
             if (!badge) { badge = document.createElement('span'); badge.className = 'tool-badge warn'; tr.cells[1].firstElementChild.append(badge); }
@@ -977,13 +964,14 @@ const Tool = (() => {
       const restoreBtn = `<button class="btn btn-sm btn-warn" data-action="snap-restore" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}" ${blocked ? 'disabled' : ''}>还原</button>`;
       html += `<tr>
         <td data-label="卷组">${escapeHtml(s.vg)}</td>
-        <td data-label="快照名"><span>${escapeHtml(s.name)}${mountBadge}</span></td>
+        <td data-label="快照名"><span>${escapeHtml(s.name)}${mountBadge}</span>
+          <small class="snap-image" title="${escapeHtml(s.ownership_error || s.image || '')}">${escapeHtml(s.image || (s.binding ? '无镜像记录' : '无法核实镜像'))}</small></td>
         <td data-label="源 LV">${escapeHtml(s.origin || "—")}</td>
         <td data-label="大小"><span>${escapeHtml(s.size)} <b class="snap-cow">${cowText(s)}</b></span></td>
         <td data-label="操作" class="tool-snap-actions">
           <div class="tool-actions-col">
             ${restoreBtn}
-            <button class="btn btn-sm" data-action="snap-delete" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}">删除</button>
+            <button class="btn btn-sm" data-action="snap-delete" data-vg="${escapeHtml(s.vg)}" data-snap="${escapeHtml(s.name)}" ${s.changed || !s.binding ? "disabled" : ""}>删除</button>
           </div>
         </td>
       </tr>`;
@@ -1015,13 +1003,18 @@ const Tool = (() => {
     const el=document.getElementById("snap-result"), s=sid(), st=ensureState(s);
     if(!el || st.snap.busy)return;
     const detail=(st.snap.lvmCache?.snaps || []).find(x=>x.vg===vg&&x.name===snap);
-    el.innerHTML=`<div class="result-msg warn">确认${kind==="delete"?"删除":"还原"}：${escapeHtml(deviceLabel(s))} · ${escapeHtml(vg)}/${escapeHtml(snap)} · 源 LV ${escapeHtml(detail?.origin || "未知")}。${kind==="restore"?"源卷数据将恢复到快照时点。":"该快照将无法再用于还原。"}<br><button id="snap-confirm" class="btn btn-sm btn-warn">确认${kind==="delete"?"删除":"还原"}</button> <button id="snap-confirm-cancel" class="btn btn-sm">取消</button></div>`;
+    if (!detail?.binding || detail.changed || st.snap.probing) return;
+    const image = detail.image ? '镜像 ' + detail.image : '旧快照无镜像记录，仅操作快照，保留磁盘资源';
+    el.innerHTML=`<div class="result-msg warn">确认${kind==="delete"?"删除":"还原"}：${escapeHtml(deviceLabel(s))} · ${escapeHtml(vg)}/${escapeHtml(snap)} · 源 LV ${escapeHtml(detail.origin)} · ${escapeHtml(image)}。${kind==="restore"?"源卷数据将恢复到快照时点。":"该快照将无法再用于还原。"}<br><button id="snap-confirm" class="btn btn-sm btn-warn">确认${kind==="delete"?"删除":"还原"}</button> <button id="snap-confirm-cancel" class="btn btn-sm">取消</button></div>`;
     const confirm = document.getElementById('snap-confirm');
     confirm.dataset.target = vg + '/' + snap;
     confirm.dataset.kind = kind;
     confirm.onclick = () => {
       if (confirm.isConnected && stateBySid.get(s) === st && sid() === s && st.module === 'snapshot' &&
-          st.token === (meta(s).toolToken || '') && detail && !detail.changed && (kind !== 'restore' || !snapBlock(detail))) snapshotAction(kind,vg,snap);
+          st.token === (meta(s).toolToken || '') && !st.snap.probing && !detail.changed &&
+          st.snap.lvmCache?.snaps?.includes(detail) && (kind !== 'restore' || !snapBlock(detail))) {
+        snapshotAction(kind,vg,snap,{snap, binding:detail.binding});
+      }
     };
     document.getElementById("snap-confirm-cancel").onclick=()=>{el.innerHTML="";persist();};
     // Confirmation is intentionally invalidated by navigation.
@@ -1029,17 +1022,19 @@ const Tool = (() => {
   }
   function createSnapshot() {
     const vg=getInputValue("snap-vg",""), lv=getInputValue("snap-lv",""), size=getInputValue("snap-size","");
-    if(!vg||!lv||!/^\d+(?:\.\d+)?G$/i.test(size)||parseFloat(size)<=0){showResult({ok:false,msg:"请选择 VG/LV，容量使用正数 G 单位（如 9G）"});persist();return;}
-    return snapshotAction("create",vg,lv,size);
+    const img = getInputValue('snap-img', '');
+    const lv_uuid = document.getElementById('snap-lv')?.selectedOptions[0]?.dataset.uuid;
+    if(!vg || !lv || !lv_uuid || !img || document.getElementById('snap-create')?.disabled) return;
+    return snapshotAction('create',vg,lv,{lv, lv_uuid, size, img});
   }
   const deleteSnapshot=(vg,snap)=>confirmSnapshot("delete",vg,snap);
   const restoreSnapshot=(vg,snap)=>confirmSnapshot("restore",vg,snap);
-  async function snapshotAction(kind,vg,name,size) {
-    const img=getInputValue("snap-img","/overlay/snap.img"), ctx=taskContext("snapshot",`${vg}/${name}`,{create:"创建快照",delete:"删除快照",restore:"还原快照"}[kind]);
+  async function snapshotAction(kind,vg,name,params) {
+    const ctx=taskContext("snapshot",`${vg}/${name}`,{create:"创建快照",delete:"删除快照",restore:"还原快照"}[kind]);
     if(!ctx)return;
     ctx.result({ok:true,msg:"正在执行，请等待远端状态确认…"});
     try{
-      const url=ctx.url("/api/snapshot/"+kind)+"&vg="+encodeURIComponent(vg)+"&"+(kind==="create"?"lv":"snap")+"="+encodeURIComponent(name)+"&img="+encodeURIComponent(img)+(size?"&size="+encodeURIComponent(size):"");
+      const url=ctx.url("/api/snapshot/"+kind)+"&"+new URLSearchParams({vg,...params});
       const j=await (await fetch(url,{method:"POST"})).json();
       if(!j.ok){ctx.result({...j.data,ok:false,msg:j.message||"操作失败"});return;}
       ctx.result({...j.data,ok:true});

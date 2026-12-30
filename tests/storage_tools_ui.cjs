@@ -7,7 +7,7 @@ const h=new Module(harnessPath,module);h.filename=harnessPath;h.paths=Module._no
 h._compile(fs.readFileSync(harnessPath,'utf8').replace('main().catch(error => { console.error(error); process.exitCode = 1; });','module.exports={fixture,chromium,output,setBrowser:b=>browser=b};'),harnessPath);
 const {fixture,chromium,output,setBrowser}=h.exports;
 const report={scope:'Production frontend regression; all NAS/native requests intercepted offline',cases:[]};
-const lvm=(vg='vg_a')=>({ok:true,vgs:[{name:vg,free:'100G',lvs:[{name:'data',size:'1T'}]}],snaps:[{vg,name:'older-snap',lv_uuid:'original',data_percent:'0.00',origin:'other',size:'9G',origin_mounted:false}],free_loops:['/dev/loop9'],overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
+const lvm=(vg='vg_a')=>({ok:true,vgs:[{name:vg,free:'100G',lvs:[{name:'data',size:'1T',lv_uuid:'origin-id'}]}],snaps:[{vg,name:'older-snap',lv_uuid:'original',binding:'binding-A',image:'/volume2/snap-1.img',data_percent:'0.00',origin:'other',size:'9G',origin_mounted:false}],free_loops:['/dev/loop9'],overlay_free:'100 GiB',overlay_limit_bytes:98*1024**3});
 const volumes=[{device:'/dev/dm-1',num:'1',mount:'/volume1',short:'volume1',health:'ok',data:{pct:40},unalloc_h:'20G',used:'40G',size:'100G',use_pct:'40%',balance:{state:'none'}}];
 const vol=(services=['alpha.service','beta.service'])=>({ok:true,complete:true,scan_id:'scan-a',scanned_at:Date.now()/1000,mount:'/volume1',mounts:['/volume1','/volume2'],total:services.length,services:services.map(unit=>({unit,count:1})),sessions:[],loose:[],containers:[],nfs:{exports:[],active:false}});
 const json=(route,data)=>route.fulfill({json:{ok:true,data}});
@@ -103,14 +103,14 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    return {reads};
   });
   const low = {ok:true,overlay_free:'8.90 GiB',overlay_limit_bytes:Math.floor(6.9*1024**3)};
-  await test('Snapshot entry warns early and fits the available system space',async f=>{
+  await test('Snapshot entry warns early without reducing the default',async f=>{
    const p=f.page;
    f.handlers['/api/lvm/space']=r=>json(r,low);
    f.handlers['/api/lvm/info']=r=>json(r,{...lvm(),...low});
    await p.locator('[data-module=snapshot]').click();await p.locator('#snap-entry-space').waitFor();
-   assert.match(await p.innerText('#snap-entry-space'),/系统盘空间不足.*6G/);
+   assert.match(await p.innerText('#snap-entry-space'),/系统盘空间不足.*10G.*其他独立存储空间/);
    await p.click('#tool-detect');await p.selectOption('#snap-vg','vg_a');await p.selectOption('#snap-lv','data');
-   assert.equal(await p.inputValue('#snap-size'),'6G');assert(await p.isEnabled('#snap-create'));
+   assert.equal(await p.inputValue('#snap-size'),'10G');assert(await p.isDisabled('#snap-create'));
    await screenshot(f,'low-overlay');
    await p.fill('#snap-size','7G');assert(await p.isDisabled('#snap-create'));
    await p.fill('#snap-img','/volume2/snap.img');assert(await p.isEnabled('#snap-create'));
@@ -123,8 +123,8 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
   await test('A full overlay cannot create a snapshot but an alternate path is allowed',async f=>{
    f.handlers['/api/lvm/info']=r=>json(r,{...lvm(),overlay_free:'0 GiB',overlay_limit_bytes:0});
    await prepareCreate(f);const p=f.page;
-   assert.equal(await p.inputValue('#snap-size'),'');assert(await p.isDisabled('#snap-create'));
-   await p.fill('#snap-img','/volume2/snap.img');assert.equal(await p.inputValue('#snap-size'),'9G');assert(await p.isEnabled('#snap-create'));
+   assert.equal(await p.inputValue('#snap-size'),'10G');assert(await p.isDisabled('#snap-create'));
+   await p.fill('#snap-img','/volume2/snap.img');assert.equal(await p.inputValue('#snap-size'),'10G');assert(await p.isEnabled('#snap-create'));
    await p.fill('#snap-img','/overlay/snap.img');assert(await p.isDisabled('#snap-create'));
    assert(!f.calls.some(x=>x.path==='/api/snapshot/create'));
   });
@@ -135,7 +135,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    gate.resolve();await f.page.waitForTimeout(150);
    assert.equal(await f.page.inputValue('#snap-size'),'17G');assert(await f.page.isHidden('#snap-space-hint'));
   });
-  await test('Space check follows the visible session and refreshes defaults only',async f=>{
+  await test('Space check follows the visible session and does not overwrite size',async f=>{
    const p=f.page,seen=deferred(),gate=deferred();let count=0;
    f.handlers['/api/lvm/space']=async(r,u)=>{
     if(u.searchParams.get('sid')==='fixture-b') return json(r,{ok:false,msg:'missing overlay'});
@@ -148,14 +148,14 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    assert.doesNotMatch(await p.innerText('#tool-body'),/8.90 GiB/);
    await selectSession(f,'fixture-a');await p.getByText(/8.90 GiB/).waitFor();
    await p.click('#tool-detect');await p.selectOption('#snap-vg','vg_a');await p.selectOption('#snap-lv','data');
-   assert.equal(await p.inputValue('#snap-size'),'9G');
+   assert.equal(await p.inputValue('#snap-size'),'10G');
    await p.click('#tool-back');await p.locator('[data-module=snapshot]').click();
-   await p.waitForFunction(()=>document.querySelector('#snap-size')?.value==='6G');
-   assert.equal(await p.innerText('#snap-free'),'8.90 GiB');assert.equal(await p.inputValue('#snap-lv'),'data');
+   await p.waitForFunction(()=>document.querySelector('#snap-free')?.textContent==='8.90 GiB');
+   assert.equal(await p.inputValue('#snap-size'),'10G');assert(await p.isDisabled('#snap-create'));assert.equal(await p.innerText('#snap-free'),'8.90 GiB');assert.equal(await p.inputValue('#snap-lv'),'data');
    await p.fill('#snap-size','4G');await p.click('#tool-back');await p.locator('[data-module=snapshot]').click();
    await p.waitForTimeout(100);assert.equal(await p.inputValue('#snap-size'),'4G');
   });
-  await test('Unreadable space blocks the default path; sub-GiB limits round down',async f=>{
+  await test('Unreadable space blocks the default path; sub-GiB limits never change the default',async f=>{
    const p=f.page;
    f.handlers['/api/lvm/info']=r=>json(r,{...lvm(),overlay_free:'未知',overlay_limit_bytes:null});
    await prepareCreate(f);await p.fill('#snap-size','1G');assert(await p.isDisabled('#snap-create'));
@@ -165,8 +165,31 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
    await p.click('#tool-detect');await seen.promise;
    assert(await p.isDisabled('#snap-create'));assert(await p.isDisabled('#snap-vg'));gate.resolve();
    await p.selectOption('#snap-vg','vg_a');await p.selectOption('#snap-lv','data');
-   assert.equal(await p.inputValue('#snap-size'),'0.8G');assert(await p.isEnabled('#snap-create'));
+   assert.equal(await p.inputValue('#snap-size'),'10G');assert(await p.isDisabled('#snap-create'));
+   await p.fill('#snap-size','0.8G');assert(await p.isEnabled('#snap-create'));
    await p.fill('#snap-size','0.9G');assert(await p.isDisabled('#snap-create'));
+  });
+  await test('P0: directory creates 10G; sibling actions bind the confirmed snapshot, never the editor',async f=>{
+   const p=f.page;
+   f.handlers['/api/lvm/info']=r=>{const d=lvm();d.snaps.push({...d.snaps[0],name:'second-snap',origin:'two',lv_uuid:'second',binding:'binding-B',image:'/volume2/snap-2.img'});return json(r,d);};
+   await prepareCreate(f);await p.fill('#snap-img','/volume2');await p.click('#snap-create');
+   await p.waitForFunction(()=>!document.querySelector('#snap-img')?.disabled && document.querySelector('#snap-img')?.value==='/overlay/snap.img');
+   const query=f.calls.find(x=>x.path==='/api/snapshot/create').query;
+   assert.equal(query.img,'/volume2');assert.equal(query.lv_uuid,'origin-id');assert.equal(query.size,'10G');
+   for (const [kind,i,binding] of [['delete',1,'binding-B'],['restore',0,'binding-A']]) {
+    await p.fill('#snap-img','/wrong/folder.img');
+    await p.locator(`[data-action=snap-${kind}]`).nth(i).click();
+    const confirm=await p.innerText('#snap-result');assert(confirm.includes(`/volume2/snap-${i+1}.img`));assert(!confirm.includes('/wrong/'));
+    await p.click('#snap-confirm');await p.locator('#snap-confirm').waitFor({state:'detached'});
+    await p.waitForFunction(()=>!document.querySelector('#snap-img')?.disabled && document.querySelector('#snap-img')?.value==='/overlay/snap.img');
+    const q=f.calls.find(x=>x.path==='/api/snapshot/'+kind).query;
+    assert.equal(q.binding,binding);assert.equal(q.snap,i?'second-snap':'older-snap');assert(!('img' in q));
+   }
+  });
+  await test('P0: missing ownership proof disables both actions even on refresh',async f=>{
+   const d=lvm();d.snaps[0].binding='';f.handlers['/api/lvm/info']=r=>json(r,d);
+   await enter(f,'snapshot');await f.page.click('#snap-usage-refresh');
+   for(const kind of ['delete','restore'])assert(await f.page.isDisabled(`[data-action=snap-${kind}]`));
   });
   await test('COW tracks live lvs data, preserves the editor and invalidates full or replaced snapshots',async f=>{
    const p=f.page, row=lvm().snaps[0], path='/api/lvm/usage';

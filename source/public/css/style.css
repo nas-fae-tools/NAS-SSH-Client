@@ -1013,6 +1013,8 @@ button, input, select, textarea { font-family: inherit; }
 .btn-warn:hover { background: #ffedd5; }
 .tool-snaps { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 12px; }
 .tool-snaps-title { font-weight: 600; font-size: 13px; margin-bottom: 8px; color: var(--text); }
+.snap-image { display:block; grid-column:2; overflow-wrap:anywhere; white-space:normal; margin-top:3px; opacity:.8; }
+#snap-path-hint { white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
 .tool-snap-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .tool-snap-table th, .tool-snap-table td { padding: 6px 8px; border: 1px solid var(--border); text-align: left; vertical-align: middle; }
 .tool-snap-table th { background: var(--bg); color: var(--muted); font-weight: 600; white-space: nowrap; }

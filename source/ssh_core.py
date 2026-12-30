@@ -626,6 +626,17 @@ class Session(StorageTools, FileTransfers):
     # __NSSH38_<i>__ 分隔，Python 端解析/回退逻辑与逐条执行时保持一致。
     # 注意：dmidecode 这类在异构硬件上可能挂起的命令不进批量脚本（挂在批量里会拖死全部
     # section），保留为 Python 侧条件触发的单独调用（原逻辑本就只在前面候选都失败时才用）。
+    # Keep connection hints, never send the UPS configuration or cached firmware.
+    _UPS_STATUS = "python3 -I -c " + shlex.quote("""
+import json
+with open('/etc/nut/ups_server.json') as file:
+    cfg = json.load(file)
+ui = cfg.get('ups_info') or {}
+print(json.dumps(dict(usb_ups_connected=bool(cfg.get('usb_ups_connected')),
+                      snmp_ups_connected=bool(cfg.get('snmp_ups_connected')),
+                      network=bool(cfg.get('nut_server_enable') and cfg.get('ups_master_ip')),
+                      ups_info={key:ui.get(key) for key in ('supplier','product_mode','battery_capacity','estimate_supply_time')})))
+""") + " 2>/dev/null"
     _DEVINFO_SCRIPT = "\n".join([
         "echo __NSSH38_0__",
         "uname -sr 2>/dev/null",
@@ -675,24 +686,9 @@ class Session(StorageTools, FileTransfers):
         "grep -aiE 'alias' /ugreen/.config/connections/link.ini 2>/dev/null | tail -n 1",
         "echo __NSSH38_22__",
         "grep -aoE 'server_name[^;]+;' /etc/nginx/ugreen_ssl2.conf 2>/dev/null | head -n 1",
-        # v1.43: UPS——绿联系统在 /etc/nut/ups_server.json 维护 UPS 连接状态与型号信息
-        # （usb_ups_connected / snmp_ups_connected / ups_info.supplier / product_mode /
-        #   battery_capacity / estimate_supply_time），比裸 upsc 更权威。
         "echo __NSSH38_23__",
-        # 注意：ups_server.json 末尾无换行，必须补一个 echo，否则下一个分隔标记
-        # 会黏在 JSON 结尾，导致 24 段丢失且本段 JSON 解析失败（v1.43 真机踩坑）
-        "cat /etc/nut/ups_server.json 2>/dev/null",
-        "echo",
-        # 回退：NUT 服务启用（ups master/从机模式）时 upsc -l 能列出 UPS 名
-        "echo __NSSH38_24__",
-        "upsc -l localhost 2>/dev/null || upsc -l 127.0.0.1 2>/dev/null || true",
-        # v1.72: 第一台 UPS 的详细变量。NUT upsc 输出以冒号分隔（v1.43 误用等号，
-        # .34 真机实锤：upsc ups0 全部变量是 "device.model: US3000" 形态，
-        # 等号 grep 匹配不到任何行 → 误报"未连接"），此处同时兼容冒号/等号。
-        "echo __NSSH38_25__",
-        'n=$(upsc -l localhost 2>/dev/null | head -n 1); '
-        '[ -n "$n" ] && upsc "$n" 2>/dev/null | '
-        "grep -E '^(device\\.(model|type|mfr|manufacturer)|ups\\.(model|vendor|type)|battery\\.(charge|runtime))[:=]'",
+        _UPS_STATUS,
+        # 24/25 retired: UPS target selection and data are now read together without sudo.
         # v2.12: 固件版本——/etc/os-release 的 OS_VERSION（UGOS 固件号，如 1.20.0.0142）
         "echo __NSSH38_26__",
         "grep -E '^OS_VERSION=' /etc/os-release 2>/dev/null",
@@ -724,6 +720,7 @@ class Session(StorageTools, FileTransfers):
         import shlex
         import re as _re
 
+        device_conn, device_token = self.conn, self.tool_token
         # ---- 批量执行：单次往返拿到全部 section 输出 ----
         sections: dict[int, str] = {}
         try:
@@ -1162,16 +1159,7 @@ class Session(StorageTools, FileTransfers):
                 info["uglink"] = ""
                 info["uglink_disabled"] = True
 
-        # --- UPS 状态（v1.43 新增）---
-        # 主路径：/etc/nut/ups_server.json（绿联系统自身维护的 UPS 状态）。
-        #   usb_ups_connected   —— USB 直连 UPS 是否在位
-        #   snmp_ups_connected  —— SNMP 网络 UPS 是否在位
-        #   ups_master_ip       —— 网络模式（作为 NUT 从机连别的 UPS master）
-        #   ups_info.supplier / product_mode —— UPS 品牌 / 型号
-        #   ups_info.battery_capacity        —— 电池电量（如 "100"）
-        #   ups_info.estimate_supply_time    —— 预估供电时间（绿联 UI 以分钟展示）
-        # 回退：upsc -l localhost 有输出说明 NUT 服务在跑且配置了 UPS（ups master 场景），
-        #   再单独 upsc <name> 取型号/厂商/电量。
+        # Use configuration only for inventory. Current firmware requires a live local NUT reading.
         info["ups_available"] = False    # 是否具备 UPS 检测能力（有 nut 配置或 upsc 可用）
         info["ups_connected"] = False
         info["ups_source"] = ""          # usb / snmp / network / nut
@@ -1185,12 +1173,9 @@ class Session(StorageTools, FileTransfers):
         try:
             import json as _json
             if seq_mode:
-                ups_raw = (await _run("cat /etc/nut/ups_server.json 2>/dev/null")).strip()
+                ups_raw = (await _run(self._UPS_STATUS)).strip()
             else:
                 ups_raw = S(23).strip()
-            ups_names = (S(24) if not seq_mode else
-                         (await _run("upsc -l localhost 2>/dev/null || upsc -l 127.0.0.1 2>/dev/null || true"))).strip()
-
             parsed = None
             if ups_raw:
                 try:
@@ -1198,14 +1183,10 @@ class Session(StorageTools, FileTransfers):
                     info["ups_available"] = True
                 except Exception:  # noqa: BLE001
                     parsed = None
-            if ups_names and "Error" not in ups_names.split("\n")[0]:
-                info["ups_available"] = True
-
             if parsed:
                 usb_ok = bool(parsed.get("usb_ups_connected"))
                 snmp_ok = bool(parsed.get("snmp_ups_connected"))
-                master_ip = str(parsed.get("ups_master_ip") or "").strip()
-                if usb_ok or snmp_ok or (parsed.get("nut_server_enable") and master_ip):
+                if usb_ok or snmp_ok or parsed.get("network"):
                     info["ups_connected"] = True
                     info["ups_source"] = "usb" if usb_ok else ("snmp" if snmp_ok else "network")
                 ui = parsed.get("ups_info") or {}
@@ -1221,53 +1202,40 @@ class Session(StorageTools, FileTransfers):
                 if est > 0:
                     info["ups_runtime_min"] = est
 
-            # upsc 回退：ups_server.json 没给出连接状态时。两种真实场景：
-            #   a) NUT ups master/从机模式；b) 绿联状态文件失真——.34 真机实测
-            #      ups_server.json 写 usb_ups_connected=false，但 usbhid-ups 驱动
-            #      实际在跑（upsc -l 列出 ups0），必须以 NUT 实际状态为准。
-            if not info["ups_connected"] and ups_names and "Error" not in ups_names.split("\n")[0]:
-                # 过滤掉可能的横幅行（如老版本 upsc 的 "Init SSL without certificate database"）
-                first = ""
-                for _ln in ups_names.splitlines():
-                    _ln = _ln.strip()
-                    if _ln and " " not in _ln and "=" not in _ln:
-                        first = _ln
-                        break
-                if first:
-                    # v1.72: 批量模式优先用第 25 段（同一次往返）；逐条模式现场取
-                    detail = "" if seq_mode else S(25).strip()
-                    if not detail:
-                        detail = await self._sudo_capture(
-                            f"upsc {shlex.quote(first)} 2>/dev/null | "
-                            "grep -E '^(device\\.(model|type|mfr|manufacturer)|ups\\.(model|vendor|type)|"
-                            "battery\\.(charge|runtime))[:=]' || true",
-                            timeout=15,
-                        )
-                    got = {}
-                    for line in detail.splitlines():
-                        # NUT 变量输出以冒号分隔（v1.43 误用等号导致解析为空）
-                        sep = ":" if ":" in line else "="
-                        k, _, v = line.partition(sep)
-                        if v.strip():
-                            got[k.strip()] = v.strip()
-                    model = got.get("device.model") or got.get("ups.model") or ""
-                    vendor = (got.get("device.mfr") or got.get("ups.vendor")
-                              or got.get("device.manufacturer") or "")
-                    if model or vendor:
-                        info["ups_connected"] = True
-                        info["ups_source"] = "nut"
-                        info["ups_brand"] = info["ups_brand"] or vendor
-                        info["ups_model"] = info["ups_model"] or model
-                        if got.get("battery.charge"):
-                            info["ups_battery"] = info["ups_battery"] or got["battery.charge"]
-                        try:
-                            rt = int(float(got.get("battery.runtime") or 0))
-                        except (TypeError, ValueError):
-                            rt = 0
-                        # NUT battery.runtime 单位为秒；65535 是「未知/未放电」哨兵值
-                        # （US3000 市电在位时实测），当 18 小时展示是错的
-                        if 0 < rt < 65535 and info["ups_runtime_min"] is None:
-                            info["ups_runtime_min"] = max(1, rt // 60)
+            connected = info['ups_connected']
+            brand = info['ups_brand'].upper() if connected else ''
+            model = info['ups_model'] if connected else ''
+            if info['ups_source'] not in ('snmp', 'network') and brand in ('', 'UGREEN'):
+                if self.conn is not device_conn or self.tool_token != device_token:
+                    return info
+                # No extra sudo for the driver. The device-info task owns the connection generation.
+                try:
+                    script = (Path(__file__).parent / 'remote' / 'ups_probe.py').read_text('utf-8')
+                    cmd = 'cd / && python3 -I -c ' + shlex.quote(script) + ' ' + shlex.quote(brand) + ' ' + shlex.quote(model)
+                    reply = await asyncio.wait_for(device_conn.run(cmd, check=False, timeout=10), 10)
+                    sample = json.loads(reply.stdout) if reply.returncode == 0 else {}
+                except (asyncio.TimeoutError, TimeoutError):
+                    sample = {'reason': 'UPS 查询超时'}
+                except Exception:
+                    sample = {'reason': '未能读取实时 UPS 信息'}
+                if self.conn is not device_conn or self.tool_token != device_token:
+                    return info
+                if sample.get('brand') or sample.get('model'):
+                    if not connected:
+                        info.update(ups_connected=True, ups_available=True, ups_source='nut',
+                                    ups_brand=sample['brand'], ups_model=sample['model'],
+                                    ups_battery=sample['battery'], ups_runtime_min=None)
+                    else:
+                        info['ups_brand'] = info['ups_brand'] or sample['brand']
+                        info['ups_model'] = info['ups_model'] or sample['model']
+                        info['ups_battery'] = sample['battery'] or info['ups_battery']
+                    if re.fullmatch(r'[0-9]{1,5}', sample['runtime']):
+                        runtime = int(sample['runtime'])
+                        if 0 < runtime < 65535:
+                            info['ups_runtime_min'] = max(1, runtime // 60)
+                if info['ups_connected'] and info['ups_brand'].upper() == 'UGREEN':
+                    info['ups_firmware'] = sample.get('firmware') or {
+                        'confidence': 'unknown', 'version': None, 'reason': sample.get('reason') or '未读取到实时版本'}
 
             # v1.72: nut-scanner -U 兜底——状态文件说没接、NUT 也没配置，但 UPS 物理
             # 在位（如绿联 US3000 直插 USB 但 UGOS「安全-UPS」未启用）。扫描 USB 总线
@@ -1296,6 +1264,7 @@ class Session(StorageTools, FileTransfers):
             pass
 
         return info
+
     async def _sudo_capture(self, cmd: str, timeout: float = 25.0) -> str:
         """通过 sudo -S bash -c 执行命令并捕获 stdout（用于设备信息这类只读采集）。"""
         import shlex
@@ -1886,11 +1855,20 @@ class Session(StorageTools, FileTransfers):
 
             # --- 每个 VG 下的 LV（同时收集快照，用于删除/还原）---
             snaps = []
-            for row in await self._lvm_rows():
+            rows = await self._lvm_rows()
+            ids = {(r['vg'], r['name']): r['lv_uuid'] for r in rows}
+            for row in rows:
                 vg_name, lv_name, lv_size = row['vg'], row['name'], row['size']
                 origin, lv_attr = row['origin'], row['attr']
                 if self._snapshot_row(row):
                     snap_entry = {**row, 'origin_mounted': False}
+                    try:
+                        owner = await self._snapshot_owner(vg_name, lv_name, row)
+                        snap_entry['binding'] = self._snapshot_binding(vg_name, lv_name, row['lv_uuid'], origin,
+                                                                       ids.get((vg_name, origin)), owner)
+                        snap_entry['image'] = owner['image'] if owner else ''
+                    except Exception as exc:
+                        snap_entry.update(binding='', ownership_error=str(exc))
                     # 标注源 LV 是否挂载：还原前需先卸载
                     if origin:
                         try:
@@ -1905,6 +1883,7 @@ class Session(StorageTools, FileTransfers):
                     if v["name"] == vg_name:
                         v["lvs"].append({
                             "name": lv_name,
+                            "lv_uuid": row["lv_uuid"],
                             "size": lv_size,
                             "origin": origin,
                             "attr": lv_attr,
@@ -1958,24 +1937,6 @@ class Session(StorageTools, FileTransfers):
 
 
 
-
-
-    async def _unique_img_path(self, img_path: str) -> str:
-        """若 img_path 在远端已存在，自动追加 _1 / _2 ... 后缀，避免覆盖。"""
-        import shlex
-        # 按 .img 后缀处理；没有后缀时直接把序号加在最后
-        if img_path.lower().endswith(".img"):
-            base, ext = img_path[:-4], ".img"
-        else:
-            base, ext = img_path, ""
-        candidate = img_path
-        for i in range(1, 1000):
-            chk = await self._sudo_run(
-                f"test -e {shlex.quote(candidate)} && echo yes || echo no")
-            if (chk.stdout or "").strip() != "yes":
-                return candidate
-            candidate = f"{base}_{i}{ext}"
-        return img_path
 
 
     # =========================================================================
