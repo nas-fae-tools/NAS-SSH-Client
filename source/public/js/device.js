@@ -276,11 +276,11 @@ const DeviceInfo = (() => {
     set('ups-model', d.ups_model || '-');
     if (firmware) {
       const value = content.querySelector('[data-key="ups-fw"]');
-      const {version, confidence, transport, target, raw, reason} = firmware;
+      const {version, confidence, transport, target, field, raw, reason} = firmware;
       value.textContent = version && ['reported', 'estimated'].includes(confidence)
         ? version + (confidence === 'estimated' ? '（推测）' : '') : '未知';
       value.title = [target, transport === 'nut_socket' ? 'NUT 驱动直读' : transport,
-        raw && `outlet.id = ${raw}`, reason].filter(Boolean).join(' · ');
+        field === 'ups.firmware' && field, raw && `outlet.id = ${raw}`, reason].filter(Boolean).join(' · ');
     }
 
     if (uglink) {

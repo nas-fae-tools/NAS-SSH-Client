@@ -63,11 +63,15 @@ const {fixture,chromium,output,setBrowser}=h.exports;
     assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),
       ['连接状态已连接','型号US7000',...(expected ? ['电池电量'+expected] : [])],String(reading));
   }
-  const fw={...ups,ups_brand:'UGREEN',ups_firmware:{version:'V3.440',confidence:'estimated',raw:'3440',transport:'upsc'}};
+  const fw={...ups,ups_brand:'UGREEN',ups_firmware:{version:'V3.44',confidence:'estimated',raw:'3440',transport:'upsc'}};
   await push({...fw,ups_battery:100});
-  assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),['连接状态已连接','型号US7000','固件版本V3.440（推测）']);
+  assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),['连接状态已连接','型号US7000','固件版本V3.44（推测）']);
   assert.match(await p.locator('[data-key=ups-fw]').getAttribute('title'),/3440/);
-  await push({...fw,ups_battery:3,ups_firmware:{version:'V3.4400',confidence:'reported'}});
+  await push({...fw,ups_model:'US3000',ups_firmware:{version:'V3.3',confidence:'estimated',raw:'33',transport:'nut_socket'}});
+  assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),['连接状态已连接','型号US3000','固件版本V3.3（推测）']);
+  assert.match(await p.locator('[data-key=ups-fw]').getAttribute('title'),/NUT 驱动直读.*outlet.id = 33/);
+  await push({...fw,ups_battery:3,ups_firmware:{version:'V3.4400',confidence:'reported',field:'ups.firmware'}});
+  assert.equal(await p.locator('[data-key=ups-fw]').getAttribute('title'),'ups.firmware');
   assert.deepEqual(await p.locator('.dev-ups .dev-row').allTextContents(),['连接状态已连接','型号US7000','固件版本V3.4400','电池电量3%']);
   await push({...fw,ups_firmware:{version:null,confidence:'unknown',reason:'未上报'}});
   assert.equal(await p.innerText('[data-key=ups-fw]'),'未知');
