@@ -10,8 +10,9 @@ import time
 
 FIELDS = {'device.mfr', 'ups.mfr', 'ups.vendor', 'device.manufacturer', 'device.model', 'ups.model',
           'ups.status', 'battery.charge', 'battery.runtime', 'ups.firmware', 'outlet.id', 'driver.name'}
-SAMPLES = {('US7000', '3440'): 'V3.440', ('US3000', '37'): 'V3.7'}
-INVALID = {'', '-', '0', 'n/a', 'none', 'unknown', 'null', 'not available'}
+# Panel-verified pairs only: outlet.id is not a general firmware encoding.
+SAMPLES = {('US7000', '3440'): 'V3.44', ('US3000', '33'): 'V3.3', ('US3000', '37'): 'V3.7'}
+INVALID = {'', '-', '0', 'n/a', 'none', 'unknown', 'null', 'not available', 'not reported', 'na', '未知', '未上报'}
 NAME = re.compile(r'[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,95}')
 SOCKET_PREFIX = '/run/nut/usbhid-ups-'
 
@@ -71,11 +72,13 @@ def firmware(d, transport, target):
         return dict(result, reason='未确认本地 USB UPS 型号或驱动')
     value = d.get('ups.firmware', '').strip()
     raw = d.get('outlet.id', '')
+    if raw.lower() in INVALID:
+        raw = ''
     if value.lower() not in INVALID:
         result.update(version=value, confidence='reported', field='ups.firmware')
     elif (model, raw) in SAMPLES:
         result.update(version=SAMPLES[model, raw], confidence='estimated', field='outlet.id',
-                      raw=raw, reason='编号推测，请在控制面板核对')
+                      raw=raw, reason='按型号与编号推测，请在控制面板的“不间断电源系统”中核对')
     else:
         result.update(reason='设备未上报明确版本，编号无已知对应关系', raw=raw)
     return result
@@ -108,6 +111,15 @@ def driver_data(target, timeout):
             return parse(lines(stream), driver=True)
 
 
+def local_target():
+    # A socket normally has a sibling .pid file. Never count it or follow links.
+    directory, prefix = os.path.split(SOCKET_PREFIX)
+    with os.scandir(directory) as entries:
+        names = [e.name[len(prefix):] for e in entries if e.name.startswith(prefix)
+                 and stat.S_ISSOCK(e.stat(follow_symlinks=False).st_mode)]
+    return names[0] if len(names) == 1 and NAME.fullmatch(names[0]) else None
+
+
 def probe(brand='', model=''):
     deadline = time.monotonic() + 9
     try:
@@ -116,7 +128,6 @@ def probe(brand='', model=''):
     except (OSError, subprocess.SubprocessError):
         names = []
     fields = {}
-    transport = 'upsc'
     if names:
         if len(names) != 1 or not NAME.fullmatch(names[0]):
             return {'reason': '未唯一确定 UPS，未查询固件'}
@@ -126,29 +137,43 @@ def probe(brand='', model=''):
         except (OSError, subprocess.SubprocessError):
             pass
     else:
-        import glob
-        candidates = glob.glob(SOCKET_PREFIX + '*')
-        if len(candidates) != 1:
+        try:
+            target = local_target()
+        except PermissionError:
+            return {'reason': '无权读取本地 UPS 驱动目录'}
+        except OSError:
+            return {'reason': '本地 UPS 驱动目录不可用'}
+        if not target:
             return {'reason': '未唯一确定本地 UPS 驱动'}
-        target = candidates[0][len(SOCKET_PREFIX):]
     maker, product = identify(fields)
     if (brand and maker and maker != brand.upper()) or (model and product and product != model.upper()):
         return {'reason': '实时 UPS 与当前连接信息不一致'}
     # Inventory is available for all brands; firmware is never inferred for another brand.
     result = {}
-    reported = fields.get('ups.firmware', '').lower() not in INVALID
+    fw = firmware(fields, 'upsc', target)
+    # A direct report beats an estimate. Never assemble an identity from two replies.
     if (maker in ('', 'UGREEN') and fields.get('driver.name', 'usbhid-ups') == 'usbhid-ups' and
-            (not live(fields) or not maker or not product or (not reported and not fields.get('outlet.id')))):
+            (not fw or fw['confidence'] != 'reported')):
         try:
             fallback = driver_data(target, min(4, max(0.01, deadline-time.monotonic())))
             other, other_model = identify(fallback)
-            if ((maker or brand) and other != (maker or brand).upper() or
-                    (product or model) and other_model != (product or model).upper()):
-                return {'reason': 'UPS 驱动与查询目标不一致'}
-            if live(fallback):
-                fields, maker, product, transport = fallback, other, other_model, 'nut_socket'
-            else:
+            if not live(fallback):
                 result['reason'] = '驱动没有实时状态'
+            elif ((maker or brand) and other and other != (maker or brand).upper() or
+                  (product or model) and other_model and other_model != (product or model).upper() or
+                  fallback.get('driver.name', 'usbhid-ups') != 'usbhid-ups'):
+                return {'reason': 'UPS 驱动与查询目标不一致'}
+            elif not other or not other_model:
+                result['reason'] = '驱动未提供完整厂商和型号'
+            else:
+                alternate = firmware(fallback, 'nut_socket', target)
+                if not live(fields) or not maker or not product:
+                    fields, maker, product, fw = fallback, other, other_model, alternate
+                elif alternate['confidence'] == 'reported' or not fw.get('raw'):
+                    fw = alternate
+                elif alternate.get('raw') and fw['raw'] != alternate['raw']:
+                    fw = dict(version=None, confidence='unknown', target=target,
+                              reason='实时 UPS 编号与驱动不一致，未推测固件')
         except PermissionError:
             result['reason'] = '无权读取本地 UPS 驱动'
         except (TimeoutError, socket.timeout):
@@ -160,10 +185,10 @@ def probe(brand='', model=''):
     if live(fields) and (maker or product):
         result.update(brand=maker, model=product, battery=fields.get('battery.charge',''),
                       runtime=fields.get('battery.runtime',''))
-    fw = firmware(fields, transport, target)
     if fw:
-        if not fw['version'] and result.get('reason'):
-            fw['reason'] = result['reason']
+        fallback_reason = result.pop('reason', '')
+        if not fw['version'] and fallback_reason:
+            fw['reason'] += '；' + fallback_reason
         result['firmware'] = fw
     return result
 
