@@ -1135,6 +1135,9 @@
     try { smartOnSessionChange(); } catch (e) {}
   }
 
+  // 供快照标签关闭后恢复真实会话。
+  window.__selectSessionExternal = selectSession;
+
   function bindFiles(sid) {
     const s = sessions[sid];
     if (!s || sid !== current) return;
