@@ -382,8 +382,10 @@ class DownloadHighlightTests(unittest.TestCase):
         # Native caption controls add eight scoped interaction/icon rules.
         # Verified the remaining button/theme declarations against the prior snapshot.
         self.assertEqual(len(buttons), 47)
+        # v2.49: only the file toolbar and shared row-hover selectors were renamed.
+        # All declarations and the remaining 45 rules match the reviewed snapshot.
         self.assertEqual(digest(buttons),
-                         '700aff26a76b74a8db201c8bac5d50292a4a5f434839867abdea291d2669c7d4')
+                         'f786cfbc2cb8d11c30b484c4837a49e5024f9659313a32bf30197441c9943047')
 
 
 class FocusWorkspaceCssBoundaryTests(unittest.TestCase):
