@@ -3000,8 +3000,12 @@
     document.getElementById("update-apply").hidden = d.state !== "downloaded" || d.busy;
     document.getElementById("update-cancel").hidden = !d.busy || d.committed;
     const progress = document.getElementById("update-progress");
-    progress.hidden = d.state !== "downloading";
-    progress.value = pct;
+    // Before commit, keep cancellation available. The separate helper takes
+    // over at commit, including on upgrades from clients without this UI.
+    const preparing = d.state === "preparing" || d.state === "restarting";
+    progress.hidden = d.state !== "downloading" && !preparing;
+    if (preparing) progress.removeAttribute("value");
+    else progress.value = pct;
     const notes = document.getElementById("update-notes");
     notes.hidden = !d.available || !d.notes;
     notes.textContent = d.notes || "";

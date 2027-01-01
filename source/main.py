@@ -24,7 +24,7 @@ from pathlib import Path
 # v2.10：独立助手必须先于 GUI、配置和单实例初始化，避免激活旧窗口。
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--update-helper":
     from updater import run_helper
-    raise SystemExit(run_helper(sys.argv[2]))
+    raise SystemExit(run_helper(sys.argv[2], show_progress=True))
 
 from window_chrome import NativeChrome, enable_monitor_dpi
 
@@ -412,7 +412,7 @@ def _log_renderer_diagnostics(*_):
 # ---------------------------------------------------------------------------
 # 保留跨版本单实例标识，避免旧版与新版同时写入同一份配置。
 APP_MUTEX_NAME = "NAS-SSH-Client-UGREEN-UI-Preview" if UI_PREVIEW else "NAS-SSH-Client-UGREEN"
-WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.47" if UI_PREVIEW else "NAS-SSH-Client"
+WINDOW_TITLE = "NAS-SSH-Client · UI 体验版 v2.48" if UI_PREVIEW else "NAS-SSH-Client"
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -2979,7 +2979,7 @@ async def _preview_update_guard(request, handler):
         if request.method == "GET" and request.path == "/api/update/status":
             return web.json_response({"ok": True, "data": {
                 "state": "idle", "busy": False, "available": False,
-                "auto_check_enabled": False, "current_version": "2.47",
+                "auto_check_enabled": False, "current_version": "2.48",
                 "message": "UI 体验版不接入正式在线更新，请使用正式版检查更新。",
             }})
         return web.json_response({"ok": False, "message": "UI 体验版已隔离正式在线更新。"}, status=403)

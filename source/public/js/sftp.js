@@ -182,12 +182,14 @@ const SFTP = (() => {
         `<span class="sz">${it.is_dir ? "—" : fmtSize(it.size)}</span>` +
         `<span class="mt">${fmtTime(it.mtime)}</span>`;
       row.querySelector(".nm").textContent = it.name;
-      row.addEventListener("click", () => {
-        if (!current(s)) return;
-        document.querySelectorAll(".sftp-row.selected").forEach((e) => e.classList.remove("selected"));
-        row.classList.add("selected");
+      const selectRow = () => {
+        if (!current(s) || row.parentNode !== listEl) return false;
+        listEl.querySelector('.sftp-row.selected')?.classList.remove('selected');
+        row.classList.add('selected');
         s.selected = it.name;
-      });
+        return true;
+      };
+      row.addEventListener("click", selectRow);
       row.addEventListener("dblclick", () => {
         if (current(s) && it.is_dir) load(fullPath(s,it.name));
       });
@@ -197,8 +199,7 @@ const SFTP = (() => {
         row.draggable = true;
         row.title = "拖动文件即可下载（弹出保存对话框选择本地位置）";
         row.addEventListener("dragstart", (e) => {
-          if (!current(s)) { e.preventDefault(); return; }
-          s.selected = it.name;
+          if (!selectRow()) { e.preventDefault(); return; }
           try {
             e.dataTransfer.setData("text/plain", it.name);
           } catch (e) {}
