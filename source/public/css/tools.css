@@ -26,7 +26,20 @@ body {
   --focus-soft: var(--tools-tab); --focus-line: var(--tools-card-line);
   font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 }
-#sftp-pane .sftp-row.selected { background: var(--tools-tab); color: var(--tools-tab-ink); }
+/* Keep the file selection distinct from hover and from the softer tab tint.
+   The inset bar does not change the virtual list's 38px row geometry. */
+#sftp-list .sftp-row.selected {
+  background: var(--tools-tab);
+  background: color-mix(in srgb, var(--tools-accent) 36%, var(--panel-solid));
+  color: var(--tools-text);
+  box-shadow: inset 4px 0 var(--tools-accent);
+  box-shadow: inset 4px 0 color-mix(in srgb, var(--tools-accent) 60%, var(--tools-text));
+}
+#sftp-list .sftp-row.selected .nm { font-weight: 600; }
+#sftp-list .sftp-row.selected :is(.ic, .sz, .mt) { color: inherit; }
+@media (forced-colors: active) {
+  #sftp-list .sftp-row.selected { background: Highlight; color: HighlightText; outline: 2px solid Highlight; outline-offset: -2px; }
+}
 #sftp-pane :is(#snap-entry-space, #snap-space-hint) {
   color: var(--focus-warning);
   background: var(--warn-bg, var(--tools-card));
