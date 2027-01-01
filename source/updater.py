@@ -1121,7 +1121,7 @@ def _wait_commit(job):
     raise UpdateError('未收到主程序提交许可，保持旧文件不变')
 
 
-def _wait_health(child, job):
+def _wait_health(child, job, progress=None):
     deadline = time.monotonic() + HEALTH_TIMEOUT
     stable = None
     while time.monotonic() < deadline:
@@ -1130,6 +1130,8 @@ def _wait_health(child, job):
         if _marker(job['health'], job['token'], job['manifest']['version']):
             if stable is None:
                 stable = time.monotonic()
+                if progress is not None:
+                    progress.phase = 'check'
             if time.monotonic() - stable >= HEALTH_STABLE_SECONDS and child.alive():
                 return
         time.sleep(0.1)
@@ -1175,7 +1177,7 @@ def _cleanup_success_backup(backup, target, job, child):
     backup.unlink()
 
 
-def _replace_and_restart(job, windows):
+def _replace_and_restart(job, windows, progress=None):
     target = _safe_path(job['target'], exists=True)
     helper = _safe_path(job['helper'], exists=True)
     work = helper.parent
@@ -1211,14 +1213,21 @@ def _replace_and_restart(job, windows):
         _atomic_replace(temporary, target)
         switched = True
         _log(work, f'已原子替换；旧版备份保留：{backup.name}')
+        if progress is not None:
+            progress.phase = 'launch'
         child = windows.launch(target, ['--after-update', job['health'], job['token']])
-        _wait_health(child, job)
+        if progress is None:
+            _wait_health(child, job)
+        else:
+            _wait_health(child, job, progress)
         if not child.alive():
             raise UpdateError('新客户端健康确认后已退出')
         healthy_child = child
         child.release()
         child = None
         _log(work, '新客户端健康确认成功，更新完成')
+        if progress is not None:
+            progress.phase = 'success'
     except BaseException as failure:
         if isinstance(failure, _UnsafeLaunch):
             raise
@@ -1229,6 +1238,8 @@ def _replace_and_restart(job, windows):
             finally:
                 child.release()
         if backed_up:
+            if progress is not None:
+                progress.phase = 'restoring'
             if _hash_file(backup) != job['old_hash']:
                 raise UpdateError('备份哈希异常，拒绝回滚')
             if switched and _hash_file(target) != job['manifest']['sha256']:
@@ -1245,6 +1256,8 @@ def _replace_and_restart(job, windows):
                 raise UpdateError('回滚副本校验失败')
             _atomic_replace(temporary, target)
             _log(work, '更新失败；已恢复旧客户端，备份保留，请手动重启')
+            if progress is not None:
+                progress.phase = 'restored'
         raise
     else:
         # 已成功运行的新版不能因清理失败而被停止或回滚。
@@ -1273,9 +1286,27 @@ def _helper_log_work(job_path):
     return None
 
 
-def run_helper(job_path):
+def _start_progress(work):
+    # The helper is the *new* package. Older clients need no new job fields.
+    # Appearance is optional; never use theme data for any update decision.
+    try:
+        from update_progress import LIGHT, Progress
+        light = False
+        try:
+            theme = _read_json(work.parent.parent / 'theme.json', limit=4096)
+            if isinstance(theme, dict):
+                light = theme.get('name') in LIGHT if isinstance(theme.get('name'), str) else theme.get('dark') is False
+        except (OSError, ValueError):
+            pass
+        return Progress(light, lambda text: _log(work, text))
+    except Exception as exc:
+        _log(work, f'无法显示升级提示，继续更新：{exc}')
+        return None
+
+
+def run_helper(job_path, *, show_progress=False):
     """同步助手入口，返回进程退出码；仅操作任务中唯一的客户端文件。"""
-    handles, windows = [], None
+    handles, windows, progress = [], None, None
     work = _helper_log_work(job_path)
     stage = '任务校验'
     try:
@@ -1298,11 +1329,17 @@ def run_helper(job_path):
         stage = '等待提交及替换'
         _log(work, '旧进程句柄已捕获，等待主程序提交')
         _wait_commit(job)
+        if show_progress:
+            progress = _start_progress(work)
         windows.wait_old(handles, EXIT_TIMEOUT)
         _log(work, '旧客户端及同文件父进程均已退出')
-        _replace_and_restart(job, windows)
+        if progress is not None:
+            progress.phase = 'install'
+        _replace_and_restart(job, windows, progress)
         return 0
     except Exception as exc:
+        if progress is not None and progress.phase not in ('restored', 'success'):
+            progress.phase = 'error'
         if work is not None:
             _log(work, f'更新中止：{stage}：{exc}')
         return 1
@@ -1310,3 +1347,8 @@ def run_helper(job_path):
         if windows:
             for handle in handles:
                 windows.close(handle)
+        if progress is not None:
+            try:
+                progress.finish()
+            except Exception as exc:
+                _log(work, f'升级提示退出异常：{exc}')

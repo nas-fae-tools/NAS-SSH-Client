@@ -979,6 +979,76 @@ class HandoffTests(unittest.TestCase):
         windows.launch.assert_not_called()
         windows.close.assert_called_once_with(11)
 
+    def test_progress_only_after_commit_and_never_during_probe(self):
+        win = mock.Mock()
+        win.capture_old.return_value = [11]
+        with mock.patch.object(u, '_validate_job', return_value=self.job), \
+                mock.patch.object(u, '_Windows', return_value=win), \
+                mock.patch.object(u, '_wait_commit', side_effect=u.UpdateError('cancelled')), \
+                mock.patch.object(u, '_start_progress') as start:
+            self.assertEqual(u.run_helper(self.job_path, show_progress=True), 1)
+            Path(self.job['ready']).unlink()
+            u._write_json(self.work / 'probe.json', {'token': self.job['token']})
+            self.assertEqual(u.run_helper(self.job_path, show_progress=True), 0)
+            start.assert_not_called()
+        win.wait_old.assert_not_called()
+
+    def test_progress_tracks_health_and_verified_restore(self):
+        class Recorder:
+            def __init__(self):
+                self.events = ['prepare']
+
+            @property
+            def phase(self):
+                return self.events[-1]
+
+            @phase.setter
+            def phase(self, phase):
+                self.events.append(phase)
+
+            def finish(self):
+                self.events.append('closed')
+
+        for fault in ['old_busy', 'child_dead', 'cannot_stop', 'healthy']:
+            with self.subTest(fault=fault):
+                progress = Recorder()
+                win = mock.Mock()
+                win.capture_old.return_value = [11]
+                child = FakeChild(stop_error=fault=='cannot_stop')
+                win.launch.return_value = child
+                if fault == 'old_busy':
+                    win.wait_old.side_effect = u.UpdateError('still running')
+                elif fault == 'healthy':
+                    win.launch.side_effect = lambda *a: (u._write_json(self.job['health'],
+                        {'token':self.job['token'], 'version':'2.10'}), child)[1]
+                else:
+                    child.stopped = True
+                with mock.patch.object(u, '_validate_job', return_value=self.job), \
+                        mock.patch.object(u, '_Windows', return_value=win), \
+                        mock.patch.object(u, '_wait_commit'), \
+                        mock.patch.object(u, 'HEALTH_STABLE_SECONDS', 0), \
+                        mock.patch.object(u, '_start_progress', return_value=progress):
+                    self.assertEqual(u.run_helper(self.job_path, show_progress=True), int(fault!='healthy'))
+                expected = {'old_busy':['error'], 'child_dead':['install','launch','restoring','restored'],
+                            'cannot_stop':['install','launch','error'], 'healthy':['install','launch','check','success']}
+                self.assertEqual(progress.events, ['prepare', *expected[fault], 'closed'])
+                win.close.assert_called_once_with(11)
+                Path(self.job['ready']).unlink()
+                self.target.write_bytes(b'old executable')
+
+    def test_progress_failure_does_not_affect_install(self):
+        import update_progress
+        with mock.patch.object(update_progress, 'Progress', side_effect=OSError('desktop unavailable')):
+            self.assertIsNone(u._start_progress(self.work))
+        with mock.patch.object(update_progress, 'Progress') as window:
+            (self.root / 'theme.json').write_text('{"name":"sage"}', encoding='utf-8')
+            u._start_progress(self.work)
+            self.assertTrue(window.call_args.args[0])
+            (self.root / 'theme.json').write_text('malformed', encoding='utf-8')
+            u._start_progress(self.work)
+            self.assertFalse(window.call_args.args[0])
+
+
     def test_health_marker_and_liveness(self):
         child = FakeChild()
         u._write_json(self.job['health'], {'token': self.job['token'], 'version': '2.10'})
