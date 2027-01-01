@@ -18,7 +18,7 @@ for (const result of ['success', 'server-error', 'network-error']) {
     const context = vm.createContext({ sessions, current: 'one', fetch: () => request,
       render: () => effects.push('render'), Status: { toast: () => effects.push('toast') },
       TermMgr: { reconnect: () => effects.push('terminal') },
-      SFTP: { open: () => effects.push('files') }, friendlyConnError: value => value });
+      RemoteFiles: { open: () => effects.push('files') }, friendlyConnError: value => value });
     vm.runInContext(source, context);
     const pending = context.reconnectSession('one');
     session.stopRequested = true;
@@ -39,7 +39,7 @@ for (const result of ['success', 'server-error', 'network-error']) {
     const context = vm.createContext({ sessions, current: null, fetch: () => request,
       render: () => effects.push('render'), Status: { toast: () => effects.push('toast') },
       TermMgr: { reconnect: () => effects.push('terminal') },
-      SFTP: { open: () => effects.push('files') }, friendlyConnError: value => value });
+      RemoteFiles: { open: () => effects.push('files') }, friendlyConnError: value => value });
     vm.runInContext(source, context);
     const pending = context.reconnectSession('one');
     assert.equal(session.status, 'connecting');

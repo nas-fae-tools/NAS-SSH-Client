@@ -45,7 +45,7 @@ const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PA
    await p.selectOption('#theme-select','dark');
    await p.waitForFunction(()=>!document.querySelector('#toasts .toast'));
    await renderDevice({model:'DH4300 Plus',fw_version:'1.22.1.0022',mcu_version:15,mcu_source:'dmesg',mcu_observed_at:'2026-12-06T10:03:11+08:00'});
-   await p.locator('#sftp-pane').screenshot({path:path.join(output,'mcu-v15.png')});
+   await p.locator('#files-pane').screenshot({path:path.join(output,'mcu-v15.png')});
   });
   await check('v13 offers independent card C, copies the pinned command, reports clipboard failures and clears on v15 refresh',async()=>{
    const expected=String.raw`cd /root/ && wget -c https\://gitee.com/wqt-nas/nas-fae-tools/raw/dd329b3cef8f89a0e7e90efb609aeeae30ca0f69/MCU_FW_VERSION_15.zip && unzip MCU_FW_VERSION_15.zip && cd MCU_upgrade_tool/ && sh mcu_upgrade.sh`;
@@ -62,7 +62,7 @@ const check=async(name,fn)=>{await fn();report.checks.push(name);console.log('PA
    assert.ok(c.y>=v.y+v.height && b.y>=c.y && b.x>=c.x && b.x+b.width<=c.x+c.width);
    assert.equal(await target.textContent(),'v15');
    assert.equal(await card.getByText('执行前请拔出硬盘',{exact:true}).count(),1);
-   await p.locator('#sftp-pane').screenshot({path:path.join(output,'mcu-v13-c.png')});
+   await p.locator('#files-pane').screenshot({path:path.join(output,'mcu-v13-c.png')});
    const beforeInputs=f.evidence.inputs.length;
    await p.evaluate(()=>{
     window.mcuTestClipboard=[];

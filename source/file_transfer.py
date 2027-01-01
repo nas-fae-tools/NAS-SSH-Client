@@ -7,7 +7,7 @@ import shlex
 import tempfile
 import uuid
 
-import asyncssh
+from folder_download import disk_call, download_selection
 
 
 CHUNK = 128 * 1024
@@ -33,76 +33,39 @@ def _check_size(expected, actual):
 
 
 class FileTransfers:
-    def _guard_transfer(self, cancel=None, *, shell=False):
-        token, conn, channel = self.tool_token, self.conn, self.sftp
+    @property
+    def file_sudo(self):
+        return self.auto_sudo and self.username != 'root' and bool(self.password)
+
+    def _file_command(self, script):
+        # The parent shell and sudo must both leave the login mount before any operation.
+        return 'cd / && ' + ('sudo -S -p "" -- ' if self.file_sudo else '') + 'bash -c ' + shlex.quote(script)
+
+    def _file_input(self):
+        return self.password + '\n' if self.file_sudo else ''
+
+    def _guard_transfer(self, cancel=None):
+        token, conn = self.tool_token, self.conn
         def check():
             if cancel is not None and cancel.is_set():
                 raise asyncio.CancelledError()
-            if self.tool_token != token or self.conn is not conn or (not shell and self.sftp is not channel):
+            if self.tool_token != token or self.conn is not conn:
                 raise ConnectionError('连接已改变，传输已停止')
         check()
-        if shell and (conn is None or not self.password):
-            raise RuntimeError('终端视图需要密码才能执行 sudo')
-        if not shell and channel is None:
-            raise RuntimeError('SFTP 未就绪')
+        if conn is None or self.light_mode:
+            raise RuntimeError('此会话未提供文件传输')
         return check
 
     async def upload(self, remotepath, reader, cancel_ev=None, *, size=None, progress=None):
         check = self._guard_transfer(cancel_ev)
-        channel = self.sftp
-        directory = posixpath.dirname(remotepath) or '/'
-        # A failed listing is not an empty directory. Never open the user's target for writing.
-        names = set(await channel.listdir(directory))
-        check()
-        tmp = _temporary(remotepath)
-        remote = await channel.open(tmp, 'xb')
-        published = False
-        try:
-            total = 0
-            try:
-                while True:
-                    check()
-                    data = await reader.read(CHUNK)
-                    check()
-                    if not data:
-                        break
-                    await remote.write(data)
-                    total += len(data)
-                    if progress:
-                        progress(total)
-            finally:
-                await remote.close()
-            _check_size(size, total)
-            _check_size(total, (await channel.stat(tmp)).size)
-            for _ in range(32):
-                check()
-                target = _target(remotepath, names)
-                try:
-                    # Standard SFTP rename, not posix_rename: never replace an existing path.
-                    await channel.rename(tmp, target)
-                    published = True
-                    return target, target != remotepath
-                except (asyncssh.SFTPFailure, asyncssh.SFTPFileAlreadyExists, FileExistsError):
-                    names = set(await channel.listdir(directory))
-                    if posixpath.basename(target) not in names:
-                        raise
-            raise IOError('同名冲突过多，请重试')
-        finally:
-            if not published:
-                with contextlib.suppress(Exception):
-                    await channel.remove(tmp)
-
-    async def shell_upload(self, remotepath, reader, cancel_ev=None, *, size=None, progress=None):
-        check = self._guard_transfer(cancel_ev, shell=True)
-        conn, password = self.conn, self.password
+        conn, prelude = self.conn, self._file_input()
         tmp = _temporary(remotepath)
         q = shlex.quote
         directory = posixpath.dirname(remotepath) or '/'
         marker = uuid.uuid4().hex
 
         async def run(script):
-            result = await conn.run('sudo -S -p "" -- bash -c ' + q(script),
-                                    input=password + '\n', check=False, timeout=30)
+            result = await conn.run(self._file_command(script), input=prelude, check=False, timeout=30)
             if result.returncode:
                 raise IOError(result.stderr.strip() or '远程文件操作失败')
             return result.stdout
@@ -125,13 +88,13 @@ wait "$writer"
 exec 3>&-
 stat -c %s -- "$tmp"
 trap - EXIT'''
-        command = 'sudo -S -p "" -- bash -c ' + q(script)
-        names = set((await run('find ' + q(directory) + " -maxdepth 1 -mindepth 1 -printf '%f\\0'")).split('\0'))
+        command = self._file_command(script)
+        names = set((await run('find -H ' + q(directory) + " -maxdepth 1 -mindepth 1 -printf '%f\\0'")).split('\0'))
         check()
         owned = False
         try:
             async with conn.create_process(command, encoding=None) as proc:
-                proc.stdin.write((password + '\n' + marker + '\n').encode())
+                proc.stdin.write((prelude + marker + '\n').encode())
                 if await asyncio.wait_for(proc.stdout.readline(), 30) != b'READY\n':
                     raise IOError('无法创建远程临时文件')
                 owned = True
@@ -183,8 +146,8 @@ trap - EXIT'''
                 with contextlib.suppress(Exception):
                     await run('rm -f -- ' + q(tmp))
 
-    async def _read_file(self, path, write, shell):
-        check = self._guard_transfer(shell=shell)
+    async def _read_file(self, path, write):
+        check = self._guard_transfer()
         total = 0
 
         async def consume(stream):
@@ -197,42 +160,27 @@ trap - EXIT'''
                 await write(chunk)
                 total += len(chunk)
 
-        if shell:
-            script = 'set -e; file=' + shlex.quote(path) + '; test -f "$file"; stat -Lc %s -- "$file"; cat -- "$file"'
-            command = 'sudo -S -p "" -- bash -c ' + shlex.quote(script)
-            async with self.conn.create_process(command, encoding=None) as proc:
-                proc.stdin.write((self.password + '\n').encode())
-                proc.stdin.write_eof()
-                header = await asyncio.wait_for(proc.stdout.readline(), 30)
-                if not header.strip().isdigit():
-                    raise IOError('无法读取远端文件，请检查文件类型和权限')
-                expected = int(header)
-                await consume(proc.stdout)
-                await asyncio.wait_for(proc.wait_closed(), 30)
-                if proc.returncode:
-                    raise IOError('远端文件读取失败')
-        else:
-            remote = await self.sftp.open(path, 'rb')
-            try:
-                expected = (await remote.stat()).size
-                await consume(remote)
-            finally:
-                await remote.close()
+        script = 'set -e; file=' + shlex.quote(path) + '; test -f "$file"; stat -Lc %s -- "$file"; cat -- "$file"'
+        command = self._file_command(script)
+        async with self.conn.create_process(command, encoding=None) as proc:
+            if self.file_sudo:
+                proc.stdin.write(self._file_input().encode())
+            proc.stdin.write_eof()
+            header = await asyncio.wait_for(proc.stdout.readline(), 30)
+            if not header.strip().isdigit():
+                raise IOError('无法读取远端文件，请检查文件类型和权限')
+            expected = int(header)
+            await consume(proc.stdout)
+            await asyncio.wait_for(proc.wait_closed(), 30)
+            if proc.returncode:
+                raise IOError('远端文件读取失败')
         check()
         _check_size(expected, total)
         return total
 
-    async def _save_file(self, path, destination, shell, *, cancel_ev=None, progress=None):
-        check = self._guard_transfer(cancel_ev, shell=shell)
+    async def _save_file(self, path, destination, *, cancel_ev=None, progress=None):
+        check = self._guard_transfer(cancel_ev)
 
-        async def disk_call(fn, *args):
-            # Never close/unlink a staging file while a cancelled write still owns it.
-            task = asyncio.create_task(asyncio.to_thread(fn, *args))
-            try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                await asyncio.gather(task, return_exceptions=True)
-                raise
         directory = os.path.dirname(os.path.abspath(destination))
         output = tempfile.NamedTemporaryFile(dir=directory, prefix='.nssh-', suffix='.part', delete=False)
         tmp = output.name
@@ -246,7 +194,7 @@ trap - EXIT'''
                     check()
                     if progress:
                         progress(written)
-                total = await self._read_file(path, write, shell)
+                total = await self._read_file(path, write)
                 _check_size(total, written)
                 check()
                 await disk_call(stream.flush)
@@ -258,14 +206,11 @@ trap - EXIT'''
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
 
-    async def download_to_local(self, remotepath, localpath, **options):
-        return await self._save_file(remotepath, localpath, False, **options)
+    async def download_selection(self, base, items, destination, **options):
+        return await download_selection(self, base, items, destination, **options)
 
-    async def shell_download_to_local(self, remotepath, localpath, **options):
-        return await self._save_file(remotepath, localpath, True, **options)
+    async def download_to_local(self, remotepath, localpath, **options):
+        return await self._save_file(remotepath, localpath, **options)
 
     async def download(self, remotepath, resp):
-        return await self._read_file(remotepath, resp.write, False)
-
-    async def shell_download(self, remotepath, resp):
-        return await self._read_file(remotepath, resp.write, True)
+        return await self._read_file(remotepath, resp.write)

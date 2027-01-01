@@ -1437,7 +1437,7 @@ const Tool = (() => {
           <button class="btn" id="wake-older">下一页</button><button class="btn" id="wake-last">末页</button>
           <form id="wake-jump"><input id="wake-page" type="number" aria-label="跳到第几页" min="1" step="1" required><button class="btn" type="submit">跳转</button></form>
         </nav></footer>`;
-    document.getElementById('sftp-pane').append(dialog);
+    document.getElementById('files-pane').append(dialog);
     const $=sel=>dialog.querySelector(sel), source=$('#wake-source'), list=$('.wake-list'), filter=$('#wake-filter'), search=$('#wake-search');
     $('#wake-device').textContent=`${meta(s).name||meta(s).host||s} · ${d.arch} · ${wakeSize(d.total)}`;
     const current=()=>w.dialog===dialog&&dialog.open&&view===w.view&&wakeVisible(s,st)&&meta(s).status==='connected';

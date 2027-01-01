@@ -19,8 +19,8 @@
 
   // ---------- 界面百分比设置 ----------
   const FONT_BASE = 12;
-  const DEFAULTS_PCT = { sidebar: 18, sftp: 26, font: 108 };
-  const UI_RANGES = { sidebar: [10, 45], sftp: [15, 60], font: [50, 300] };
+  const DEFAULTS_PCT = { sidebar: 18, files: 26, font: 108 };
+  const UI_RANGES = { sidebar: [10, 45], files: [15, 60], font: [50, 300] };
   let uiPctTemp = { ...DEFAULTS_PCT };
   // v1.81：UI 百分比的内存真值——data-settings 只在页面加载时注入一次，
   // 拖拽分栏后若只写后端文件，窗口 resize 时 readUiSettings() 会重新解析到
@@ -64,8 +64,8 @@
     if (uiPctCache) return { ...uiPctCache };
     const s = readAppSettings();
     const up = s.ui_pct;
-    if (up && typeof up.sidebar === "number" && typeof up.sftp === "number" && typeof up.font === "number") {
-      uiPctCache = { sidebar: up.sidebar, sftp: up.sftp, font: up.font };
+    if (up && typeof up.sidebar === "number" && typeof up.files === "number" && typeof up.font === "number") {
+      uiPctCache = { sidebar: up.sidebar, files: up.files, font: up.font };
       return { ...uiPctCache };
     }
     uiPctCache = { ...DEFAULTS_PCT };
@@ -75,18 +75,18 @@
   function pctToPixels(opts) {
     const winW = window.innerWidth || 1180;
     const sidebarPx = Math.max(180, Math.min(Math.round(winW * 0.45), Math.round(winW * opts.sidebar / 100)));
-    const sftpPx = Math.max(220, Math.min(Math.round(winW * 0.6), Math.round(winW * opts.sftp / 100)));
+    const filesPx = Math.max(220, Math.min(Math.round(winW * 0.6), Math.round(winW * opts.files / 100)));
     const fontPx = Math.max(8, Math.min(32, Math.round(FONT_BASE * opts.font / 100)));
-    return { sidebar: sidebarPx, sftp: sftpPx, font: fontPx };
+    return { sidebar: sidebarPx, files: filesPx, font: fontPx };
   }
 
-  function writeUiPctFromPixels(sidebarPx, sftpPx) {
+  function writeUiPctFromPixels(sidebarPx, filesPx) {
     try {
       const winW = window.innerWidth || 1180;
       const cur = readUiSettings();
       const next = {
         sidebar: sidebarPx > 0 ? Math.max(UI_RANGES.sidebar[0], Math.min(UI_RANGES.sidebar[1], Math.round(sidebarPx / winW * 100))) : cur.sidebar,
-        sftp: sftpPx > 0 ? Math.max(UI_RANGES.sftp[0], Math.min(UI_RANGES.sftp[1], Math.round(sftpPx / winW * 100))) : cur.sftp,
+        files: filesPx > 0 ? Math.max(UI_RANGES.files[0], Math.min(UI_RANGES.files[1], Math.round(filesPx / winW * 100))) : cur.files,
         font: cur.font,
       };
       uiPctCache = next;        // v1.81：同步内存真值
@@ -97,9 +97,9 @@
 
   function applyPanelWidths(px) {
     const sidebar = document.querySelector(".sidebar");
-    const sftpPane = document.getElementById("sftp-pane");
+    const filesPane = document.getElementById("files-pane");
     if (sidebar) sidebar.style.width = px.sidebar + "px";
-    if (sftpPane) sftpPane.style.width = px.sftp + "px";
+    if (filesPane) filesPane.style.width = px.files + "px";
   }
 
   function applyUiSettings(opts) {
@@ -178,7 +178,6 @@
     if (!session || session.stopRequested || !data || data.sid !== sid) return;
     Object.assign(session, data);
     invalidatePanels(sid);
-    session.sftpStopped = false;
     Tool.onReconnect(sid);
     if (sid === current) {
       window.BackgroundTasks?.onSessionChange();
@@ -271,15 +270,15 @@
           x.classList.toggle("active", x === t);
           x.setAttribute("aria-pressed", String(x === t));
         });
-        document.getElementById("body-sftp").hidden = target !== "sftp";
+        document.getElementById("body-files").hidden = target !== "files";
         document.getElementById("body-device").hidden = target !== "device";
         document.getElementById("body-tool").hidden = target !== "tool";
         if (index !== previousIndex) Tool.paneChanged();
-        if (target === 'sftp' && current) bindFiles(current);
+        if (target === 'files' && current) bindFiles(current);
         const panel = document.getElementById("body-" + target);
         if (index !== previousIndex && !reducedMotion.matches && panel.animate) {
           // Animate opacity only on the real panel: preserve scroll/selection and avoid
-          // transforming the SFTP pane's fixed-position context menus or drop targets.
+          // transforming the files pane's fixed-position context menus or drop targets.
           panelAnimation = panel.animate([{ opacity: .45 }, { opacity: 1 }], {
             duration: 180, easing: "cubic-bezier(.2, .75, .2, 1)"
           });
@@ -307,7 +306,7 @@
   // 面板拖拽拉伸 + 记忆宽度（以窗口百分比保存，缩放后自动适配）
   (function initResizers() {
     const resizer = document.getElementById("pane-resizer");
-    const sftpPane = document.getElementById("sftp-pane");
+    const filesPane = document.getElementById("files-pane");
     const sidebarResizer = document.getElementById("sidebar-resizer");
     const sidebar = document.querySelector(".sidebar");
     applyUiSettings();
@@ -316,7 +315,7 @@
     resizer.addEventListener("mousedown", (e) => {
       rDragging = true;
       rStartX = e.clientX;
-      rStartW = sftpPane.offsetWidth;
+      rStartW = filesPane.offsetWidth;
       resizer.classList.add("dragging");
       document.body.style.userSelect = "none";
       e.preventDefault();
@@ -334,11 +333,11 @@
 
     window.addEventListener("mousemove", (e) => {
       if (rDragging) {
-        const delta = rStartX - e.clientX; // 向左拖动为负，sftp 变窄
+        const delta = rStartX - e.clientX; // 向左拖动为负，files 变窄
         let w = rStartW + delta;
         if (w < 220) w = 220;
         if (w > window.innerWidth * 0.6) w = window.innerWidth * 0.6;
-        sftpPane.style.width = w + "px";
+        filesPane.style.width = w + "px";
         try { TermMgr.refitAll(); } catch (e) {}
       }
       if (lDragging) {
@@ -355,12 +354,12 @@
       if (rDragging) {
         rDragging = false;
         resizer.classList.remove("dragging");
-        try { writeUiPctFromPixels(sidebar.offsetWidth, sftpPane.offsetWidth); } catch (e) {}
+        try { writeUiPctFromPixels(sidebar.offsetWidth, filesPane.offsetWidth); } catch (e) {}
       }
       if (lDragging) {
         lDragging = false;
         sidebarResizer.classList.remove("dragging");
-        try { writeUiPctFromPixels(sidebar.offsetWidth, sftpPane.offsetWidth); } catch (e) {}
+        try { writeUiPctFromPixels(sidebar.offsetWidth, filesPane.offsetWidth); } catch (e) {}
       }
       if (wasDragging) {
         document.body.style.userSelect = "";
@@ -445,27 +444,6 @@
       // v1.80：连接已定，立即关掉「连接中」过程提示，避免与「已连接」堆叠
       Status.dismiss("连接中");
       Status.toast("已连接", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
-      // SFTP 子系统不可用时，提示用户文件面板会自动走终端视图（v1.45：轻量连接本就不建 SFTP，不提示）
-      if (j.data.sftpAvailable === false && !j.data.lightMode) {
-        if (j.data.sftpAuto === false) {
-          // v1.70：设置关闭了 SFTP 默认连接（非设备不支持），提示手动连接入口
-          // v1.83：只提示「SFTP 未连接」，正文去掉，轻提示小号
-          Status.toast(
-            "SFTP 未连接",
-            "",
-            "info",
-            4000,
-            { compact: true }
-          );
-        } else {
-          Status.toast(
-            "SFTP 不可用",
-            "该设备未提供 SFTP 子系统，文件浏览/传输已自动切换为「终端视图」（需密码）。终端可正常使用。",
-            "warn",
-            10000
-          );
-        }
-      }
       // 若正在编辑已保存连接，直接更新该条记录，不再弹窗询问
       if (editingKey) {
         const idx = savedConns.findIndex((x) => `${x.host}:${x.port}:${x.username}` === editingKey);
@@ -1105,7 +1083,7 @@
         // 成功：后端已沿用旧 sid 替换会话对象，前端同步内存并重连终端与面板
         if (sessions[sid] !== owner || owner.actionVersion !== revision) return;
         const changed = ['host','port','username'].some(k => owner[k] !== j.data[k]);
-        sessions[sid] = { ...owner, ...j.data, stopRequested:false, sftpStopped:false };
+        sessions[sid] = { ...owner, ...j.data, stopRequested:false };
         invalidatePanels(sid);
         if (changed) {
           Tool.drop(sid);
@@ -1132,7 +1110,7 @@
 
   let current = null;
   function invalidatePanels(sid) {
-    SFTP.drop(sid);
+    RemoteFiles.drop(sid);
     DeviceInfo.drop(sid);
     delete smartCache[sid]; delete servicesCache[sid];
     if (sid === current) resetChecks();
@@ -1157,81 +1135,27 @@
     try { smartOnSessionChange(); } catch (e) {}
   }
 
+  // 供快照标签关闭后恢复真实会话。
+  window.__selectSessionExternal = selectSession;
+
   function bindFiles(sid) {
     const s = sessions[sid];
     if (!s || sid !== current) return;
     if (s.stopRequested || s.status === 'closed' || s.status === 'error') {
-      SFTP.setSid(null);
+      RemoteFiles.setSid(null);
       return;
     }
-    // v1.45：轻量连接会话未建立 SFTP 通道，文件面板直接置为不可用状态，
-    // 不发起列目录请求（否则会触发「SFTP 不可用/错误」toast）
     if (s && s.lightMode) {
-      SFTP.setSid(null);
-      const ltList = document.getElementById("sftp-list");
-      const ltPath = document.getElementById("sftp-path");
-      const ltFoot = document.getElementById("sftp-foot");
-      if (ltList) ltList.innerHTML = '<div class="sftp-empty">轻量连接（仅终端）：此会话未建立 SFTP 通道，不支持文件浏览 / 传输。</div>';
+      RemoteFiles.setSid(null);
+      const ltList = document.getElementById("files-list");
+      const ltPath = document.getElementById("files-path");
+      const ltFoot = document.getElementById("files-foot");
+      if (ltList) ltList.innerHTML = '<div class="files-empty">轻量连接（仅终端）：不支持文件浏览 / 传输。</div>';
       if (ltPath) ltPath.value = "";
       if (ltFoot) ltFoot.textContent = "轻量连接（仅终端）";
-    } else if (s.sftpStopped || (s.sftpAvailable === false && s.sftpAuto === false)) {
-      // v1.70：设置里关闭了「SFTP 默认连接」的新会话——文件面板置为未连接态，
-      // 提供「连接 SFTP」手动入口；不发起列目录请求（后端 SFTP 通道未建立会报错）。
-      renderSftpNotConnected(sid);
     } else {
-      // v1.48：root 直登会话默认普通 SFTP 视图（终端视图 find -printf 旧系统 BusyBox 不支持）
-      SFTP.open(sid, { defaultShellView: !(s.username === "root") });
+      RemoteFiles.open(sid);
     }
-  }
-  window.addEventListener('sftpstopped', ({detail:{sid,token}}) => {
-    const s = sessions[sid];
-    if (!s || (s.toolToken || '') !== token) return;
-    s.sftpAvailable = false; s.sftpStopped = true;
-    bindFiles(sid);
-  });
-  // v2.22：供快照标签关闭后恢复真实会话
-  window.__selectSessionExternal = selectSession;
-
-  // v1.70：文件面板「SFTP 未连接」态（设置关闭了默认连接的新会话）
-  function renderSftpNotConnected(sid) {
-    SFTP.setSid(null);
-    const s = sessions[sid];
-    const ltList = document.getElementById("sftp-list");
-    const ltPath = document.getElementById("sftp-path");
-    const ltFoot = document.getElementById("sftp-foot");
-    if (ltList) {
-      ltList.innerHTML =
-        '<div class="sftp-empty">SFTP 未连接</div>'
-        + '<div class="sftp-empty"><button class="btn btn-sm" id="sftp-manual-connect">🔌 连接 SFTP</button></div>';
-      const btn = document.getElementById("sftp-manual-connect");
-      if (btn) btn.addEventListener("click", () => manualConnectSftp(sid));
-    }
-    if (ltPath) ltPath.value = "";
-    if (ltFoot) ltFoot.textContent = "SFTP 未连接" + (s ? ` — ${s.name}` : "");
-  }
-
-  // v1.70：手动为当前会话建立 SFTP 通道（后端 POST /api/sessions/{sid}/sftp-enable）
-  async function manualConnectSftp(sid) {
-    const owner = sessions[sid], token = owner?.toolToken;
-    if (!owner || owner.enabling || current !== sid) return;
-    const valid = () => sessions[sid] === owner && owner.toolToken === token && !owner.stopRequested;
-    owner.enabling = true;
-    const footEl = document.getElementById("sftp-foot");
-    if (footEl) footEl.textContent = "SFTP 连接中…";
-    try {
-      const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/sftp-enable?token=${encodeURIComponent(token || '')}`, {method:'POST'});
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.message);
-      if (!valid()) return;
-      owner.sftpAvailable = true; owner.sftpStopped = false;
-      if (current !== sid) return;
-      bindFiles(sid);
-      Status.toast("SFTP 已连接", "文件传输面板已就绪", "ok");
-    } catch (e) {
-      if (!valid() || current !== sid) return;
-      if (footEl) footEl.textContent = "SFTP 连接失败：" + e.message;
-      Status.toast("SFTP 连接失败", e.message, "err");
-    } finally { owner.enabling = false; }
   }
 
   async function sessionActionRequest(url, method) {
@@ -1257,9 +1181,9 @@
     s.actionVersion = (s.actionVersion || 0) + 1;
     s.status = "closed";
     TermMgr.stop(sid);
-    SFTP.drop(sid);
+    RemoteFiles.drop(sid);
     Tool.pause(sid);
-    if (current === sid) { SFTP.setSid(null); resetChecks(); }
+    if (current === sid) { RemoteFiles.setSid(null); resetChecks(); }
     try { DeviceInfo.cancelRefresh(sid); } catch (e) {}
     if (sid === current) { try { DeviceInfo.setSessionStatus("closed", sid); } catch (e) {} }
     render();
@@ -1294,11 +1218,7 @@
       if (sessions[sid] !== s || s.actionVersion !== actionVersion) return;
       if (!j.ok) throw new Error(j.message);
       applyReconnectedSession(sid, j.data);
-      // v1.70：重连后以后端实际状态为准（重连会重新按会话创建时的 sftp_auto 快照决定是否建 SFTP 通道）
-      if (typeof j.data.sftpAvailable === "boolean") sessions[sid].sftpAvailable = j.data.sftpAvailable;
-      if (typeof j.data.sftpAuto === "boolean") sessions[sid].sftpAuto = j.data.sftpAuto;
       TermMgr.reconnect(sid);
-      // v1.48：轻量连接不触发文件面板；v1.70：关闭默认连接的会话重连后仍为未连接态；root 直登默认普通 SFTP 视图
       bindFiles(sid);
       if (sid === current) { try { DeviceInfo.setSessionStatus(j.data.status, sid); } catch (e) {} }
       render();
@@ -1336,7 +1256,7 @@
     current = window.__currentSid = null;
     window.BackgroundTasks?.onSessionChange();
     render(); document.getElementById('term-title').textContent = '终端';
-    SFTP.setSid(null); DeviceInfo.setSid(null,'closed');
+    RemoteFiles.setSid(null); DeviceInfo.setSid(null,'closed');
   }
 
   function escapeHtml(s) {
@@ -1657,27 +1577,6 @@
       // v1.80：连接已定，立即关掉「连接中」过程提示，避免与「已连接」堆叠
       Status.dismiss("连接中");
       Status.toast("已连接", `${j.data.name} (${j.data.host}:${j.data.port})`, "ok");
-      // SFTP 子系统不可用时，提示用户文件面板会自动走终端视图（v1.45：轻量连接本就不建 SFTP，不提示）
-      if (j.data.sftpAvailable === false && !j.data.lightMode) {
-        if (j.data.sftpAuto === false) {
-          // v1.70：设置关闭了 SFTP 默认连接（非设备不支持），提示手动连接入口
-          // v1.83：只提示「SFTP 未连接」，正文去掉，轻提示小号
-          Status.toast(
-            "SFTP 未连接",
-            "",
-            "info",
-            4000,
-            { compact: true }
-          );
-        } else {
-          Status.toast(
-            "SFTP 不可用",
-            "该设备未提供 SFTP 子系统，文件浏览/传输已自动切换为「终端视图」（需密码）。终端可正常使用。",
-            "warn",
-            10000
-          );
-        }
-      }
     } catch (e) {
       // 连接失败：把保存的配置回填到新建连接弹窗，方便用户修改 IP/端口/账号密码后重连
       const displayMsg = friendlyConnError(e.message);
@@ -2261,10 +2160,10 @@
   function renderPctDisplays() {
     for (const control of settingsModal.querySelectorAll('.pct-control')) control.querySelector('input').value = uiPctTemp[control.dataset.target];
     const sample = settingsModal.querySelector('.layout-preview');
-    sample.style.gridTemplateColumns = `${uiPctTemp.sidebar}fr ${Math.max(1,100-uiPctTemp.sidebar-uiPctTemp.sftp)}fr ${uiPctTemp.sftp}fr`;
+    sample.style.gridTemplateColumns = `${uiPctTemp.sidebar}fr ${Math.max(1,100-uiPctTemp.sidebar-uiPctTemp.files)}fr ${uiPctTemp.files}fr`;
     sample.querySelector('code').style.fontSize = 13*uiPctTemp.font/100+'px';
     document.getElementById("setting-sidebar-pct").textContent = uiPctTemp.sidebar + "%";
-    document.getElementById("setting-sftp-pct").textContent = uiPctTemp.sftp + "%";
+    document.getElementById("setting-files-pct").textContent = uiPctTemp.files + "%";
     document.getElementById("setting-font-pct").textContent = uiPctTemp.font + "%";
   }
 
@@ -2276,8 +2175,6 @@
     document.getElementById("scrollback-value").textContent = appliedScrollback + " 行";
     const cd = document.getElementById("set-confirm-delete");
     if (cd) cd.checked = confirmDelete !== false;
-    const sa = document.getElementById("set-sftp-auto");
-    if (sa) sa.checked = sftpAutoConnect;
     document.getElementById("set-update-auto").checked = readAppSettings().auto_update_check !== false;
     settingsModal.classList.add("show");
     refreshUpdateStatus();
@@ -2306,10 +2203,6 @@
     const cd = document.getElementById("set-confirm-delete");
     confirmDelete = !!(cd && cd.checked);
     saveUiState({ confirm_delete: confirmDelete });
-    // v1.70：SFTP 默认连接开关持久化（后端在新会话创建时读取该值快照）
-    const sa = document.getElementById("set-sftp-auto");
-    sftpAutoConnect = !!(sa && sa.checked);
-    saveUiState({ sftp_auto_connect: sftpAutoConnect });
     saveUiState({ auto_update_check: document.getElementById("set-update-auto").checked });
     applyUiSettings(uiPctTemp);
     closeSettingsModal();
@@ -2318,7 +2211,7 @@
   document.getElementById("settings-reset").addEventListener("click", () => {
     uiPctTemp = { ...DEFAULTS_PCT };
     renderPctDisplays();
-    for (const id of ['set-confirm-delete','set-sftp-auto','set-update-auto']) document.getElementById(id).checked=true;
+    for (const id of ['set-confirm-delete','set-update-auto']) document.getElementById(id).checked=true;
     document.getElementById('scrollback-range').value='5000';
     document.getElementById('scrollback-value').textContent='5000 行';
     Status.toast('已载入默认值','点击应用后生效','info');
@@ -2839,7 +2732,6 @@
   // 删除已保存连接：二次确认弹窗（不使用顶部 toast）
   let pendingDelConn = null;
   let confirmDelete = true; // 删除二次确认开关，默认开启；可在「设置」中关闭
-  let sftpAutoConnect = true; // v1.70：SFTP 默认连接开关，默认开启；可在「设置」中关闭（仅对新连接生效）
   function openDelModal(c) {
     if (confirmDelete === false) {
       // 关闭提醒：直接删除，不弹窗
@@ -3078,7 +2970,7 @@
       return;
     }
     const warning = "更新将断开所有 SSH 会话并重启客户端，连接配置和主题会保留。\n" +
-      "SFTP 传输、快照还原与清理、已知 BTRFS 任务未安全结束时不会更新。\n" +
+      "文件传输、快照还原与清理、已知 BTRFS 任务未安全结束时不会更新。\n" +
       "手动终端命令无法追踪，请确认已经安全完成。更新不会取消或自动重跑 NAS 命令。\n\n是否继续？";
     let confirmed = false;
     if (window.pywebview && window.pywebview.api && window.pywebview.api.confirm_update) {
@@ -3114,9 +3006,6 @@
     savedConns = await loadSaved();
     renderSaved();
     confirmDelete = readAppSettings().confirm_delete !== false;
-    // v1.70：SFTP 默认连接开关（全局，默认开启）。新建连接时随 /api/sessions 请求
-    // 由后端读取 SETTINGS 快照到会话；此变量仅用于设置面板回显与提示文案。
-    sftpAutoConnect = readAppSettings().sftp_auto_connect !== false;
     applyUiSettings();
     initTheme();
     initTitlebar();

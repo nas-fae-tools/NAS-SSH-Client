@@ -60,7 +60,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
 
         async def create_process(cmd, **options):
             self.assertNotIn('fixture-password', cmd)
-            self.assertIn('sudo -S', cmd)
+            self.assertTrue(cmd.startswith('cd / && sudo -S '))
             self.assertNotIn('sftp', cmd)
             self.assertIsNone(options['encoding'])
             self.assertTrue(options['input'].startswith(b'fixture-password\n'))
@@ -70,8 +70,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
             return chan
 
         self.session = SimpleNamespace(name='测试/设备', status='connected', tool_token='current',
-            password='fixture-password', conn=SimpleNamespace(create_process=create_process),
-            sftp=None, sftp_available=False, sftp_auto=False)
+            password='fixture-password', conn=SimpleNamespace(create_process=create_process))
 
         def pick(name):
             self.names.append(name)
@@ -98,7 +97,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(c.closed and c.waited for c in self.channels))
         self.assertFalse(list(self.root.glob('*.part')))
 
-    async def test_pinned_sizes_progress_and_unchanged_sftp(self):
+    async def test_pinned_sizes_progress_and_independent_ssh_channels(self):
         original = os.urandom(700001)
         self.plain.write_bytes(original)
         self.evidence.write_bytes('原始记录\n'.encode())
@@ -110,9 +109,7 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
                         f.write(b'next export only')
                 return super().write(data)
         self.data = b'Could not chdir to home directory /home/test: Permission denied\n' + self.frame(AppendDuringTransfer())
-        for sftp in (None, object()):
-            self.session.sftp = sftp
-            self.session.sftp_available = sftp is not None
+        for _ in range(2):
             rows = await self.run_export()
             self.assertTrue(rows[-1]['ok'])
             self.assertEqual(rows[-1]['count'], 2)
@@ -120,9 +117,6 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(steps, sorted(steps))
             self.assertEqual(steps[0], 0)
             self.assertEqual(steps[-1], rows[-1]['total'])
-            self.assertIs(self.session.sftp, sftp)
-            self.assertEqual(self.session.sftp_available, sftp is not None)
-            self.assertFalse(self.session.sftp_auto)
             with zipfile.ZipFile(self.dest) as archive:
                 self.assertEqual(archive.namelist(), ['wake.log', 'evidence.jsonl'])
                 self.assertEqual(archive.read('wake.log'), original)

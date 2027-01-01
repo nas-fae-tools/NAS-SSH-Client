@@ -37,13 +37,13 @@ const success = name => { report.checks.push(name); console.log('PASS', name); }
     await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2, {steps: 8});
     if (!hold) await p.mouse.up();
   };
-  const width = w => p.locator('#sftp-pane').evaluate((el, w) => {
+  const width = w => p.locator('#files-pane').evaluate((el, w) => {
     el.style.cssText = `width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`;
   }, w);
   const shot = async theme => {
     await p.mouse.move(10,10);
     await p.evaluate(t => {document.documentElement.dataset.theme = t; document.activeElement.blur();}, theme);
-    const pane = await p.locator('#sftp-pane').boundingBox(), list = await p.locator('.tool-modules').boundingBox();
+    const pane = await p.locator('#files-pane').boundingBox(), list = await p.locator('.tool-modules').boundingBox();
     await p.screenshot({path: path.join(output,`tools-order-${theme}.png`), animations: 'disabled',
       clip: {...pane, height: list.y + list.height - pane.y + 18}});
   };

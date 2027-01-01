@@ -37,7 +37,7 @@ const initialSaved = [
   { name: '备份 NAS', host: '192.0.2.38', port: 22, username: 'root', autoSudo: false },
 ];
 const initialSessions = initialSaved.map((value, index) => ({ ...value,
-  sid: index ? 'fixture-b' : 'fixture-a', status: 'connected', sftpAvailable: true, sftpAuto: true,
+  sid: index ? 'fixture-b' : 'fixture-a', status: 'connected',
 }));
 const deviceFor = sid => ({ sn: `UI-${sid}`, model: sid === 'fixture-b' ? 'DXP6800 Pro' : 'DXP8800 Plus',
   name: sid === 'fixture-b' ? '备份 NAS' : '工作 NAS', uname: 'Linux 6.1.0', fw_version: '1.20.0',
@@ -69,8 +69,8 @@ async function fixture(options = {}) {
     for (let index = 0; index < 8; index++) sessions.push({ ...initialSessions[1], sid: 'fixture-extra-' + index,
       name: '额外终端会话 ' + (index + 1) });
   }
-  const settings = { ui_pct: { sidebar: 18, sftp: options.previewDefaults ? 26 : 24, font: 108 }, confirm_delete: true,
-    sftp_auto_connect: true, auto_update_check: true, tool_order: options.toolOrder };
+  const settings = { ui_pct: { sidebar: 18, files: options.previewDefaults ? 26 : 24, font: 108 }, confirm_delete: true,
+    auto_update_check: true, tool_order: options.toolOrder };
   let nextSession = 1;
   let failConnect = false;
   let deviceOverrides = {};
@@ -184,7 +184,7 @@ async function fixture(options = {}) {
             resolve();
           }));
         }
-        case 'GET /api/sftp/list': return fulfill({ path: url.searchParams.get('path'), items: entriesFor(url.searchParams.get('path')) });
+        case 'GET /api/files/list': return fulfill({ path: url.searchParams.get('path'), items: entriesFor(url.searchParams.get('path')) });
         case 'GET /api/services': return fulfill({ services: [], notes: [] });
         case 'GET /api/smart': return fulfill({ disks: [], notes: ['隔离测试没有真实磁盘'] });
         // v2.22: 会话记录列表（tab 打开时轮询），隔离环境返回空集
@@ -215,20 +215,20 @@ async function fixture(options = {}) {
           if (failConnect) { const message = failConnect; failConnect = false; return route.fulfill({ json: { ok: false, message } }); }
           const session = { ...entry.body, sid: 'fixture-new-' + nextSession++,
             name: entry.body.name || `${entry.body.username}@${entry.body.host}`, port: Number(entry.body.port),
-            status: 'connected', lightMode: !!entry.body.light, sftpAvailable: !entry.body.light, sftpAuto: true };
+            status: 'connected', lightMode: !!entry.body.light };
           sessions.push(session); return fulfill(clone(session));
         }
-        case 'POST /api/sftp/mkdir': return fulfill({});
-        case 'POST /api/sftp/upload/begin': return fulfill({ upload_id: 'fixture-upload-' + ++uploadNumber });
-        case 'GET /api/sftp/upload/progress': return fulfill({ written: 6 });
-        case 'POST /api/sftp/upload':
+        case 'POST /api/files/mkdir': return fulfill({});
+        case 'POST /api/files/upload/begin': return fulfill({ upload_id: 'fixture-upload-' + ++uploadNumber });
+        case 'GET /api/files/upload/progress': return fulfill({ written: 6 });
+        case 'POST /api/files/upload':
           return new Promise(resolve => heldUploads.push(async () => {
             try { await fulfill({ cancelled: true }); } catch (_) { /* XHR abort is expected. */ }
             resolve();
           }));
-        case 'POST /api/sftp/upload/cancel': await releaseUploads(); return fulfill({ cancelled: true });
+        case 'POST /api/files/upload/cancel': await releaseUploads(); return fulfill({ cancelled: true });
       }
-      const sessionRoute = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(stop|reconnect|sftp-enable|sftp-stop|conn-info|edit-info))?$/);
+      const sessionRoute = url.pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(stop|reconnect|conn-info|edit-info))?$/);
       if (sessionRoute) {
         const session = sessions.find(value => value.sid === decodeURIComponent(sessionRoute[1]));
         assert.ok(session, 'Session action must address an existing session');
@@ -238,8 +238,6 @@ async function fixture(options = {}) {
           if (sessionRoute[2] === 'edit-info') Object.assign(session, entry.body);
           if (sessionRoute[2] === 'stop') session.status = 'closed';
           if (sessionRoute[2] === 'reconnect') session.status = 'connected';
-          if (sessionRoute[2] === 'sftp-enable') session.sftpAvailable = true;
-          if (sessionRoute[2] === 'sftp-stop') session.sftpAvailable = false;
           return fulfill(clone(session));
         }
       }
@@ -294,7 +292,7 @@ const sessionTab = async (page, sid) => {
 };
 const readSizes = page => page.evaluate(() => ({
   sidebar: document.getElementById('sidebar').getBoundingClientRect().width,
-  details: document.getElementById('sftp-pane').getBoundingClientRect().width,
+  details: document.getElementById('files-pane').getBoundingClientRect().width,
   font: getComputedStyle(Array.from(document.querySelectorAll('#term-host .xterm-rows'))
     .find(el => el.offsetWidth)).fontSize,
 }));
@@ -568,11 +566,11 @@ async function main() {
       const originalCols = terminalCols(evidence);
       await page.click('#btn-toggle-details');
       assert.equal(await page.getAttribute('#btn-toggle-details', 'aria-expanded'), 'false');
-      await hidden(page, '#sftp-pane');
+      await hidden(page, '#files-pane');
       assert.ok((await page.locator('#terminal-pane').boundingBox()).width > terminalBefore.width + 100,
         'Collapsing details should expand the terminal');
       await waitUntil(() => terminalCols(evidence) > originalCols, 'Collapsing details must resize actual xterm columns');
-      await page.click('#btn-toggle-details'); await visible(page, '#sftp-pane');
+      await page.click('#btn-toggle-details'); await visible(page, '#files-pane');
       await waitUntil(() => terminalCols(evidence) === originalCols, 'Restoring details must restore xterm columns');
       assert.equal(await page.getAttribute('#btn-toggle-details', 'aria-expanded'), 'true');
       await page.click('#btn-toggle-sidebar'); await hidden(page, '#sidebar');
@@ -587,20 +585,20 @@ async function main() {
       const afterRestore = await readSizes(page);
       assert.equal(afterRestore.sidebar, 252, 'Resizing details while history is collapsed must preserve history width');
       const detailWidth = afterRestore.details;
-      await page.click('#btn-toggle-details'); await hidden(page, '#sftp-pane');
+      await page.click('#btn-toggle-details'); await hidden(page, '#files-pane');
       await resizePane(page, '#sidebar-resizer', 28);
-      await page.click('#btn-toggle-details'); await visible(page, '#sftp-pane');
+      await page.click('#btn-toggle-details'); await visible(page, '#files-pane');
       assert.equal((await readSizes(page)).details, detailWidth,
         'Resizing history while details are collapsed must preserve details width');
       await sessionTab(page, 'fixture-b');
       await page.waitForFunction(() => document.getElementById('workspace-name').textContent.includes('备份 NAS'));
       assert.match(await page.locator('#workspace-host').innerText(), /192\.0\.2\.38/);
-      await page.click('#tab-sftp');
+      await page.click('#tab-files');
       for (const width of [1180, 1000, 920, 900]) {
         await page.setViewportSize({ width, height: width === 900 ? 600 : width === 920 ? 700 : 760 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false,
           `No horizontal page overflow at ${width}px`);
-        await visible(page, '#theme-select'); await visible(page, '#sftp-up');
+        await visible(page, '#theme-select'); await visible(page, '#files-up');
         await checkToolbarLayout(page);
         await settledScreenshot(page, `workspace-files-${width}.png`);
       }
@@ -867,9 +865,9 @@ async function main() {
       await page.click('#btn-new'); await page.fill('#f-name', '仅终端连接');
       await page.fill('#f-host', '192.0.2.110'); await page.fill('#f-user', 'fixture');
       await page.check('#f-light'); await page.click('#conn-submit'); await hidden(page, '#conn-modal');
-      await page.click('#tab-sftp'); assert.match(await page.locator('#sftp-list').innerText(), /轻量连接/);
+      await page.click('#tab-files'); assert.match(await page.locator('#files-list').innerText(), /轻量连接/);
       const sid = f.sessions.at(-1).sid;
-      assert.equal(evidence.requests.some(value => value.path === '/api/sftp/list' && value.query.sid === sid), false, 'Light mode must not open SFTP');
+      assert.equal(evidence.requests.some(value => value.path === '/api/files/list' && value.query.sid === sid), false, 'Light mode must not browse files');
       await page.locator(`.session-item[data-sid="${sid}"] .close`).click();
       await page.locator(`.session-item[data-sid="${sid}"]`).waitFor({ state: 'detached' });
       assert.equal(await page.locator(`.session-item[data-sid="${sid}"]`).count(), 0);
@@ -877,40 +875,39 @@ async function main() {
 
     await run('files-navigation-transfer-cancel', async f => {
       const { page, evidence } = f;
-      await selectSession(page); await page.click('#tab-sftp');
-      await page.locator('.sftp-row[data-name="volume1"]').dblclick();
-      await page.waitForFunction(() => document.getElementById('sftp-path').value === '/volume1');
-      await page.locator('.sftp-row[data-name="backup.log"]').waitFor();
-      await page.locator('.sftp-row[data-name="docker"]').dblclick();
-      await page.locator('.sftp-row[data-name="compose.yml"]').waitFor();
-      await page.click('#sftp-updir'); await page.locator('.sftp-row[data-name="backup.log"]').waitFor();
-      await page.fill('#sftp-path', '/'); await page.click('#sftp-goto');
-      await page.locator('.sftp-row[data-name="readme.txt"]').waitFor();
-      const lists = evidence.requests.filter(value => value.path === '/api/sftp/list').length;
-      await page.click('#sftp-refresh');
-      await waitUntil(() => evidence.requests.filter(value => value.path === '/api/sftp/list').length > lists, 'Refresh must request listing');
-      await page.check('#sftp-shell-view');
-      await waitUntil(() => evidence.requests.some(value => value.path === '/api/sftp/list' && value.query.shell === '1'), 'Terminal view must request shell listing');
-      await page.uncheck('#sftp-shell-view');
+      await selectSession(page); await page.click('#tab-files');
+      await page.locator('.files-row[data-name="volume1"]').dblclick();
+      await page.waitForFunction(() => document.getElementById('files-path').value === '/volume1');
+      await page.locator('.files-row[data-name="backup.log"]').waitFor();
+      await page.locator('.files-row[data-name="docker"]').dblclick();
+      await page.locator('.files-row[data-name="compose.yml"]').waitFor();
+      await page.click('#files-updir'); await page.locator('.files-row[data-name="backup.log"]').waitFor();
+      await page.fill('#files-path', '/'); await page.click('#files-goto');
+      await page.locator('.files-row[data-name="readme.txt"]').waitFor();
+      const lists = evidence.requests.filter(value => value.path === '/api/files/list').length;
+      await page.click('#files-refresh');
+      await waitUntil(() => evidence.requests.filter(value => value.path === '/api/files/list').length > lists, 'Refresh must request listing');
+      assert.equal(await page.locator('.file-more, [id$="-shell-view"]').count(),0);
+      assert.equal(evidence.requests.some(r=>r.path.startsWith('/api/files/') && 'shell' in r.query),false);
       page.once('dialog', dialog => dialog.accept('fixture-folder'));
-      await page.click('#sftp-mkdir');
-      await waitUntil(() => evidence.requests.some(value => value.path === '/api/sftp/mkdir' && value.query.path === '/fixture-folder'), 'New folder must retain remote target');
-      await page.locator('.sftp-row[data-name="readme.txt"]').click(); await page.click('#sftp-down');
-      await page.waitForFunction(() => document.getElementById('sftp-foot').textContent.includes('下载已取消'));
+      await page.click('#files-mkdir');
+      await waitUntil(() => evidence.requests.some(value => value.path === '/api/files/mkdir' && value.query.path === '/fixture-folder'), 'New folder must retain remote target');
+      await page.locator('.files-row[data-name="readme.txt"]').click(); await page.click('#files-down');
+      await page.waitForFunction(() => document.getElementById('files-foot').textContent.includes('下载已取消'));
       assert.equal((await f.bridges()).some(value => value.method === 'pick_save_path' && value.value === 'readme.txt'), true);
-      assert.equal(evidence.requests.some(value => value.path === '/api/sftp/download-to'), false, 'Cancel save dialog must not start remote download');
-      const chooser = page.waitForEvent('filechooser'); await page.click('#sftp-up');
+      assert.equal(evidence.requests.some(value => value.path === '/api/files/download-to'), false, 'Cancel save dialog must not start remote download');
+      const chooser = page.waitForEvent('filechooser'); await page.click('#files-up');
       await (await chooser).setFiles({ name: 'fixture-upload.txt', mimeType: 'text/plain', buffer: Buffer.from('UI fixture only') });
-      await waitUntil(() => evidence.requests.some(value => value.path === '/api/sftp/upload'), 'Upload picker must reach binary transfer');
-      await visible(page, '#sftp-progress'); await visible(page, '#sp-cancel');
+      await waitUntil(() => evidence.requests.some(value => value.path === '/api/files/upload'), 'Upload picker must reach binary transfer');
+      await visible(page, '#files-progress'); await visible(page, '#sp-cancel');
       await page.waitForFunction(() => document.getElementById('sp-info').textContent.includes('40%'));
       await page.click('#sp-cancel');
-      await waitUntil(() => evidence.requests.some(value => value.path === '/api/sftp/upload/cancel'), 'Cancel must address active upload task');
-      await hidden(page, '#sftp-progress');
-      await page.waitForFunction(() => document.getElementById('sftp-recent').textContent.includes('已取消上传'));
-      assert.match(await page.locator('#sftp-recent').innerText(), /已取消上传/);
-      await page.click('.file-more summary');await page.click('#sftp-stop'); await visible(page, '#sftp-manual-connect');
-      await page.click('#sftp-manual-connect'); await page.locator('.sftp-row').first().waitFor();
+      await waitUntil(() => evidence.requests.some(value => value.path === '/api/files/upload/cancel'), 'Cancel must address active upload task');
+      await hidden(page, '#files-progress');
+      await page.waitForFunction(() => document.getElementById('toasts').textContent.includes('已取消上传'));
+      assert.equal(await page.locator('#files-recent,#sp-locate').count(),0);
+      await page.waitForFunction(() => !document.getElementById('toasts').textContent.includes('已取消上传'), null, {timeout:9000});
+      assert.match(await page.locator('#files-foot').innerText(), /SSH 直连/);
       await settledScreenshot(page, 'files-workspace.png');
     });
 
@@ -960,7 +957,7 @@ async function main() {
     await run('device-tools-and-monitoring', async f => {
       const { page, evidence } = f;
       await selectSession(page); await page.click('#tab-device');
-      await visible(page, '#body-device'); await hidden(page, '#body-sftp'); await hidden(page, '#body-tool');
+      await visible(page, '#body-device'); await hidden(page, '#body-files'); await hidden(page, '#body-tool');
       await page.locator('#device-info .dev-card').first().waitFor();
       assert.match(await page.locator('#device-info').innerText(), /DXP8800 Plus/);
       assert.deepEqual(await page.locator('.dev-resources .dev-pct').allTextContents(), ['12%', '27%']);
@@ -996,7 +993,7 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('[data-key="ups-status"]')?.textContent === '未连接');
       for (const width of [900, 1400]) {
         await page.setViewportSize({ width, height: 816 });
-        for (const tab of ['sftp', 'device', 'tool']) {
+        for (const tab of ['files', 'device', 'tool']) {
           const target = page.locator('#tab-' + tab);
           const bounds = await target.boundingBox();
           assert.ok(bounds.width >= 60 && bounds.height >= 28 && bounds.height <= 36,
@@ -1012,13 +1009,13 @@ async function main() {
       assert.equal(await page.locator('.tool-module-card').count(), 6);
       await page.locator('.tool-module-card[data-module="snapshot"]').click(); await visible(page, '#tool-back');
       await page.click('#tool-back'); assert.equal(await page.locator('.tool-module-card').count(), 6);
-      await page.click('#tab-sftp');
+      await page.click('#tab-files');
       await page.click('#btn-services'); await visible(page, '#services-modal'); await page.click('#services-check');
       await page.waitForFunction(() => document.getElementById('services-summary').textContent.includes('未检测到'));
       assert.equal(evidence.requests.filter(value => value.path === '/api/services').at(-1).query.sid, 'fixture-a',
         'Top services action must inspect the current session directly from the files panel');
       await page.click('#services-cancel'); await hidden(page, '#services-modal');
-      await visible(page, '#body-sftp'); await hidden(page, '#body-tool');
+      await visible(page, '#body-files'); await hidden(page, '#body-tool');
       await sessionTab(page, 'fixture-b'); await page.click('#tab-device');
       await page.waitForFunction(() => document.getElementById('device-info').textContent.includes('DXP6800 Pro'));
       await page.click('#btn-smart'); await visible(page, '#smart-modal'); await page.click('#smart-check');
@@ -1039,9 +1036,9 @@ async function main() {
         await page.setViewportSize({ width, height: 816 });
         for (const theme of themes) {
           await page.selectOption('#theme-select', theme);
-          for (const tab of ['sftp', 'device', 'tool']) {
+          for (const tab of ['files', 'device', 'tool']) {
             await page.click('#tab-' + tab);
-            await page.waitForFunction(() => !document.querySelector('#sftp-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
+            await page.waitForFunction(() => !document.querySelector('#files-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
             const geometry = await page.evaluate(key => {
               const selected = document.getElementById('tab-' + key);
               const nav = document.querySelector('.pane-tabs');
@@ -1060,29 +1057,29 @@ async function main() {
           if (width === 1400) {
             await page.click('#tab-device');
             await page.waitForFunction(() => document.querySelector('#device-info').textContent.includes('DXP8800 Plus'));
-            await page.waitForFunction(() => !document.querySelector('#sftp-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
-            await page.locator('#sftp-pane').screenshot({ path: path.join(output, `rounded-tabs-${theme}.png`) });
+            await page.waitForFunction(() => !document.querySelector('#files-pane').getAnimations({ subtree: true }).some(a => a.playState === 'running'));
+            await page.locator('#files-pane').screenshot({ path: path.join(output, `rounded-tabs-${theme}.png`) });
           }
         }
       }
-      await page.click('#tab-sftp');
-      await page.fill('#sftp-path', '/volume1'); await page.click('#sftp-goto');
-      await page.waitForFunction(() => document.querySelector('#sftp-list').textContent.includes('backup.log'));
-      await page.locator('.sftp-row').filter({ hasText: 'backup.log' }).click();
+      await page.click('#tab-files');
+      await page.fill('#files-path', '/volume1'); await page.click('#files-goto');
+      await page.waitForFunction(() => document.querySelector('#files-list').textContent.includes('backup.log'));
+      await page.locator('.files-row').filter({ hasText: 'backup.log' }).click();
       await page.evaluate(() => {
-        window.__tabsOriginalList = document.getElementById('sftp-list');
-        ['device', 'tool', 'device', 'sftp'].forEach(key => document.getElementById('tab-' + key).click());
+        window.__tabsOriginalList = document.getElementById('files-list');
+        ['device', 'tool', 'device', 'files'].forEach(key => document.getElementById('tab-' + key).click());
       });
-      await visible(page, '#body-sftp');
-      assert.equal(await page.inputValue('#sftp-path'), '/volume1');
-      assert.match(await page.locator('.sftp-row.selected').innerText(), /backup.log/);
-      assert.equal(await page.evaluate(() => window.__tabsOriginalList === document.getElementById('sftp-list')), true);
-      await page.locator('#tab-sftp').focus(); await page.keyboard.press('ArrowRight'); await visible(page, '#body-device');
+      await visible(page, '#body-files');
+      assert.equal(await page.inputValue('#files-path'), '/volume1');
+      assert.match(await page.locator('.files-row.selected').innerText(), /backup.log/);
+      assert.equal(await page.evaluate(() => window.__tabsOriginalList === document.getElementById('files-list')), true);
+      await page.locator('#tab-files').focus(); await page.keyboard.press('ArrowRight'); await visible(page, '#body-device');
       await page.keyboard.press('End'); await visible(page, '#body-tool');
-      await page.keyboard.press('Home'); await visible(page, '#body-sftp');
+      await page.keyboard.press('Home'); await visible(page, '#body-files');
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.click('#tab-device');
-      assert.equal(await page.locator('#sftp-pane').evaluate(p => p.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length), 0);
+      assert.equal(await page.locator('#files-pane').evaluate(p => p.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length), 0);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
     });
 
@@ -1106,15 +1103,15 @@ async function main() {
       assert.equal(await page.isChecked('#set-confirm-delete'), true);
       await page.locator('.pct-control[data-target="font"] input').evaluate(el=>{el.value=Number(el.value)+5;el.dispatchEvent(new Event('input'))});
       await page.locator('.pct-control[data-target="sidebar"] input').evaluate(el=>{el.value=Number(el.value)+5;el.dispatchEvent(new Event('input'))});
-      await page.locator('.pct-control[data-target="sftp"] input').evaluate(el=>{el.value=Number(el.value)-5;el.dispatchEvent(new Event('input'))});
-      await page.click('[data-section=connection]');await page.uncheck('#set-sftp-auto'); await page.click('#settings-confirm');
+      await page.locator('.pct-control[data-target="files"] input').evaluate(el=>{el.value=Number(el.value)-5;el.dispatchEvent(new Event('input'))});
+      await page.click('[data-section=connection]');assert.equal(await page.locator('#settings-connection input').count(),1); await page.click('#settings-confirm');
       const calls = await f.bridges();
       assert.equal(calls.some(value => value.method === 'save_ui_state' && value.value.ui_pct?.font === 113 &&
-        value.value.ui_pct.sidebar === 23 && value.value.ui_pct.sftp === 19), true, 'Apply must persist layout percentages and terminal font');
-      assert.equal(calls.some(value => value.method === 'save_ui_state' && value.value.sftp_auto_connect === false), true);
+        value.value.ui_pct.sidebar === 23 && value.value.ui_pct.files === 19), true, 'Apply must persist layout percentages and terminal font');
+      assert.doesNotMatch(JSON.stringify(calls), /sftp/i);
       await page.click('#btn-settings');
       assert.equal(await page.locator('#setting-font-pct').innerText(), '113%');
-      assert.equal(await page.isChecked('#set-sftp-auto'), false);
+      assert.doesNotMatch(await page.locator('#settings-connection').textContent(), /sftp/i);
       await page.locator('#scrollback-range').focus(); await page.locator('#scrollback-range').press('Home');
       for (let index = 0; index < 12; index++) await page.locator('#scrollback-range').press('ArrowRight');
       assert.match(await page.locator('#scrollback-value').innerText(), /6500/);
@@ -1298,7 +1295,7 @@ async function main() {
 
     await run('preview-default-layout-captures', async f => {
       const { page } = f;
-      await selectSession(page); await page.click('#tab-sftp');
+      await selectSession(page); await page.click('#tab-files');
       await settledScreenshot(page, 'focus-workspace-dark.png');
       await page.selectOption('#theme-select', 'light');
       await settledScreenshot(page, 'focus-workspace-light.png');
@@ -1315,11 +1312,11 @@ async function main() {
       await settledScreenshot(page, 'focus-workspace-tools-carbonfox.png');
       await page.click('#tab-device');
       await settledScreenshot(page, 'focus-workspace-device-carbonfox.png');
-      await page.locator('#sftp-pane').screenshot({ path: path.join(output, 'connected-tabs-device-carbonfox.png') });
+      await page.locator('#files-pane').screenshot({ path: path.join(output, 'connected-tabs-device-carbonfox.png') });
       await page.click('#tab-tool');
-      await page.locator('#sftp-pane').screenshot({ path: path.join(output, 'connected-tabs-tools-carbonfox.png') });
-      await page.click('#tab-sftp');
-      await page.locator('#sftp-pane').screenshot({ path: path.join(output, 'connected-tabs-files-carbonfox.png') });
+      await page.locator('#files-pane').screenshot({ path: path.join(output, 'connected-tabs-tools-carbonfox.png') });
+      await page.click('#tab-files');
+      await page.locator('#files-pane').screenshot({ path: path.join(output, 'connected-tabs-files-carbonfox.png') });
     }, { previewDefaults: true });
 
     await run('exit-confirmation-themes-cancel-and-single-confirm', async f => {

@@ -11,7 +11,7 @@ const {fixture, chromium, output, waitUntil, setBrowser} = h.exports;
 const modules = ['snapshot','snapshot','volscan','volscan','btrfs','btrfs','btdu','wake','recovery',null];
 const records = modules.map((_,i) => ({sid:'nas-'+i, name:`NAS-${i+1}`, status:'connected', toolToken:`gen-${i}-1`,
   host:i<2?'relay.example.test':i===3?'192.0.2.102':`192.0.2.${100+i}`, port:i<2?41000+i:22,
-  username:i===3?'operator':'root', sftpAvailable:true, sftpAuto:true}));
+  username:i===3?'operator':'root'}));
 const report = {sessions:records.length, switches:0, passed:false};
 fs.mkdirSync(output,{recursive:true});
 

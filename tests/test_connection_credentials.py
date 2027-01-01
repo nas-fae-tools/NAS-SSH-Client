@@ -22,7 +22,7 @@ def handlers():
                json_ok=lambda data: {'ok': True, 'data': data},
                json_err=lambda message, **kwargs: {'ok': False, 'message': message},
                load_saved_conns=Mock(return_value=[]), save_saved_conns=Mock(),
-               boot_log=Mock(), _sftp_auto_setting=lambda: True)
+               boot_log=Mock())
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(MAIN), 'exec'), env)
     return env
 

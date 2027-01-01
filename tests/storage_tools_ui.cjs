@@ -44,7 +44,7 @@ async function enter(f,m){const p=f.page;if(await p.locator('#tool-back').isVisi
 async function prepareCreate(f){await enter(f,'snapshot');await f.page.selectOption('#snap-vg','vg_a');await f.page.selectOption('#snap-lv','data');}
 async function stopAll(f){await f.page.locator('#volscan-stopall').click();await f.page.locator('#volscan-stopall-go').click();}
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};}
-async function screenshot(f,name){await f.page.locator('#sftp-pane').screenshot({path:path.join(output,name+'.png')});}
+async function screenshot(f,name){await f.page.locator('#files-pane').screenshot({path:path.join(output,name+'.png')});}
 async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f);assert.deepEqual(f.evidence.pageErrors,[]);assert.deepEqual(f.evidence.violations,[]);report.cases.push({name,status:'PASS',evidence,calls:f.calls});console.log('PASS',name);}catch(e){report.cases.push({name,status:'TEST_ERROR',error:e.stack,calls:f?.calls});console.error('TEST_ERROR',name,e.message);if(f)await screenshot(f,'error-'+report.cases.length).catch(()=>{});}finally{if(f)await f.close();}}
 
 (async()=>{
@@ -60,7 +60,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
     const box=el.getBoundingClientRect(),area=document.getElementById('tool-body').getBoundingClientRect();
     return box.height>0 && box.top>=area.top && box.bottom<=area.bottom && box.right<=area.right;
    });
-   const pane=p.locator('#sftp-pane'),review='#volscan-stopall',confirm='#volscan-stopall-go';
+   const pane=p.locator('#files-pane'),review='#volscan-stopall',confirm='#volscan-stopall-go';
    for(const width of [320,232]){
     await pane.evaluate((el,w)=>el.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
     assert(await inView(review));assert.match(await p.innerText(review),/21 项/);
@@ -434,7 +434,7 @@ async function test(name,fn){let f;try{f=await setup();const evidence=await fn(f
   });
   for(const automatic of [false,true])await test(`UI-${automatic?21:20} ${automatic?'automatic':'manual'} reconnect refreshes snapshot generation and topology`,async f=>{
    await prepareCreate(f);
-   await f.context.route('**/api/sessions/fixture-a/reconnect',r=>json(r,{sid:'fixture-a',name:'工作 NAS',host:'192.0.2.22',port:22,username:'root',status:'connected',toolToken:'generation-new',sftpAvailable:true}));
+   await f.context.route('**/api/sessions/fixture-a/reconnect',r=>json(r,{sid:'fixture-a',name:'工作 NAS',host:'192.0.2.22',port:22,username:'root',status:'connected',toolToken:'generation-new'}));
    f.handlers['/api/lvm/info']=(r,u)=>json(r,lvm(u.searchParams.get('token')==='generation-new'?'vg_new':'vg_old'));
    if(automatic){
     await f.page.evaluate(()=>{const s=TermMgr.attach('fixture-a');s.ws.onmessage({data:JSON.stringify({type:'session_gone',reason:'fixture reconnect'})});});

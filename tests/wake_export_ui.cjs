@@ -11,10 +11,10 @@ const {fixture,chromium,output,setBrowser}=h.exports;
   const select=async id=>{await click(`.session-item[data-sid="fixture-${id}"] .name`);await click('#tab-tool');};
   const shot=async name=>{
     await p.mouse.move(10,10);await p.evaluate(()=>document.activeElement.blur());
-    const pane=await p.locator('#sftp-pane').boundingBox();
+    const pane=await p.locator('#files-pane').boundingBox();
     await p.screenshot({path:path.join(output,name+'.png'),clip:{...pane,height:Math.min(751,pane.height)},animations:'disabled'});
   };
-  const setWidth=w=>p.locator('#sftp-pane').evaluate((el,width)=>el.style.cssText=`width:${width}px;max-width:${width}px;min-width:0;flex:0 0 ${width}px`,w);
+  const setWidth=w=>p.locator('#files-pane').evaluate((el,width)=>el.style.cssText=`width:${width}px;max-width:${width}px;min-width:0;flex:0 0 ${width}px`,w);
   const button=p.locator('#wake-export'),status=p.locator('#wake-export-status');
   const percent=n=>p.waitForFunction(n=>document.querySelector('#wake-export-status strong')?.textContent===`${n}%`,n);
   const emit=(i,data)=>p.evaluate(([i,data])=>window.emitExport(i,data),[i,data]);

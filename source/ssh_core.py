@@ -1,4 +1,4 @@
-"""SSH 会话核心：连接串解析、asyncssh 连接管理、交互式 Shell 与 SFTP。"""
+"""SSH 会话核心：连接串解析、asyncssh 连接管理、交互式终端与 SSH 文件传输。"""
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +8,6 @@ import posixpath
 import re
 import shlex
 import socket
-import stat
 import time
 import uuid
 from pathlib import Path
@@ -71,8 +70,7 @@ class Session(StorageTools, FileTransfers):
     def __init__(self, sid: str, name: str, host: str, port: int,
                  username: str, password: Optional[str],
                  private_key: Optional[str], passphrase: Optional[str],
-                 auto_sudo: bool = False, light_mode: bool = False,
-                 sftp_auto: bool = True):
+                 auto_sudo: bool = False, light_mode: bool = False):
         self.sid = sid
         self.name = name
         # Independent of the SSH display name, which may contain an auto label.
@@ -84,14 +82,9 @@ class Session(StorageTools, FileTransfers):
         self.private_key = private_key
         self.passphrase = passphrase
         self.auto_sudo = auto_sudo    # 登录后自动 sudo -i 用同密码进入 root
-        self.light_mode = light_mode  # v1.44 轻量连接：跳过 SFTP/账号预检，仅终端（测速服务器等菜单型设备）
-        # v1.70：SFTP 默认连接开关（设置全局项）。创建会话时从 SETTINGS 快照到此，
-        # 之后重连沿用会话自身的取值——设置变更只影响之后新建的连接，已连接会话不受影响。
-        self.sftp_auto = sftp_auto
+        self.light_mode = light_mode  # v1.44 轻量连接：跳过账号预检，仅终端（测速服务器等菜单型设备）
 
         self.conn: Optional[asyncssh.SSHClientConnection] = None
-        self.sftp = None
-        self.sftp_available = False   # v1.32: SFTP 子系统是否可用（不可用时降级为终端视图）
         self.stdin = None          # SSHWriter
         self.stdout = None         # SSHReader
         self.stderr = None         # SSHReader
@@ -115,10 +108,9 @@ class Session(StorageTools, FileTransfers):
             "username": self.username,
             "status": self.status,
             "last_error": self.last_error,
-            "sftpAvailable": self.sftp_available,   # v1.32
+            "fileSudo": self.file_sudo,
             "lightMode": self.light_mode,           # v1.44 轻量连接
             "toolToken": self.tool_token,
-            "sftpAuto": self.sftp_auto,             # v1.70 该会话创建时是否启用了 SFTP 默认连接
         }
 
     async def connect(self) -> None:
@@ -158,23 +150,12 @@ class Session(StorageTools, FileTransfers):
                     self.tool_token = uuid.uuid4().hex
                     self.volume_scans.clear()
                     if self.light_mode:
-                        # v1.44 轻量连接：跳过账号预检与 SFTP。菜单型服务器（如测速跳板机）
-                        # 没有 shell/命令通道，预检只会白等 10s；SFTP 请求会被挂起。
-                        # 仅建立 SSH 连接供终端使用，秒连。
-                        self.sftp_available = False
                         self.status = "connected"
                         self.last_error = None
                         boot_log(f"SSH 连接成功（轻量模式，仅终端）：{host_ip}:{self.port}")
                         return
                     # 认证通过后先检测账号是否真正可用（部分 NAS 普通用户认证能过但无 shell）
                     await self._check_account_available()
-                    if self.sftp_auto:
-                        await self._start_sftp()
-                    else:
-                        # v1.70：设置里关闭了「SFTP 默认连接」——跳过 SFTP 通道建立，
-                        # 连接本身照常成功（终端可用）；之后可在文件传输面板手动连接。
-                        self.sftp_available = False
-                        boot_log("SFTP 默认连接已关闭（设置）：跳过 SFTP 通道建立，可稍后手动连接")
                     self.status = "connected"
                     self.last_error = None
                     boot_log(
@@ -271,7 +252,7 @@ class Session(StorageTools, FileTransfers):
         if self.conn is None:
             return
         try:
-            result = await self.conn.run("echo __ACCOUNT_OK__", check=False, timeout=10)
+            result = await self.conn.run("cd / && echo __ACCOUNT_OK__", check=False, timeout=10)
             combined = (result.stdout or "") + (result.stderr or "")
             if "currently not available" in combined.lower():
                 self.last_error = "当前账号为普通用户，请改为管理员"
@@ -290,156 +271,31 @@ class Session(StorageTools, FileTransfers):
             # 让后续 ensure_shell 自己处理。
             boot_log(f"账号可用性预检异常（不阻断）：{e!r}")
 
-    async def _start_sftp(self) -> bool:
-        """启动普通 SFTP 客户端（v1.32 best-effort：远端无 SFTP 子系统时降级，不阻断连接）。
+    async def _file_run(self, script: str):
+        check = self._guard_transfer()
+        result = await self.conn.run(self._file_command(script), input=self._file_input(),
+                                     check=False, timeout=20)
+        check()
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip() or f'文件操作失败：{result.returncode}')
+        return result.stdout
 
-        注意：绿联 NAS 没有独立 root 账号，且 asyncssh 的 `start_sftp_client` 不支持
-        直接指定外部 sftp-server 命令（无 `path=` 参数），因此**无法通过 sudo 提升 SFTP
-        通道权限**。这里只建立普通用户（ugreen）的 SFTP 通道，用于「普通视图」快速浏览/
-        传输；若用户需要看到与 `sudo -i` 终端一致的 root 文件系统，请在右侧文件面板勾选
-        「终端视图」——该模式下浏览与上传/下载/新建目录全部通过 sudo shell 执行，与终端
-        完全一致（见 shell_list_dir / shell_mkdir / shell_upload / shell_download）。
-
-        部分中继 / 嵌入式 SSH 服务不提供 SFTP 子系统，asyncssh 会抛
-        `SFTPConnectionLost('0 bytes read on a total of 4 expected bytes')`。此时仅标记
-        sftp_available=False 并记日志，连接本身仍视为成功（终端可用），由前端自动切换为
-        「终端视图」。
-        """
-        self.sftp_available = False
-        if self.auto_sudo:
-            boot_log("SFTP 仅建立普通用户通道；root 视图请使用右侧「终端视图」(sudo shell)")
-        connection = self.conn
-        try:
-            client = await asyncio.wait_for(connection.start_sftp_client(), timeout=10)
-            if self.conn is not connection:
-                client.exit()
-                return False
-            self.sftp = client
-        except asyncio.TimeoutError:
-            # v1.44: 菜单型/受限型 SSH 服务（如测速跳板机）会接受通道请求但永不响应
-            # SFTP 子系统初始化，start_sftp_client 无限挂起 → 整个 connect 卡死在"连接中"。
-            # 加 10s 上限，超时按"无 SFTP"降级处理，不阻断连接（与下方异常路径一致）。
-            boot_log("SFTP 子系统响应超时（10s，仅终端视图可用）")
-            if self.conn is connection:
-                self.sftp = None
-            return False
-        except Exception as e:  # noqa: BLE001
-            boot_log(f"SFTP 子系统不可用（仅终端视图可用）：{e!r}")
-            if self.conn is connection:
-                self.sftp = None
-            return False
-        self.sftp_available = True
-        return True
-
-    async def enable_sftp(self) -> bool:
-        """v1.70：手动建立 SFTP 通道（设置里关闭了默认连接时，由文件传输面板按钮触发）。
-
-        已建立则直接返回 True；轻量连接本就不支持 SFTP，返回 False。
-        复用 _start_sftp()（10s 超时 + 失败降级），结果反映到 sftp_available。
-        """
-        if self.light_mode:
-            return False
-        if self.sftp is not None and self.sftp_available:
-            return True
-        return await self._start_sftp()
-
-    async def stop_sftp(self) -> dict:
-        """v1.97：手动停止 SFTP 通道（文件传输面板「停止 SFTP」按钮）。
-
-        优雅退出 SFTP 子系统会话（exit 超时则强制 close），SSH 连接本身不受影响
-        （终端保持在线）。停止后 sftp_available=False，可随时用「连接 SFTP」重建。
-        """
-        if self.light_mode:
-            return {"ok": False, "msg": "轻量连接无 SFTP 通道"}
-        if self.sftp is None:
-            return {"ok": True, "msg": "SFTP 通道本就未建立"}
-        channel, self.sftp = self.sftp, None
-        self.sftp_available = False
-        channel.exit()
-        try:
-            await asyncio.wait_for(channel.wait_closed(), timeout=5)
-        except asyncio.TimeoutError:
-            boot_log('SFTP 通道关闭等待超时')
-        boot_log("SFTP 通道已手动停止（SSH 连接保持）")
-        return {"ok": True, "msg": "SFTP 通道已停止（终端连接保持，可随时重新连接）"}
-
-    async def shell_list_dir(self, path: str) -> list[dict]:
-        """通过非交互式 shell + sudo -i 获取目录列表，与终端视角保持一致。
-
-        部分 NAS（如绿联）的 SFTP 子系统会被隔离到独立文件视图，导致 `list_dir('/')
-        与终端 `ll /` 看到的内容不同。此方法复用 SSH 连接的 shell 通道，直接以 root
-        执行 `find` 命令，从而绕过 SFTP 隔离。
-        """
-        if self.conn is None:
-            raise RuntimeError("会话未连接")
-        if not self.password:
-            raise RuntimeError("终端视图需要密码才能执行 sudo")
-        import shlex
-
-        quoted = shlex.quote(path)
-        cmd = f"sudo -S -i find {quoted} -maxdepth 1 -mindepth 1 -printf '%y\\t%s\\t%T@\\t%p\\n'"
-        result = await self.conn.run(
-            cmd,
-            input=self.password + "\n",
-            check=False,
-            timeout=20,
-        )
-        if result.returncode != 0:
-            err = result.stderr.strip() or f"exit {result.returncode}"
-            raise RuntimeError(f"终端视图获取目录失败：{err}")
-        out = []
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            parts = line.split("\t")
-            if len(parts) < 4:
-                continue
-            ftype, size, mtime_str, fullpath = parts[0], parts[1], parts[2], parts[3]
-            name = fullpath.rstrip("/").split("/")[-1] if fullpath else ""
-            if not name:
-                continue
-            try:
-                mtime = int(float(mtime_str)) if mtime_str else 0
-            except ValueError:
-                mtime = 0
-            is_dir = ftype == "d"
-            out.append({
-                "name": name,
-                "is_dir": is_dir,
-                "size": int(size) if size.isdigit() else 0,
-                "mtime": mtime,
-                "_fullpath": fullpath,
-                "_ftype": ftype,
-            })
-
-        # 符号链接需要判断真实目标类型，避免把指向目录的链接显示成文件
-        link_paths = [it["_fullpath"] for it in out if it.get("_ftype") == "l"]
-        if link_paths and self.password:
-            scripts = [f"if [ -d {shlex.quote(p)} ]; then echo {shlex.quote(p)}\tDIR; fi" for p in link_paths]
-            check_cmd = "sudo -S -i bash -c '" + "; ".join(scripts) + "'"
-            check_res = await self.conn.run(
-                check_cmd,
-                input=self.password + "\n",
-                check=False,
-                timeout=20,
-            )
-            dir_links = set()
-            if check_res.returncode == 0:
-                for line in check_res.stdout.splitlines():
-                    parts = line.strip().rsplit("\t", 1)
-                    if len(parts) == 2 and parts[1] == "DIR":
-                        dir_links.add(parts[0])
-            for it in out:
-                if it.get("_ftype") == "l" and it.get("_fullpath") in dir_links:
-                    it["is_dir"] = True
-
-        for it in out:
-            it.pop("_fullpath", None)
-            it.pop("_ftype", None)
-
-        out.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
-        return out
+    async def list_dir(self, path: str) -> list[dict]:
+        """One SSH round trip. -H opens a directory link; %Y identifies its children by target type."""
+        if not path.startswith('/'):
+            raise ValueError('请输入以 / 开头的绝对路径')
+        # NUL fields also preserve leading spaces, tabs and embedded newlines in names.
+        output = await self._file_run(
+            f"LC_ALL=C find -H {shlex.quote(path)} -mindepth 1 -maxdepth 1 "
+            r"-printf '%Y\0%s\0%T@\0%f\0'")
+        fields = output.split('\0')
+        if fields.pop() or len(fields) % 4:
+            raise RuntimeError('目录响应不完整，请刷新后重试')
+        entries = []
+        for i in range(0, len(fields), 4):
+            kind, size, mtime, name = fields[i:i + 4]
+            entries.append(dict(name=name, is_dir=kind == 'd', size=int(size), mtime=int(float(mtime))))
+        return sorted(entries, key=lambda item: (not item['is_dir'], item['name'].lower()))
 
     @staticmethod
     def _write_temp_key(pem: str) -> str:
@@ -524,88 +380,11 @@ class Session(StorageTools, FileTransfers):
             except Exception:  # noqa: BLE001
                 pass
 
-    async def list_dir(self, path: str, use_shell: bool = False) -> list[dict]:
-        if use_shell:
-            return await self.shell_list_dir(path)
-        if self.sftp is None:
-            raise RuntimeError("SFTP 未就绪")
-        # v1.38: 改用 readdir 单次往返拿「文件名+属性」，替代 listdir(仅名字)+逐文件 stat 的
-        # N+1 模式——100 个文件的目录从 ~101 次 SFTP 往返降到 ~1 次（内部分页仍由 asyncssh 处理），
-        # 高延迟链路（relay/远程办公）下目录浏览速度提升一个数量级。个别服务器 READDIR 不带
-        # 完整属性时，仅对该文件回退单次 stat。
-        out = []
-        used_readdir = False
-        try:
-            entries = await self.sftp.readdir(path)
-            used_readdir = True
-            for entry in entries:
-                name = entry.filename
-                if name in (".", ".."):
-                    continue
-                attrs = getattr(entry, "attrs", None)
-                if attrs is not None and getattr(attrs, "size", None) is not None \
-                        and getattr(attrs, "permissions", None) is not None:
-                    out.append({
-                        "name": name,
-                        "is_dir": bool(stat.S_ISDIR(attrs.permissions)),
-                        "size": attrs.size or 0,
-                        "mtime": int(attrs.mtime or 0),
-                    })
-                else:
-                    # 属性缺失：仅对该文件回退单次 stat
-                    full = (path.rstrip("/") + "/" + name)
-                    try:
-                        st = await self.sftp.stat(full)
-                        out.append({
-                            "name": name,
-                            "is_dir": bool(stat.S_ISDIR(st.permissions)),
-                            "size": st.size,
-                            "mtime": int(st.mtime),
-                        })
-                    except Exception:  # noqa: BLE001
-                        out.append({"name": name, "is_dir": False, "size": 0, "mtime": 0})
-        except AttributeError:
-            # 极老版本 asyncssh 无 readdir：退回原 N+1 模式
-            used_readdir = False
-        if not used_readdir:
-            raw = await self.sftp.listdir(path)
-            for name in raw:
-                if name in (".", ".."):
-                    continue
-                full = (path.rstrip("/") + "/" + name)
-                try:
-                    st = await self.sftp.stat(full)
-                    is_dir = stat.S_ISDIR(st.permissions)
-                    out.append({
-                        "name": name,
-                        "is_dir": bool(is_dir),
-                        "size": st.size,
-                        "mtime": int(st.mtime),
-                    })
-                except Exception:  # noqa: BLE001
-                    out.append({"name": name, "is_dir": False, "size": 0, "mtime": 0})
-        out.sort(key=lambda x: (not x["is_dir"], x["name"].lower()))
-        return out
-
     async def mkdir(self, path: str) -> None:
-        if self.sftp is None:
-            raise RuntimeError("SFTP 未就绪")
-        await self.sftp.mkdir(path)
-
-    # ---- 终端视图（sudo shell）下的文件传输，绕过 SFTP 隔离 ----
-    async def shell_mkdir(self, path: str) -> None:
-        if self.conn is None or not self.password:
-            raise RuntimeError("终端视图需要密码才能执行 sudo")
-        import shlex
-        cmd = f"sudo -S -i mkdir -p {shlex.quote(path)}"
-        res = await self.conn.run(cmd, input=self.password + "\n", check=False, timeout=20)
-        if res.returncode != 0:
-            raise RuntimeError("创建目录失败：" + (res.stderr.strip() or f"exit {res.returncode}"))
+        await self._file_run('mkdir -p -- ' + shlex.quote(path))
 
     async def close(self) -> None:
         self.status = "closed"
-        self.sftp = None
-        self.sftp_available = False
         if self.restore_task and not self.restore_task.done():
             self.restore_task.cancel()
             await asyncio.gather(self.restore_task, return_exceptions=True)
@@ -1331,7 +1110,7 @@ print(json.dumps(dict(usb_ups_connected=bool(cfg.get('usb_ups_connected')),
         async def probe(key, command):
             binary = command.split()[0]
             script = f'command -v {binary} >/dev/null || exit 127; exec {command}'
-            result = await asyncio.wait_for(connection.run('sudo -S -p "" -- sh -c ' + shlex.quote(script),
+            result = await asyncio.wait_for(connection.run('cd / && sudo -S -p "" -- sh -c ' + shlex.quote(script),
                 input=self.password + '\n', check=False, timeout=25), 30)
             if result.returncode == 127:
                 checks[key] = None
@@ -1344,7 +1123,7 @@ print(json.dumps(dict(usb_ups_connected=bool(cfg.get('usb_ups_connected')),
         app_short_names: set[str] = set()
         try:
             res = await self.conn.run(
-                "ls -1 /var/targets/ 2>/dev/null",
+                "cd / && ls -1 /var/targets/ 2>/dev/null",
                 input=self.password + "\n", check=False, timeout=10,
             )
             if res.returncode == 0:
@@ -2276,7 +2055,7 @@ print(json.dumps(dict(usb_ups_connected=bool(cfg.get('usb_ups_connected')),
           优雅 stop——systemctl stop 对 scope = 向其全部进程发 SIGTERM（postgres 为
           智能关库，安全）；
         - SSH 会话进程（sftp-server / 用户 shell，v1.63 用户拍板）：出现在 fuser 占用
-          清单中的直接 kill（先 TERM，1.5 秒存活再 KILL -9）——断掉的终端/SFTP 重新
+          清单中的直接 kill（先 TERM，1.5 秒存活再 KILL -9）——断掉的SSH 会话 重新
           连接即可，不再列入中止原因。
         返回 (已停单元名列表, 已 kill 的进程名列表)。
         """
@@ -2432,7 +2211,7 @@ print(json.dumps(dict(usb_ups_connected=bool(cfg.get('usb_ups_connected')),
                     if units:
                         rel_msgs.append("已优雅停止服务：" + ", ".join(units))
                     if killed:
-                        rel_msgs.append("已结束 SSH 会话进程：" + ", ".join(killed) + "（对应终端/SFTP 需重新连接）")
+                        rel_msgs.append("已结束 SSH 会话进程：" + ", ".join(killed) + "（对应SSH 会话 需重新连接）")
                     if rel_msgs:
                         steps.append(f"{mp} 占用已释放：" + "；".join(rel_msgs))
                         res = await self._sudo_run(f"cd /; umount {shlex.quote(mp)}")
@@ -2720,7 +2499,7 @@ print(json.dumps(dict(usb_ups_connected=bool(cfg.get('usb_ups_connected')),
                     if units:
                         rel_msgs.append("已优雅停止服务：" + ", ".join(units))
                     if killed:
-                        rel_msgs.append("已结束 SSH 会话进程：" + ", ".join(killed) + "（对应终端/SFTP 需重新连接）")
+                        rel_msgs.append("已结束 SSH 会话进程：" + ", ".join(killed) + "（对应SSH 会话 需重新连接）")
                     if rel_msgs:
                         steps.append(f"{mp} 占用已释放：" + "；".join(rel_msgs))
                         res = await self._sudo_run(f"cd /; umount {shlex.quote(mp)}")
@@ -2923,11 +2702,10 @@ class SessionManager:
     def create(self, name: str, host: str, port: int, username: str,
                password: Optional[str], private_key: Optional[str],
                passphrase: Optional[str], auto_sudo: bool = False,
-               light_mode: bool = False, sftp_auto: bool = True) -> Session:
+               light_mode: bool = False) -> Session:
         sid = uuid.uuid4().hex
         s = Session(sid, name, host, port, username, password, private_key,
-                    passphrase, auto_sudo=auto_sudo, light_mode=light_mode,
-                    sftp_auto=sftp_auto)
+                    passphrase, auto_sudo=auto_sudo, light_mode=light_mode)
         self._sessions[sid] = s
         return s
 
@@ -2974,8 +2752,7 @@ class SessionManager:
             return None, "会话不存在"
         new = Session(uuid.uuid4().hex, old.name, host, port, username, password,
                       old.private_key, old.passphrase,
-                      auto_sudo=old.auto_sudo, light_mode=old.light_mode,
-                      sftp_auto=old.sftp_auto)
+                      auto_sudo=old.auto_sudo, light_mode=old.light_mode)
         new.recording_label = old.recording_label
         new.status = "connecting"
         try:
