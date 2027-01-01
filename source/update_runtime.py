@@ -19,9 +19,9 @@ from share_source import DEFAULT_SHARE_SOURCE
 
 _LOG = logging.getLogger(__name__)
 _NAS_PREFIXES = tuple('/api/' + name for name in (
-    'sftp', 'snapshot', 'volume', 'bcache', 'btrfs', 'device', 'smart',
+    'files', 'snapshot', 'volume', 'bcache', 'btrfs', 'device', 'smart',
     'services', 'lvm', 'probe'))
-_SFTP_LOCAL = {'/api/sftp/upload/begin', '/api/sftp/upload/cancel'}
+_FILES_LOCAL = {'/api/files/upload/begin', '/api/files/upload/cancel'}
 _BALANCE_ROUTES = {'/api/btrfs/balance/start', '/api/btrfs/balance/status',
                    '/api/btrfs/overview'}
 _BALANCE_PENDING = {'running', 'active', 'paused', 'error', 'unknown'}
@@ -170,7 +170,7 @@ class UpdateRuntime:
     @staticmethod
     def _tracked(request):
         path = request.path
-        if path in _SFTP_LOCAL:
+        if path in _FILES_LOCAL:
             return False
         if path == '/api/sessions' or path.startswith('/api/sessions/'):
             return request.method not in ('GET', 'HEAD', 'OPTIONS')
@@ -210,7 +210,7 @@ class UpdateRuntime:
                 self._drained.set()
 
     def _remember_balance(self, request, response):
-        # 只读这些路由已生成的 UTF-8 JSON，不消费 SFTP 流也不再发 SSH。
+        # 只读这些路由已生成的 UTF-8 JSON，不消费 文件流也不再发 SSH。
         session = self.manager._sessions.get(request.query.get('sid', ''))
         if session is None:
             return

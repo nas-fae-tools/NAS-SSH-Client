@@ -140,11 +140,11 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.app = web.Application()
         self.rt.install(self.app)
         for method, path, handler in (
-                ('GET', '/api/sftp/list', self.slow),
+                ('GET', '/api/files/list', self.slow),
                 ('GET', '/api/device/info', self.ok),
-                ('POST', '/api/sftp/upload/begin', self.ok),
-                ('POST', '/api/sftp/upload/cancel', self.ok),
-                ('POST', '/api/sftp/upload', self.slow),
+                ('POST', '/api/files/upload/begin', self.ok),
+                ('POST', '/api/files/upload/cancel', self.ok),
+                ('POST', '/api/files/upload', self.slow),
                 ('POST', '/api/sessions', self.slow),
                 ('GET', '/api/sessions', self.ok),
                 ('GET', '/ws/terminal', self.ok),
@@ -309,20 +309,20 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.post('apply', {'confirm_disconnect': True})).status, 409)
         self.assertFalse(self.rt.preparing)
 
-    async def test_active_sftp_drain_and_gate(self):
+    async def test_active_files_drain_and_gate(self):
         # 本场景包含多次HTTP请求，不使用100ms的超时失败场景参数。
         self.rt.drain_timeout = 5.0
-        request_task = asyncio.create_task(self.http.get('/api/sftp/list'))
+        request_task = asyncio.create_task(self.http.get('/api/files/list'))
         await self.entered.wait()
         self.assertEqual(len(self.rt._active), 1)
         self.assertEqual((await self.apply()).status, 202)
         self.assertTrue(self.rt.preparing)
         for method, path in (('GET', '/api/device/info'), ('GET', '/ws/terminal'),
-                             ('POST', '/api/sessions'), ('POST', '/api/sftp/upload')):
+                             ('POST', '/api/sessions'), ('POST', '/api/files/upload')):
             response = await self.http.request(method, path)
             self.assertEqual(response.status, 503)
             self.assertIn('更新', (await response.json())['message'])
-        for path in ('/api/sftp/upload/begin', '/api/sftp/upload/cancel'):
+        for path in ('/api/files/upload/begin', '/api/files/upload/cancel'):
             self.assertEqual((await self.http.post(path)).status, 200)
         self.assertEqual((await self.http.get('/api/sessions')).status, 200)
         self.assertEqual((await self.http.get('/api/update/status')).status, 200)
@@ -342,7 +342,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.manager.close_calls, 1)
 
     async def test_drain_timeout_does_not_cancel_nas(self):
-        request_task = asyncio.create_task(self.http.get('/api/sftp/list'))
+        request_task = asyncio.create_task(self.http.get('/api/files/list'))
         await self.entered.wait()
         await self.apply()
         await self.finish_apply()
@@ -355,7 +355,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.handler_cancelled)
 
     async def test_handler_failure_and_all_tracked_prefixes(self):
-        for name in ('sftp', 'snapshot', 'volume', 'bcache', 'btrfs', 'device',
+        for name in ('files', 'snapshot', 'volume', 'bcache', 'btrfs', 'device',
                      'smart', 'services', 'lvm', 'probe'):
             request = make_mocked_request('GET', '/api/' + name)
             async def failure(req):
@@ -367,7 +367,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.rt._drained.is_set())
         self.assertTrue(self.rt._tracked(make_mocked_request('DELETE', '/api/sessions/s1')))
         self.assertFalse(self.rt._tracked(make_mocked_request('GET', '/api/sessions')))
-        self.assertFalse(self.rt._tracked(make_mocked_request('POST', '/api/sftp/upload/cancel')))
+        self.assertFalse(self.rt._tracked(make_mocked_request('POST', '/api/files/upload/cancel')))
 
     async def test_merge_cleaning_block_and_recovery(self):
         for state in ('merging', 'cleaning', 'error', 'unknown'):

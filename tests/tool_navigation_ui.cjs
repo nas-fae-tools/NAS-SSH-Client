@@ -19,7 +19,7 @@ const report={layouts:[],requests:[],errors:[]};
   for(const theme of ['dark','carbonfox','kanagawa','rosepine','obsidian','light','edge','porcelain','linen','mist','sage']) {
    await p.selectOption('#theme-select',theme);
    for(const width of [220,300,420]) {
-    await p.locator('#sftp-pane').evaluate((el,w)=>el.style.width=w+'px',width);
+    await p.locator('#files-pane').evaluate((el,w)=>el.style.width=w+'px',width);
     for(const [module,title,loaded] of modules) {
      await p.locator(`[data-module="${module}"]`).focus();await p.keyboard.press('Enter');
      assert.equal(await p.locator('#tool-title').textContent(),title);
@@ -28,7 +28,7 @@ const report={layouts:[],requests:[],errors:[]};
      if(module==='btrfs') {await p.locator('.bf-vol-card').click();await p.locator('#btrfs-dusage').waitFor();}
      const layout=await p.locator('#body-tool').evaluate(root=>{
       const rect=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,bottom:r.bottom,right:r.right,overflow:e.scrollWidth>e.clientWidth+1};};
-      const pane=document.getElementById('sftp-pane').getBoundingClientRect();
+      const pane=document.getElementById('files-pane').getBoundingClientRect();
       const controls=[...root.querySelectorAll('input,select,button')].filter(e=>e.offsetWidth).map(e=>{const r=e.getBoundingClientRect();return {id:e.id,left:r.left,right:r.right};});
       return {back:rect('tool-back'),title:rect('tool-title'),probe:rect('tool-detect'),body:rect('tool-body'),pane:{x:pane.x,right:pane.right},controls};
      });
@@ -43,7 +43,7 @@ const report={layouts:[],requests:[],errors:[]};
      await p.locator('#tool-body').evaluate(el=>el.scrollTop=0);
      if(width===300&&['dark','light'].includes(theme)) {
       await p.waitForFunction(()=>!document.querySelector('#toasts .toast'),null,{timeout:22000});
-      await p.locator('#sftp-pane').screenshot({path:path.join(output,`tools-${module}-${theme}.png`)});
+      await p.locator('#files-pane').screenshot({path:path.join(output,`tools-${module}-${theme}.png`)});
      }
      await p.locator('#tool-back').click();
      assert.equal(await p.locator('.tool-module-card').count(),6);

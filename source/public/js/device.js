@@ -378,7 +378,7 @@ const DeviceInfo = (() => {
       stopAutoRefresh();
       return;
     }
-    // v1.38: 面板不可见（用户切到终端/SFTP标签）或窗口最小化时跳过本次刷新——
+    // v1.38: 面板不可见（用户切到终端/文件标签）或窗口最小化时跳过本次刷新——
     // 每次刷新在后端是一次 SSH 采集，后台空转轮询白白占用链路与 NAS 负载
     if (document.hidden || panel.hidden || meta(sid)?.lightMode) return;
     if (refreshRequest) return;

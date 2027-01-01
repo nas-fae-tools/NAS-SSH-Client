@@ -26,7 +26,7 @@ const Status = (() => {
     const box = document.getElementById("toasts");
     const el = document.createElement("div");
     el.className = "toast " + (type === "err" ? "err" : type === "ok" ? "ok" : "");
-    // v1.80：紧凑模式（如「SFTP 未连接」这类轻提示，视觉上小一号）
+    // v1.80：紧凑模式（如「连接提示」这类轻提示，视觉上小一号）
     if (opts && opts.compact) el.classList.add("compact");
     el.dataset.title = title; // 供 dismiss 按标题移除
     el.innerHTML =
@@ -115,6 +115,6 @@ const Status = (() => {
 
   return { toast, dismiss, copyText, setLocal, setSessions, sshAccessHint };
 })();
-// v2.22.3: const 声明不挂 window——snapshot.js/sftp.js 里 "if (window.Status && Status.toast)"
+// v2.22.3: const 声明不挂 window——snapshot.js/files.js 里 "if (window.Status && Status.toast)"
 // 守卫永远为假，toast 全部静默（保存/清理成功失败均无任何反馈）。显式挂载修复。
 window.Status = Status;

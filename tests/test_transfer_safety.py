@@ -10,9 +10,8 @@ import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
-import asyncssh
 from aiohttp import web
 from test_storage_tools import session
 
@@ -24,176 +23,121 @@ def reader(data):
     return stream
 
 
-class LocalServer(asyncssh.SSHServer):
-    def begin_auth(self, username):
-        return False
-
-
 class TransferTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.s = session()
-        self.s.sftp = AsyncMock()
 
     async def test_upload_ticket_ownership_progress_and_expiry(self):
         source = Path(__file__).resolve().parents[1] / 'source' / 'main.py'
         tree = ast.parse(source.read_text('utf-8-sig'))
-        names = {'_file_session', '_upload_job', 'json_ok', 'json_err', 'api_sftp_download_to'}
+        names = {'_file_session', '_upload_job', 'json_ok', 'json_err', 'api_files_download_to'}
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                 and (n.name in names or n.name.startswith('api_sftp_upload'))]
+                 and (n.name in names or n.name.startswith('api_files_upload'))]
         self.s.status = 'connected'
         env = dict(asyncio=asyncio, os=os, web=web, UPLOADS={}, get_session=lambda sid: self.s)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), env)
         req = SimpleNamespace(query={'sid': self.s.sid, 'token': self.s.tool_token, 'path':'/file'},
                               content=reader(b'abc'), content_length=3)
         async def begin():
-            response = await env['api_sftp_upload_begin'](req)
+            response = await env['api_files_upload_begin'](req)
             req.query['upload_id'] = json.loads(response.body)['data']['upload_id']
         await begin()
         timer = env['UPLOADS'][req.query['upload_id']]['expiry']
-        await env['api_sftp_upload_cancel'](req)
+        await env['api_files_upload_cancel'](req)
         self.assertTrue(timer.cancelled())
         self.assertFalse(env['UPLOADS'])
-        self.assertEqual((await env['api_sftp_upload'](req)).status,409)
+        self.assertEqual((await env['api_files_upload'](req)).status,409)
         await begin()
         other = SimpleNamespace(query=dict(req.query, sid='other'))
-        self.assertEqual((await env['api_sftp_upload_cancel'](other)).status,404)
+        self.assertEqual((await env['api_files_upload_cancel'](other)).status,404)
         stale = SimpleNamespace(query=dict(req.query, token='old'))
         with self.assertRaises(web.HTTPConflict):
-            await env['api_sftp_upload'](stale)
+            await env['api_files_upload'](stale)
         async def upload(path, stream, *, size, progress, cancel_ev):
             self.assertEqual(await stream.read(), b'abc')
             progress(size)
-            result = await env['api_sftp_upload_progress'](req)
+            result = await env['api_files_upload_progress'](req)
             self.assertEqual(json.loads(result.body)['data']['written'],3)
-            self.assertEqual((await env['api_sftp_upload'](req)).status,409)
+            self.assertEqual((await env['api_files_upload'](req)).status,409)
             return path, False
         self.s.upload = upload
-        self.assertEqual((await env['api_sftp_upload'](req)).status,200)
+        self.assertEqual((await env['api_files_upload'](req)).status,200)
         self.assertFalse(env['UPLOADS'])
 
         req.query['direction'] = 'download'
         await begin()
-        self.assertEqual((await env['api_sftp_upload'](req)).status, 409)
+        self.assertEqual((await env['api_files_upload'](req)).status, 409)
         payload = dict(req.query, download_id=req.query['upload_id'], local_path=str(self.root / 'download'))
         req.json = AsyncMock(return_value=payload)
         async def download(path, local, *, cancel_ev, progress):
             self.assertEqual(path, '/file')
             progress(123)
-            result = await env['api_sftp_upload_progress'](req)
+            result = await env['api_files_upload_progress'](req)
             self.assertEqual(json.loads(result.body)['data']['written'], 123)
-            self.assertEqual((await env['api_sftp_download_to'](req)).status, 409)
-            self.assertEqual((await env['api_sftp_upload_cancel'](req)).status, 200)
+            self.assertEqual((await env['api_files_download_to'](req)).status, 409)
+            self.assertEqual((await env['api_files_upload_cancel'](req)).status, 200)
             self.assertTrue(cancel_ev.is_set())
             raise asyncio.CancelledError
         self.s.download_to_local = download
-        result = await env['api_sftp_download_to'](req)
+        result = await env['api_files_download_to'](req)
         self.assertTrue(json.loads(result.body)['data']['cancelled'])
         self.assertFalse(env['UPLOADS'])
-        self.assertEqual((await env['api_sftp_download_to'](req)).status, 409)
+        self.assertEqual((await env['api_files_download_to'](req)).status, 409)
 
-    async def test_real_sftp_binary_collision_empty_and_cancellation(self):
-        remote = self.root / 'remote'
-        remote.mkdir()
-        key = asyncssh.generate_private_key('ssh-ed25519')
-        async with asyncssh.listen('127.0.0.1', 0, server_factory=LocalServer, server_host_keys=[key],
-                sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=str(remote))) as server:
-            async with asyncssh.connect('127.0.0.1', server.get_port(), known_hosts=None) as conn:
-                self.s.conn = conn
-                async with conn.start_sftp_client() as channel:
-                    self.s.sftp = channel
-                    data = bytes(range(256)) * 2300
-                    (remote / 'file.bin').write_bytes(b'old')
-                    progress = []
-                    saved = await self.s.upload('/file.bin', reader(data), size=len(data), progress=progress.append)
-                    self.assertEqual(saved, ('/file(1).bin', True))
-                    self.assertEqual(progress[-1], len(data))
-                    self.assertGreater(len(progress), 1)
-                    self.assertEqual((remote / 'file.bin').read_bytes(), b'old')
-                    progress = []
-                    await self.s.download_to_local(saved[0], self.root / 'copy', progress=progress.append)
-                    self.assertGreater(len(progress), 1)
-                    self.assertEqual(progress[-1], len(data))
-                    cancel_download = asyncio.Event()
-                    original = self.root / 'original.bin'
-                    original.write_bytes(b'keep me')
-                    before = set(self.root.iterdir())
-                    with self.assertRaises(asyncio.CancelledError):
-                        await self.s.download_to_local(saved[0], original, cancel_ev=cancel_download,
-                                                       progress=lambda _: cancel_download.set())
-                    self.assertEqual(original.read_bytes(), b'keep me')
-                    self.assertEqual(set(self.root.iterdir()), before)
-                    self.assertEqual((self.root / 'copy').read_bytes(), data)
-                    await self.s.upload('/empty', reader(b''), size=0)
-                    self.assertEqual((remote / 'empty').stat().st_size, 0)
-                    cancel = asyncio.Event()
-                    with self.assertRaises(asyncio.CancelledError):
-                        await self.s.upload('/file.bin', reader(data), cancel, progress=lambda _: cancel.set())
-                    self.assertEqual((remote / 'file.bin').read_bytes(), b'old')
-                    self.assertFalse(list(remote.glob('*.part')))
+        await begin()
+        payload.update(path='/', items=[dict(name='folder', directory=True)],
+                       local_path=str(self.root), download_id=req.query['upload_id'])
+        async def selection(base, items, destination, *, progress, cancel_ev):
+            self.assertEqual((base, items, destination), ('/', payload['items'], str(self.root)))
+            progress(512, 4)
+            result = await env['api_files_upload_progress'](req)
+            self.assertEqual(json.loads(result.body)['data'], {'written': 512, 'files': 4})
+            self.assertEqual((await env['api_files_download_to'](req)).status, 409)
+            return {'path': destination, 'bytes': 512, 'files': 4, 'skipped': 1}
+        self.s.download_selection = selection
+        result = await env['api_files_download_to'](req)
+        self.assertEqual(json.loads(result.body)['data']['skipped'], 1)
+        self.assertFalse(env['UPLOADS'])
+        payload.pop('download_id')
+        self.assertEqual((await env['api_files_download_to'](req)).status, 409)
 
-    async def test_unreadable_directory_and_early_cancel_never_write(self):
-        channel = self.s.sftp
-        channel.listdir.side_effect = PermissionError('denied')
-        with self.assertRaises(PermissionError):
-            await self.s.upload('/original', reader(b'new'))
-        cancel = asyncio.Event()
-        cancel.set()
+    async def test_direct_only_and_no_reconnect_replay(self):
+        self.assertFalse(hasattr(self.s, 'sftp'))
+        self.assertFalse(hasattr(self.s, 'enable_sftp'))
+        self.assertFalse(any('sftp' in key.lower() for key in self.s.to_dict()))
+        check = self.s._guard_transfer()
+        self.s.tool_token = 'replaced'
+        with self.assertRaises(ConnectionError):
+            check()
+        self.s.light_mode = True
+        with self.assertRaises(RuntimeError):
+            await self.s.list_dir('/')
+        self.s.conn.run.assert_not_called()
+
+    async def test_cancel_and_unreadable_folder_do_not_write(self):
+        self.s.conn.create_process = Mock()
+        cancel = asyncio.Event(); cancel.set()
         with self.assertRaises(asyncio.CancelledError):
-            await self.s.upload('/original', reader(b'new'), cancel)
-        channel.open.assert_not_awaited()
-        channel.remove.assert_not_awaited()
+            await self.s.upload('/original', reader(b'x'), cancel)
+        self.s.conn.run.assert_not_called()
+        self.s.conn.run.return_value = SimpleNamespace(returncode=1, stderr='denied')
+        with self.assertRaisesRegex(OSError, 'denied'):
+            await self.s.upload('/original', reader(b'x'))
+        self.s.conn.create_process.assert_not_called()
 
-    async def test_failed_close_or_reconnect_never_publishes(self):
-        for failure in ('close', 'reconnect', 'size'):
-            channel = self.s.sftp = AsyncMock()
-            channel.listdir.return_value = ['original']
-            channel.stat.return_value.size = 1
-            handle = channel.open.return_value
-            if failure == 'close':
-                handle.close.side_effect = IOError('disk full')
-            if failure == 'reconnect':
-                handle.write.side_effect = lambda _: setattr(self.s, 'tool_token', 'new-generation')
-            with self.assertRaises(IOError):
-                await self.s.upload('/original', reader(b'new'))
-            handle.close.assert_awaited_once()
-            channel.rename.assert_not_awaited()
-            tmp, mode = channel.open.call_args.args
-            self.assertEqual(mode, 'xb')
-            self.assertTrue(tmp.endswith('.part'))
-            channel.remove.assert_awaited_once_with(tmp)
-
-    async def test_collision_after_listing_does_not_overwrite(self):
-        channel = self.s.sftp
-        channel.listdir.side_effect = [[], ['one.txt']]
-        channel.stat.return_value.size = 3
-        channel.rename.side_effect = [FileExistsError(), None]
-        self.assertEqual(await self.s.upload('/one.txt', reader(b'new')), ('/one(1).txt', True))
-        self.assertEqual(channel.rename.call_count, 2)
-
-    async def test_local_original_survives_broken_or_truncated_stream_and_close(self):
-        target = self.root / 'original'
-        target.write_bytes(b'original')
-        for failure in ('disconnect', 'short', 'close'):
-            handle = self.s.sftp.open.return_value = AsyncMock()
-            handle.stat.return_value.size = 3 if failure == 'close' else 5
-            handle.read.side_effect = [b'new', ConnectionError() if failure == 'disconnect' else b'']
-            if failure == 'close':
-                handle.close.side_effect = IOError('remote close')
-            with self.assertRaises(IOError):
-                await self.s.download_to_local('/file', target)
-            self.assertEqual(target.read_bytes(), b'original')
-            handle.close.assert_awaited_once()
-            self.assertFalse(list(self.root.glob('*.part')))
-
-    async def test_sftp_initialization_never_waits_for_diagnostic_listing(self):
-        channel = AsyncMock()
-        self.s.conn.start_sftp_client = AsyncMock(return_value=channel)
-        self.assertTrue(await asyncio.wait_for(self.s._start_sftp(), 1))
-        channel.listdir.assert_not_awaited()
-        channel.realpath.assert_not_awaited()
+    async def test_truncated_download_preserves_destination(self):
+        target = self.root / 'existing'; target.write_bytes(b'old')
+        @contextlib.asynccontextmanager
+        async def process(*args, **kwargs):
+            yield SimpleNamespace(stdout=reader(b'10\nabc'), stdin=Mock(), wait_closed=AsyncMock(), returncode=0)
+        self.s.conn.create_process = process
+        with self.assertRaisesRegex(OSError, '长度不符'):
+            await self.s.download_to_local('/remote', target)
+        self.assertEqual(target.read_bytes(), b'old')
+        self.assertFalse(list(self.root.glob('*.part')))
 
     async def test_incomplete_service_check_is_not_healthy(self):
         self.s.conn.run.side_effect = TimeoutError('timeout')
@@ -213,7 +157,31 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         self.s.conn.run.return_value = SimpleNamespace(stdout='', returncode=127)
         self.assertFalse((await self.s.check_failed_services())['complete'])
 
+    async def test_direct_files_without_escalation_and_link_entries(self):
+        self.s.password = None
+        self.s.conn.run.return_value = SimpleNamespace(returncode=0,
+            stdout='d\x0012\x001234.5\x00bin\x00f\x003\x009.0\x00a\tb\nc\x00')
+        entries = await self.s.list_dir('/')
+        self.assertEqual([e['name'] for e in entries], ['bin', 'a\tb\nc'])
+        self.assertTrue(entries[0]['is_dir'])
+        self.assertNotIn('sudo', self.s.conn.run.call_args.args[0])
+        self.assertEqual(self.s.conn.run.call_args.kwargs['input'], '')
+        self.s.conn.run.assert_awaited_once()
+
+    async def test_pty_opens_without_injection_and_file_commands_start_at_root(self):
+        self.s.status = 'connected'
+        self.s.conn.open_session = AsyncMock(return_value=(Mock(),Mock(),Mock()))
+        _, writer = await self.s.ensure_shell(24, 80)
+        writer.write.assert_not_called()
+        self.assertTrue(self.s._file_command('pwd').startswith('cd / && bash'))
+        self.s.auto_sudo = True
+        self.assertTrue(self.s._file_command('pwd').startswith('cd / && sudo '))
+        self.s.conn.run.return_value = SimpleNamespace(returncode=0,stdout='__ACCOUNT_OK__\n',stderr='')
+        await self.s._check_account_available()
+        self.assertTrue(self.s.conn.run.call_args.args[0].startswith('cd / &&'))
+
     async def test_binary_shell_stream_with_and_without_cached_sudo(self):
+        self.s.auto_sudo = True
         bash = 'C:/Program Files/Git/bin/bash.exe' if os.name == 'nt' else shutil.which('bash')
         if not bash or not Path(bash).exists():
             self.skipTest('Bash unavailable')
@@ -242,12 +210,12 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
         target.write_bytes(b'original')
         for cached, data in ((True, bytes(range(256))*2048), (False, b'')):
             progress = []
-            saved, renamed = await asyncio.wait_for(self.s.shell_upload(target.as_posix(), reader(data),
+            saved, renamed = await asyncio.wait_for(self.s.upload(target.as_posix(), reader(data),
                 size=len(data), progress=progress.append), 20)
             self.assertTrue(renamed)
             self.assertEqual(progress[-1], len(data))
             self.assertEqual(target.read_bytes(), b'original')
             self.assertEqual(Path(saved).read_bytes(), data)
-            await self.s.shell_download_to_local(saved, self.root / 'copy')
+            await self.s.download_to_local(saved, self.root / 'copy')
             self.assertEqual((self.root / 'copy').read_bytes(), data)
             self.assertFalse(list(self.root.glob('*.part')))

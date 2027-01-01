@@ -249,6 +249,19 @@ class RealHttpAndTerminalTests(unittest.IsolatedAsyncioTestCase):
         results = await asyncio.wait_for(asyncio.gather(*requests), 0.3)
         self.assertTrue(all(response.status == 409 for response in results))
 
+    async def test_auto_sudo_sends_one_root_first_command(self):
+        self.session.auto_sudo = True
+        ws = await self.client.ws_connect('/ws/terminal?sid=one')
+        try:
+            writer = self.session.stdin
+            await self.wait_until(lambda: bool(writer.writes))
+            self.assertEqual(writer.writes, [b'cd / && sudo -i\n'])
+            await self.session.stdout.queue.put(b'[sudo] password for tester: ')
+            await self.wait_until(lambda: len(writer.writes) > 1)
+            self.assertEqual(writer.writes, [b'cd / && sudo -i\n', b'fixture-only\n'])
+        finally:
+            await ws.close()
+
     async def test_stderr_eof_does_not_close_a_working_terminal(self):
         self.session.light_mode = True
         ws = await self.client.ws_connect('/ws/terminal?sid=one')

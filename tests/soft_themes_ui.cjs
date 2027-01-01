@@ -17,8 +17,8 @@ const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)
   await p.locator('.session-item[data-sid="fixture-a"] .name').click();
   await p.waitForFunction(()=>TermMgr.attach('fixture-a').receivedData);
   f.writeTerminal('fixture-a','\r\n\x1b[32mNAS service active\x1b[0m\r\n\x1b[33mVolume status warning\x1b[0m\r\n');
-  await p.click('#tab-sftp');
-  const file=p.locator('#sftp-list .file').first(), folder=p.locator('#sftp-list .dir').first();
+  await p.click('#tab-files');
+  const file=p.locator('#files-list .file').first(), folder=p.locator('#files-list .dir').first();
   await file.waitFor();
   const themes=await p.locator('#theme-select option').evaluateAll(opts=>opts.map(o=>o.value));
   assert(themes.includes('dark') && themes.length>=11);
@@ -40,13 +40,13 @@ const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)
   });
   for (const theme of themes) {
    await p.selectOption('#theme-select',theme);
-   await p.locator('#sftp-list').evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
+   await p.locator('#files-list').evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
    await folder.click();await p.mouse.move(0,0);
    const normal=await sample(file),selectedDir=await sample(folder);
    await file.hover();const hover=await sample(file);
    await file.click();const selectedHover=await sample(file);
    await p.mouse.move(0,0);const selected=await sample(file);
-   assert.equal(await p.locator('#sftp-list .selected').count(),1);
+   assert.equal(await p.locator('#files-list .selected').count(),1);
    assert.equal(await folder.evaluate(el=>el.classList.contains('selected')),false);
    assert.deepEqual(selectedHover,selected,theme);assert.deepEqual(selectedDir,selected,theme);
    assert(!normal.bar && !hover.bar && selected.bar && selected.weight>=600,theme);
@@ -54,15 +54,15 @@ const contrast=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)
    const ratios={row:contrast(selected.bg,normal.bg),hover:contrast(selected.bg,hover.bg),
     bar:contrast(selected.bg,selected.bar),ink:Math.min(...selected.ink.map(c=>contrast(c,selected.bg)))};
    report.selection.push({theme,normal,hover,selected,ratios});
-   await p.locator('#sftp-list').screenshot({path:path.join(output,`selection-${theme}.png`)});
+   await p.locator('#files-list').screenshot({path:path.join(output,`selection-${theme}.png`)});
    assert(ratios.ink>=4.5 && ratios.bar>=3 && ratios.row>=1.4 && ratios.hover>=1.15,`${theme}: ${JSON.stringify(ratios)}`);
   }
   await folder.click();await file.dispatchEvent('dragstart',{dataTransfer:await p.evaluateHandle(()=>new DataTransfer())});
-  assert.equal(await p.locator('#sftp-list .selected.file').count(),1);
-  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.click('#tab-sftp');await file.waitFor();
-  assert.equal(await p.locator('#sftp-list .selected').count(),0);
-  await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.click('#tab-sftp');
-  await p.locator('#sftp-list .selected.file').waitFor();
+  assert.equal(await p.locator('#files-list .selected.file').count(),1);
+  await p.locator('.session-item[data-sid="fixture-b"] .name').click();await p.click('#tab-files');await file.waitFor();
+  assert.equal(await p.locator('#files-list .selected').count(),0);
+  await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.click('#tab-files');
+  await p.locator('#files-list .selected.file').waitFor();
   console.log(`PASS file and folder selection in ${themes.length} themes, drag selection and session isolation`);
   for(const theme of ['linen','mist','sage']) {
    await p.selectOption('#theme-select',theme);

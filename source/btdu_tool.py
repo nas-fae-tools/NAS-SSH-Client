@@ -1,4 +1,4 @@
-"""Pinned, offline btdu assets and an SSH-stdin transfer (no SFTP subsystem)."""
+"""Pinned, offline btdu assets and an SSH-stdin transfer."""
 import base64
 import hashlib
 from pathlib import Path

@@ -28,10 +28,10 @@ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)
   await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();
   async function styles(){return p.evaluate(()=>{
    const css=s=>getComputedStyle(document.querySelector(s));
-   const pane=css('#sftp-pane'),body=css('#body-tool'),nav=css('.pane-tabs'),title=css('#tool-title');
+   const pane=css('#files-pane'),body=css('#body-tool'),nav=css('.pane-tabs'),title=css('#tool-title');
    return{pane:pane.backgroundColor,body:body.backgroundColor,nav:nav.backgroundColor,title:title.color};
   });}
-  async function shot(name){await p.locator(':focus').evaluateAll(els=>els.forEach(e=>e.blur()));await p.mouse.move(0,0);const box=await p.locator('#sftp-pane').boundingBox();await p.screenshot({path:path.join(output,name+'.png'),clip:{x:box.x,y:box.y,width:box.width,height:Math.min(660,box.height)}});}
+  async function shot(name){await p.locator(':focus').evaluateAll(els=>els.forEach(e=>e.blur()));await p.mouse.move(0,0);const box=await p.locator('#files-pane').boundingBox();await p.screenshot({path:path.join(output,name+'.png'),clip:{x:box.x,y:box.y,width:box.width,height:Math.min(660,box.height)}});}
   for(const theme of ['dark','carbonfox','kanagawa','rosepine','obsidian','light','edge','porcelain','linen','mist','sage']){
    await p.selectOption('#theme-select', theme);
    const palette=await p.evaluate(()=>{
@@ -40,12 +40,12 @@ function contrast(a,b){const x=luminance(a),y=luminance(b);return (Math.max(x,y)
      return {surface:rgb('panel'),tab:rgb('sel-bg'),card:rgb('panel-2'),accent:rgb('tools-accent'),ink:rgb('tools-on-accent')};
    });
    surfaces.add(palette.surface);
-   for(const id of ['sftp','device','tool']) {
+   for(const id of ['files','device','tool']) {
      await p.locator('#tab-'+id).click();
      assert.equal(await p.locator('#body-'+id).evaluate(el=>getComputedStyle(el).backgroundColor),palette.surface,theme+'/'+id);
    }
    for(const width of [264,340]){
-    await p.locator('#sftp-pane').evaluate((el,w)=>el.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
+    await p.locator('#files-pane').evaluate((el,w)=>el.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
     const home=await styles();assert.equal(home.pane,palette.surface);assert.equal(home.body,home.pane);
     assert(contrast(home.title,home.body)>=4.5,`${theme}: title contrast`);
     if(width===340&&['rosepine','carbonfox','light','linen'].includes(theme))await shot(`tools-home-${theme}`);

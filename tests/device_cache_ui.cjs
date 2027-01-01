@@ -108,7 +108,7 @@ const {fixture,chromium,output,setBrowser}=h.exports;
     await p.selectOption('#theme-select',theme);
     for(const width of [264,340]){
       const stats=await p.evaluate(width=>{
-        document.getElementById('sftp-pane').style.cssText=`width:${width}px;max-width:${width}px;min-width:0;flex:0 0 ${width}px`;
+        document.getElementById('files-pane').style.cssText=`width:${width}px;max-width:${width}px;min-width:0;flex:0 0 ${width}px`;
         const box=document.getElementById('device-info');
         const rings=[...box.querySelectorAll('.dev-ring')];
         const rail=el=>getComputedStyle(el.querySelector('circle')).stroke;
@@ -136,7 +136,7 @@ const {fixture,chromium,output,setBrowser}=h.exports;
     disk_storage_mounts:[{mount:'/volume123456',fstype:'btrfs',used:12345.67*1024**3,total:42123.45*1024**3}]});
   assert(await p.evaluate(()=>{
     const box=document.getElementById('device-info');
-    document.getElementById('sftp-pane').style.cssText='width:264px;min-width:0;flex:0 0 264px';
+    document.getElementById('files-pane').style.cssText='width:264px;min-width:0;flex:0 0 264px';
     const model=box.querySelector('[data-key="cpu"]').getBoundingClientRect();
     const cpu=box.querySelector('[data-key="cpu-usage"]').getBoundingClientRect();
     const disk=box.querySelector('.dev-mount .dev-ring').getBoundingClientRect();

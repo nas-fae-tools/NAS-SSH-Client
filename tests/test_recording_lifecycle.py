@@ -68,7 +68,7 @@ class RecordingLifecycleTests(unittest.IsolatedAsyncioTestCase):
         names = {'ws_terminal', '_finalize_recorder', '_consume_background_result',
                  '_cancel_session_background', '_reconnect_session', 'api_session_stop',
                  'api_session_delete', 'api_session_reconnect', 'api_session_edit_info',
-                 'api_session_create', 'api_session_duplicate', '_sftp_auto_setting'}
+                 'api_session_create', 'api_session_duplicate'}
         tree = ast.parse((SOURCE / 'main.py').read_text('utf-8-sig'))
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in names]
         self.assertEqual(len(nodes), len(names))

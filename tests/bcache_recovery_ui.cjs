@@ -34,8 +34,8 @@ h._compile(fs.readFileSync(harness,'utf8').replace('main().catch(error => { cons
   const body=p.locator('#tool-body'),card=(target)=>body.locator('.rc-card').filter({has:p.getByRole('heading',{name:target,exact:true})});
   const scan=p.locator('#tool-detect');
   await p.locator('.session-item[data-sid="fixture-a"] .name').click();await p.locator('#tab-tool').click();await p.locator('[data-module=recovery]').click();
-  await card('/volume4').waitFor();await p.locator('#sftp-pane').evaluate(el=>{el.style.setProperty('width','340px','important');el.style.setProperty('flex','0 0 340px','important');});
-  assert(Math.abs((await p.locator('#sftp-pane').boundingBox()).width-340)<1);
+  await card('/volume4').waitFor();await p.locator('#files-pane').evaluate(el=>{el.style.setProperty('width','340px','important');el.style.setProperty('flex','0 0 340px','important');});
+  assert(Math.abs((await p.locator('#files-pane').boundingBox()).width-340)<1);
   assert.equal(await scan.evaluate(el=>el.parentElement.className),'tool-heading');
   assert.equal(await body.getByText('缓存池 pool4',{exact:true}).count(),1);
   for(const [n,device,dirty] of [[3,'/dev/bcache0','0.0 k'],[4,'/dev/bcache1','4.9 G']]){
@@ -98,7 +98,7 @@ h._compile(fs.readFileSync(harness,'utf8').replace('main().catch(error => { cons
   assert.equal(await manual.getByText('✓ 原卷已只读挂载').count(),0);
   if(process.env.MANUAL_MOUNT_PREVIEW){
     await p.evaluate(()=>document.documentElement.setAttribute('data-theme','dark'));
-    await p.locator('#sftp-pane').evaluate(el=>{el.style.setProperty('width','435px','important');el.style.setProperty('flex','0 0 435px','important');});
+    await p.locator('#files-pane').evaluate(el=>{el.style.setProperty('width','435px','important');el.style.setProperty('flex','0 0 435px','important');});
     await p.evaluate(()=>document.fonts.ready);await p.mouse.move(0,0);
     await p.addStyleTag({content:'#toasts {visibility:hidden;}'});
     const header=await p.locator('#body-tool .tool-heading').boundingBox(), box=await manual.boundingBox();

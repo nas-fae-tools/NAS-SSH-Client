@@ -227,7 +227,7 @@ async def _receive_logs(reader, target, progress, check):
 
 
 async def _transfer_logs(session, target, progress, check):
-    # One short-lived exec channel. No SFTP, shell terminal or monitor state changes.
+    # One short-lived exec channel. No interactive terminal or monitor state changes.
     source = (ROOT / 'remote' / 'wake_monitor.py').read_text(encoding='utf8')
     cmd, body = probe_command(source, {'action':'export', 'marker':uuid.uuid4().hex})
     check()

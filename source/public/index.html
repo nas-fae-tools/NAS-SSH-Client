@@ -74,7 +74,7 @@
         <optgroup label="柔和浅色"><option value="linen">暖米白</option><option value="mist">雾灰</option><option value="sage">浅青灰</option></optgroup>
       </select>
       <button class="btn btn-icon" id="btn-settings" type="button" title="偏好设置" aria-label="偏好设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg></button>
-      <button class="btn btn-icon" id="btn-toggle-details" type="button" title="显示或收起详情" aria-label="显示或收起详情" aria-expanded="true" aria-controls="sftp-pane"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+      <button class="btn btn-icon" id="btn-toggle-details" type="button" title="显示或收起详情" aria-label="显示或收起详情" aria-expanded="true" aria-controls="files-pane"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
     </div>
   </header>
 
@@ -136,41 +136,35 @@
 
         <div class="pane-resizer" id="pane-resizer" title="左右拖动调整宽度"></div>
 
-        <section class="pane sftp-pane" id="sftp-pane">
+        <section class="pane files-pane" id="files-pane">
           <div class="pane-tabs" role="group" aria-label="详情功能">
             <span class="pane-tab-indicator" aria-hidden="true"></span>
-            <button class="pane-tab" id="tab-sftp" data-tab="sftp">文件</button>
+            <button class="pane-tab" id="tab-files" data-tab="files">文件</button>
             <button class="pane-tab active" id="tab-device" data-tab="device">设备</button>
             <button class="pane-tab" id="tab-tool" data-tab="tool">工具</button>
           </div>
 
           <!-- 文件传输 -->
-          <div class="pane-tab-body" id="body-sftp" hidden>
+          <div class="pane-tab-body" id="body-files" hidden>
             <div class="pane-head">
-              <span class="panel-section-title">文件传输 <span class="panel-section-note" id="sftp-owner"></span></span>
-              <label class="sftp-view-toggle" title="部分 NAS 的 SFTP 会被隔离成独立文件视图，开启终端视图可与左侧终端看到的一致（通过 shell 命令获取）">
-                  <input type="checkbox" id="sftp-shell-view" />
-                  <span>终端视图</span>
-                </label>
-              <div class="sftp-tools">
-                <button class="btn btn-sm" id="sftp-up" title="上传到 NAS">↑ 上传</button>
-                <button class="btn btn-sm" id="sftp-down" title="下载到本机">↓ 下载</button>
-                <button class="btn btn-sm" id="sftp-mkdir" title="新建目录" aria-label="新建目录">＋</button>
-                <button class="btn btn-sm" id="sftp-refresh" title="刷新" aria-label="刷新">↻</button>
-                <details class="file-more"><summary aria-label="更多文件操作" title="更多操作">•••</summary>
-                <button class="btn btn-sm" id="sftp-stop" title="停止 SFTP 通道（SSH 连接保持，可随时重新连接）">停止 SFTP</button></details>
-                <input type="file" id="sftp-file" hidden />
+              <span class="panel-section-title">文件传输 <span class="panel-section-note" id="files-owner"></span></span>
+              <div class="files-tools">
+                <button class="btn btn-sm" id="files-up" title="上传到 NAS">↑ 上传</button>
+                <button class="btn btn-sm" id="files-down" title="下载文件或文件夹到本机（Ctrl 逐项选择，Shift 连续选择）">↓ 下载</button>
+                <button class="btn btn-sm" id="files-mkdir" title="新建目录" aria-label="新建目录">＋</button>
+                <button class="btn btn-sm" id="files-refresh" title="刷新" aria-label="刷新">↻</button>
+                <input type="file" id="files-file" hidden />
               </div>
             </div>
-            <div class="sftp-path">
-              <button class="btn btn-sm" id="sftp-updir">↑ 上级</button>
-              <input autocomplete="off" type="text" id="sftp-path" value="/" />
-              <button class="btn btn-sm" id="sftp-goto">前往</button>
+            <div class="files-path">
+              <button class="btn btn-sm" id="files-updir">↑ 上级</button>
+              <input autocomplete="off" type="text" id="files-path" value="/" />
+              <button class="btn btn-sm" id="files-goto">前往</button>
             </div>
-            <div class="sftp-list" id="sftp-list">
-              <div class="sftp-empty">请先在左侧选择一个已连接的会话。</div>
+            <div class="files-list" id="files-list">
+              <div class="files-empty">请先在左侧选择一个已连接的会话。</div>
             </div>
-            <div class="sftp-progress" id="sftp-progress" hidden>
+            <div class="files-progress" id="files-progress" hidden>
               <div class="sp-row">
                 <span class="sp-name" id="sp-name">上传中…</span>
                 <button class="btn btn-sm sp-cancel" id="sp-cancel" type="button">取消</button>
@@ -178,8 +172,7 @@
               <div class="sp-bar"><div class="sp-fill" id="sp-fill"></div></div>
               <div class="sp-info" id="sp-info">0%</div>
             </div>
-            <div id="sftp-recent" hidden role="status"><span></span><button class="btn btn-sm" id="sp-locate">定位</button></div>
-            <div class="sftp-foot" id="sftp-foot"></div>
+            <div class="files-foot" id="files-foot"></div>
           </div>
 
           <!-- 设备信息 -->
@@ -343,7 +336,7 @@
         </label>
         <label class="fld fld-check">
           <input type="checkbox" id="f-light" />
-          <span>轻量连接（仅终端）——测速服务器等菜单型设备勾选：跳过 SFTP/预检，秒连</span>
+          <span>轻量连接（仅终端）——测速服务器等菜单型设备勾选：跳过账号预检，秒连</span>
         </label>
       </div>
       <div class="modal-foot">
@@ -444,8 +437,8 @@
         </div>
         <div class="settings-row">
           <span class="settings-label">右侧栏宽度</span>
-          <div class="pct-control" data-target="sftp">
-            <input type="range" step="1" aria-label="右侧栏宽度"><span class="pct-value" id="setting-sftp-pct"></span>
+          <div class="pct-control" data-target="files">
+            <input type="range" step="1" aria-label="右侧栏宽度"><span class="pct-value" id="setting-files-pct"></span>
           </div>
         </div>
         <div class="settings-row">
@@ -460,13 +453,6 @@
           <label class="fld-check save-check">
             <input type="checkbox" id="set-confirm-delete" checked />
             <span>删除已保存连接时弹出确认窗口</span>
-          </label>
-        </div>
-        <div class="settings-row">
-          <span class="settings-label">SFTP 默认连接</span>
-          <label class="fld-check save-check">
-            <input type="checkbox" id="set-sftp-auto" checked />
-            <span>连接 SSH 时自动建立 SFTP 通道（关闭后需在文件传输面板手动连接；仅对新连接生效）</span>
           </label>
         </div>
         </section><section id="settings-updates" hidden>
@@ -577,7 +563,7 @@
   <script src="/static/vendor/xterm/xterm-addon-fit.js"></script>
   <script src="/static/js/status.js"></script>
   <script src="/static/js/terminal.js"></script>
-  <script src="/static/js/sftp.js"></script>
+  <script src="/static/js/files.js"></script>
   <script src="/static/js/device.js"></script>
   <script src="/static/js/tool.js"></script>
   <script src="/static/js/snapshot.js"></script>

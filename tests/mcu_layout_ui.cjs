@@ -32,7 +32,7 @@ const device={sn:'H43001-DEMO',uglink:'https://ug.link/demo',model:'DH4300 Plus'
       for(const theme of ['light','dark','carbonfox','kanagawa','rosepine','edge','obsidian','porcelain','linen','mist','sage']){
         await p.selectOption('#theme-select',theme);
         for(const width of [220,260,280,320,400]){
-          await p.locator('#sftp-pane').evaluate((el,w)=>{el.style.width=w+'px';},width);
+          await p.locator('#files-pane').evaluate((el,w)=>{el.style.width=w+'px';},width);
           const b=await layout();
           assert(b.overview.bottom<=b.card.y && b.card.bottom<=b.next.y,'Upgrade card stays between overview and resources');
           for(const part of b.parts){
@@ -50,7 +50,7 @@ const device={sn:'H43001-DEMO',uglink:'https://ug.link/demo',model:'DH4300 Plus'
     await p.selectOption('#theme-select','light');
     await p.waitForFunction(()=>!document.querySelector('#toasts .toast'));
     for(const [name,width] of [['wide',400],['narrow',260]]){
-      await p.locator('#sftp-pane').evaluate((el,w)=>{el.style.width=w+'px';},width);
+      await p.locator('#files-pane').evaluate((el,w)=>{el.style.width=w+'px';},width);
       const b=await layout();
       if(name==='wide') assert(Math.abs(b.button.y+b.button.h/2-b.reminder.y-b.reminder.h/2)<1);
       else {
@@ -58,10 +58,10 @@ const device={sn:'H43001-DEMO',uglink:'https://ug.link/demo',model:'DH4300 Plus'
         assert(b.button.w>=b.card.w-28,'Narrow copy button fills the card content width');
       }
       const target=path.join(output,'mcu-layout-'+name+'.png');
-      await p.locator('#sftp-pane').screenshot({path:target});report.captures.push({name,width,path:target});
+      await p.locator('#files-pane').screenshot({path:target});report.captures.push({name,width,path:target});
     }
     await p.selectOption('#theme-select','carbonfox');
-    await p.locator('#sftp-pane').screenshot({path:path.join(output,'mcu-layout-narrow-dark.png')});
+    await p.locator('#files-pane').screenshot({path:path.join(output,'mcu-layout-narrow-dark.png')});
     assert.deepEqual(f.evidence.pageErrors,[]);assert.deepEqual(f.evidence.violations,[]);
     report.passed=true;console.log(`PASS ${report.scenarios.length} responsive MCU layouts and wide/narrow captures`);
   }finally{

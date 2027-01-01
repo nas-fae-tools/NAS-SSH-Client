@@ -91,15 +91,15 @@ const report={checks:[]};
   for(const theme of ['light','dark','carbonfox','kanagawa','rosepine','edge','obsidian','porcelain','linen','mist','sage']){
    await p.evaluate(t=>document.documentElement.dataset.theme=t,theme);
    for(const width of [264,340]){
-    await p.locator('#sftp-pane').evaluate((e,w)=>e.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
+    await p.locator('#files-pane').evaluate((e,w)=>e.style.cssText=`width:${w}px;max-width:${w}px;min-width:0;flex:0 0 ${w}px`,width);
     assert(await p.locator('.btdu-form').evaluate(e=>e.scrollWidth<=e.clientWidth+1),`${theme}/${width} overflow`);
     assert.equal(await p.locator('#tool-body button').count(),2);
    }
-   if(['carbonfox','light'].includes(theme))await p.locator('#sftp-pane').screenshot({path:path.join(output,`btdu-${theme}.png`)});
+   if(['carbonfox','light'].includes(theme))await p.locator('#files-pane').screenshot({path:path.join(output,`btdu-${theme}.png`)});
   }
   await p.evaluate(()=>document.documentElement.dataset.theme='carbonfox');
-  await p.locator('#sftp-pane').evaluate(e=>e.style.cssText='width:300px;max-width:300px;min-width:0;flex:0 0 300px');
-  await p.locator('#sftp-pane').screenshot({path:path.join(output,'btdu-injected.png')});
+  await p.locator('#files-pane').evaluate(e=>e.style.cssText='width:300px;max-width:300px;min-width:0;flex:0 0 300px');
+  await p.locator('#files-pane').screenshot({path:path.join(output,'btdu-injected.png')});
   report.checks.push('11 themes at 264/340px, only volume selector and two actions');
 
   let oldDone,oldReady;infoRelease=new Promise(r=>oldDone=r);const oldSeen=new Promise(r=>oldReady=r);infoArrived=oldReady;

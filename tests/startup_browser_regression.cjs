@@ -219,7 +219,7 @@ async function scenario(mode, root) {
     assert.deepEqual(s.pageErrors, []);
     assert.deepEqual(s.consoleErrors, []);
     const files = s.staticFiles.map(x => x.path);
-    for (const file of ['index.html', 'js/app.js', 'js/terminal.js', 'js/device.js', 'js/sftp.js', 'js/tool.js',
+    for (const file of ['index.html', 'js/app.js', 'js/terminal.js', 'js/device.js', 'js/files.js', 'js/tool.js',
       'js/status.js', 'vendor/xterm/xterm.js', 'vendor/xterm/xterm-addon-fit.js', 'vendor/xterm/xterm.css', 'css/style.css']) {
       assert.ok(files.includes(file), '必须加载完整前端: ' + file);
       if (integrated && file !== 'index.html') {
