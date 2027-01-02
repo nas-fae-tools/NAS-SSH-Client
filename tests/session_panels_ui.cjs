@@ -59,6 +59,23 @@ const {fixture, chromium, selectSession, waitUntil, setBrowser} = h.exports;
     const held = k => p.waitForFunction(k => !!holds[k],k);
     const release = k => p.evaluate(k => { holds[k](); delete modes[k]; },k);
     const calls = k => p.evaluate(k => calls.filter(x => x.kind === k),k);
+    await p.evaluate(() => { window.__toolSessionInfo('fixture-a').lightMode = true; });
+    await selectSession(p,a);
+    await p.evaluate(() => {
+      for (const status of ['connecting','connected']) {
+        window.dispatchEvent(new CustomEvent('termstatus',{detail:{sid:'fixture-a',status}}));
+      }
+    });
+    assert.match(await text('#device-info'),/轻量连接/);
+    assert.equal(await p.locator('#device-refresh').isDisabled(),true);
+    for (const id of ['btn-services','btn-smart','btn-background-tasks']) {
+      assert.equal(await p.locator('#'+id).isDisabled(),true);
+    }
+    await press('#tab-tool');
+    assert.match(await text('#tool-body'),/轻量连接/);
+    await p.evaluate(() => { window.__toolSessionInfo('fixture-a').lightMode = false; });
+    await selectSession(p,b);
+    assert.equal(await p.locator('#device-refresh').isDisabled(),false);
     await mode('list','hold'); await selectSession(p,a); assert.equal((await calls('list')).length,0); await press('#tab-files'); await held('list');
     await p.evaluate(() => delete modes.list); await select(b); await release('list');
     assert.equal(await text('#files-list .nm'), b+'.txt');

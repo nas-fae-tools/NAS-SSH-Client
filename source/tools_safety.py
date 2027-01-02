@@ -272,10 +272,14 @@ class StorageTools:
         dev = int(dev)
         # Linux dev_t (major / minor); the client also runs on Windows.
         disk = '%d:%d' % ((dev >> 8 & 0xfff) | (dev >> 32 & 0xfffff000), (dev & 255) | (dev >> 12 & 0xffffff00))
+        def backing_matches(row):
+            # Some util-linux versions pad BACK-MAJ:MIN even in JSON output.
+            return str(row.get('back-ino')) == inode and str(row.get('back-maj:min')).strip() == disk
+
         attached = [r for r in rows if r['name'] == loop or r.get('back-file') == owner['image'] or
-                    (str(r.get('back-ino')) == inode and r.get('back-maj:min') == disk)]
+                    backing_matches(r)]
         if (len(attached) != 1 or attached[0]['name'] != loop or attached[0].get('back-file') != owner['image']
-                or str(attached[0].get('back-ino')) != inode or attached[0].get('back-maj:min') != disk):
+                or not backing_matches(attached[0])):
             raise RuntimeError('loop 的路径、设备或文件编号不匹配，已停止')
         await self._image_op('verify', **owner)
 

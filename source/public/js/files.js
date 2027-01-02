@@ -274,7 +274,6 @@ const RemoteFiles = (() => {
     const s = active;
     if (!file || !current(s)) return;
     if (s.job) return Status.toast('上传中','请等待当前文件上传完成','info');
-    if (file.size > 256 * 1024 * 1024) return notify(s,'文件过大','暂不支持单次上传超过 256 MB 的文件','err');
     const target = {path:fullPath(s,file.name)};
     return transfer(s,file,target);
   }

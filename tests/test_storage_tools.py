@@ -197,6 +197,23 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         s = session(); s._tool_run = AsyncMock(return_value=json.dumps({"loopdevices": [{"name": "/dev/loop1", "back-file": "/a"}, {"name": "/dev/loop7", "back-file": "/a"}]}))
         with self.assertRaises(RuntimeError): await s._find_loop_for_img("/a")
 
+    async def test_padded_loop_device_number_preserves_identity_checks(self):
+        s = session()
+        row = {'name': OWNER['loop'], 'back-file': OWNER['image'],
+               'back-ino': 2, 'back-maj:min': '       0:1  '}
+        s._image_op = AsyncMock()
+        s._tool_run = AsyncMock(return_value=json.dumps({'loopdevices': [row]}))
+        await s._check_loop(OWNER)
+        s._image_op.assert_awaited_once_with('verify', **OWNER)
+        s._image_op.reset_mock()
+        for rows in ([dict(row, **{'back-maj:min': '       0:2  '})],
+                     [dict(row, **{'back-ino': 3})],
+                     [row, dict(row, name='/dev/loop8', **{'back-file': '/another/path'})]):
+            s._tool_run.return_value = json.dumps({'loopdevices': rows})
+            with self.assertRaisesRegex(RuntimeError, '不匹配'):
+                await s._check_loop(OWNER)
+        s._image_op.assert_not_awaited()
+
     async def test_mount_command_failure_is_unknown(self):
         s = session(); s._sudo_run = AsyncMock(return_value=response("", 1, "lsblk failed"))
         with self.assertRaises(RuntimeError): await s._is_lv_mounted("vg", "data")
@@ -576,7 +593,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_api_business_envelope_and_token(self):
         from aiohttp import web
         tree=ast.parse((ROOT/'source/main.py').read_text('utf-8-sig'))
-        selected=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in ('json_tool','json_err','api_snapshot_delete')]
+        selected=[n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name in ('_tool_session','json_tool','json_err','api_snapshot_delete')]
         s=session();s.snapshot_delete=AsyncMock(return_value={"ok":False,"msg":"failed","steps":["kept"]})
         ns={"web":web,"get_session":lambda sid:s}
         exec(compile(ast.Module(body=selected,type_ignores=[]),'<tool-api>','exec'),ns)

@@ -28,6 +28,18 @@ const summary = r => ({baseline:r.baseline, corners:r.corners.map(c=>({dir:c.dir
     // All four corners: 120 pointer moves must require one native handoff per gesture.
     const points = {nw:[3,3,123,123], ne:[1397,3,1277,123], sw:[3,813,123,693], se:[1397,813,1277,693],
       n:[700,3,700,43], s:[700,813,700,773], w:[3,400,43,400], e:[1397,400,1357,400]};
+    if (!baseline && !process.env.RESIZE_LAYOUT_ONLY) {
+      const cursorAt = (x,y) => p.evaluate(([x,y]) => getComputedStyle(document.elementFromPoint(x,y)).cursor,[x,y]);
+      assert.equal(await cursorAt(700,4),'ns-resize');
+      assert.notEqual(await cursorAt(700,5),'ns-resize');
+      await p.mouse.move(700,8); await p.mouse.down();
+      await p.mouse.move(700,28); await p.mouse.up();
+      assert.equal(seen.some(r=>r.key==='resize_start'),false);
+      await p.evaluate(()=>window.__setMaxIcon(true));
+      assert.notEqual(await cursorAt(700,3),'ns-resize');
+      await p.evaluate(()=>window.__setMaxIcon(false));
+      assert.equal(await cursorAt(700,3),'ns-resize');
+    }
     for (const [dir,[x,y,ex,ey]] of (process.env.RESIZE_LAYOUT_ONLY ? [] : Object.entries(points))) {
       const start = seen.length;
       await p.mouse.move(x,y); await p.mouse.down(); await p.waitForTimeout(65);

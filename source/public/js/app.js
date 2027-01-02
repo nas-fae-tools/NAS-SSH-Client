@@ -515,6 +515,10 @@
   }
 
   function render() {
+    const lightMode = !!sessions[current]?.lightMode;
+    for (const id of ['btn-services', 'btn-smart', 'btn-background-tasks']) {
+      document.getElementById(id).disabled = lightMode;
+    }
     const ids = orderedIds();
     const list = document.getElementById("session-list");
     // v2.22.13: 全局唯一选中——回放激活时实时会话卡不亮绿框（与顶部 tab 互斥规则一致）
@@ -1829,6 +1833,7 @@
 
     // Keep both vector glyphs mounted so state changes can cross-fade cleanly.
     function setMaxIcon(maximized) {
+      document.body.classList.toggle('window-maximized', !!maximized);
       if (!max) return;
       max.classList.toggle('is-maximized', !!maximized);
       max.title = maximized ? "还原" : "最大化";
@@ -1850,7 +1855,7 @@
   // 拖拽时把「方向 + 绝对目标几何」交给后端，由 ctypes SetWindowPos 直接设完整外框。
   //
   // 关键设计（彻底消除闪 + 松手位置偏差）：
-  //   1) 命中判定在内容区(innerWidth/innerHeight)做——鼠标本来就在 WebView2 内容区里，没问题。
+  //   1) 边缘元素同时决定光标和命中区域。
   //   2) 拖拽基准改为「后端 GetWindowRect 真实外框(物理像素)」+「鼠标屏幕位移」直接算目标几何。
   //      全程在同一坐标系(物理像素)下，不混用 pywebview 逻辑像素与内容区像素，
   //      因此左/上/左上/左下/右上这些需要移动原点的方向也不会错位。
@@ -1858,7 +1863,6 @@
   //   4) v1.35：mousedown 用 capture 阶段监听并在命中缩放方向时 stopPropagation()，
   //      从源头阻断 pywebview 的标题栏拖动（见下方 mousedown 处注释），上边缘/上角不再闪。
   function initWindowResizer() {
-    const EDGE = 8;        // 边缘命中阈值(px)，角上 8x8 更容易命中
     const MIN_W = 900, MIN_H = 620;
     const CURSORS = {
       e: "ew-resize", w: "ew-resize",
@@ -1870,6 +1874,7 @@
     for (const edge of Object.keys(CURSORS)) {
       const handle = document.createElement("div");
       handle.className = "window-resize-edge edge-" + edge;
+      handle.dataset.resizeDirection = edge;
       handle.setAttribute("aria-hidden", "true");
       handle.style.cursor = CURSORS[edge];
       document.body.appendChild(handle);
@@ -1883,22 +1888,6 @@
     // 拖拽开始时的真实外框几何（来自后端 GetWindowRect，物理像素），作为绝对基准
     let startX = 0, startY = 0, startOW = 0, startOH = 0;
     let rafId = null, latestDX = 0, latestDY = 0;
-
-    // 命中方向：四边 + 四角。cx/cy 为视口内坐标（内容区）。
-    function hitDir(cx, cy) {
-      const w = window.innerWidth, h = window.innerHeight;
-      const inL = cx <= EDGE, inR = cx >= w - EDGE;
-      const inT = cy <= EDGE, inB = cy >= h - EDGE;
-      if (inL && inT) return "nw";
-      if (inR && inT) return "ne";
-      if (inL && inB) return "sw";
-      if (inR && inB) return "se";
-      if (inL) return "w";
-      if (inR) return "e";
-      if (inT) return "n";
-      if (inB) return "s";
-      return "";
-    }
 
     // 根据方向 + 鼠标屏幕位移，算出「绝对目标几何(物理像素)」：固定边不动，拖拽边跟随鼠标。
     // v1.35 恢复 Windows 原生缩放行为：n/nw/ne 顶部跟随鼠标、底部固定。
@@ -1955,17 +1944,6 @@
       winResize(dir, g.x, g.y, g.w, g.h);
     }
 
-    document.addEventListener("pointermove", (e) => {
-      if (resizing || dragging) return;
-      if (savedDrag && savedDrag.active) return;
-      const d = hitDir(e.clientX, e.clientY);
-      if (d) {
-        document.body.style.cursor = CURSORS[d] || "default";
-      } else if (document.body.style.cursor && document.body.style.cursor !== "default") {
-        document.body.style.cursor = "";
-      }
-    });
-
     // 鼠标移动/拉伸各向 Windows 交接一次；触控与旧环境保留几何路径。
     let dragging = false;
     let dragStartSX = 0, dragStartSY = 0;
@@ -1983,7 +1961,7 @@
       if (e.button !== 0 || e.isPrimary === false) return;
       // 标题栏按钮（最小化/最大化/关闭）：放行，不拦截
       if (e.target && e.target.closest && e.target.closest(".titlebar-actions")) return;
-      const d = hitDir(e.clientX, e.clientY);
+      const d = e.target.closest?.('.window-resize-edge')?.dataset.resizeDirection;
       const onTitlebar = !!(e.target && e.target.closest && e.target.closest(".titlebar"));
       if (!d && !onTitlebar) return;   // 既不在边缘也不在标题栏：与本模块无关
       e.preventDefault();

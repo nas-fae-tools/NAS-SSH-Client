@@ -202,7 +202,7 @@ const Tool = (() => {
     cancelToolDrag?.();
     const st = ensureState(s);
     disarm();
-    if (!st.module) {
+    if (!st.module || meta(s).lightMode) {
       renderModuleList(s);
     } else {
       renderedSid = s; renderedState = st;
@@ -505,6 +505,13 @@ const Tool = (() => {
     const st = ensureState(s);
     renderedState=st;
     st.module = null;
+    if (meta(s).lightMode) {
+      st.needsProbe = false;
+      body.innerHTML = '<div class="tool-foot-hint">轻量连接仅提供终端。</div>';
+      updateHead(s);
+      headSubtitle.textContent = '';
+      return;
+    }
     body.innerHTML = `<div class="tool-modules">${toolOrder.map(id => {
       const [icon, name, desc, detail = desc] = modules[id];
       const slot = id==='snapshot'?st.snap:st[id];

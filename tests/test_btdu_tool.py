@@ -196,7 +196,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         from aiohttp import web
         tree = ast.parse((Path(__file__).resolve().parents[1] / 'source/main.py').read_text('utf-8-sig'))
         selected = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                    and n.name in ('json_tool', 'json_err', 'api_btdu_install')]
+                    and n.name in ('_tool_session', 'json_tool', 'json_err', 'api_btdu_install')]
         s = self.session()
         s.btdu_install = AsyncMock(return_value={'ok': True, 'installed': True})
         ns = {'web': web, 'get_session': lambda sid: s}

@@ -1291,8 +1291,15 @@ def get_session(sid: str):
     return s
 
 
+def _tool_session(sid: str):
+    session = get_session(sid)
+    if session.light_mode:
+        raise web.HTTPForbidden(text='轻量连接仅提供终端')
+    return session
+
+
 def _file_session(params, sid=None):
-    session = get_session(sid or params.get('sid', ''))
+    session = _tool_session(sid or params.get('sid', ''))
     if session.status != 'connected' or not session.tool_token or params.get('token') != session.tool_token:
         raise web.HTTPConflict(text='连接已改变，请刷新后重试')
     return session
@@ -1998,14 +2005,14 @@ async def api_device_info(request: web.Request) -> web.Response:
 
 async def api_lvm_space(request: web.Request) -> web.Response:
     """Check system disk headroom without running the full LVM probe."""
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     return json_tool(await session.snapshot_space())
 
 
 async def api_lvm_usage(request: web.Request) -> web.Response:
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     return json_tool(await session.snapshot_usage())
@@ -2014,7 +2021,7 @@ async def api_lvm_usage(request: web.Request) -> web.Response:
 async def api_lvm_info(request: web.Request) -> web.Response:
     """探测远端 LVM 拓扑，供前端选择给哪个 LV 创建快照。"""
     sid = request.query.get("sid", "")
-    session = get_session(sid)
+    session = _tool_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2072,7 +2079,7 @@ async def api_bcache_recovery(request: web.Request) -> web.Response:
     import base64
     import shlex
     import zlib
-    session = get_session(request.query.get('sid', ''))
+    session = _tool_session(request.query.get('sid', ''))
     if session.status != 'connected' or not session.tool_token or request.query.get('token') != session.tool_token:
         return json_err('连接已变化，请重新扫描', 409)
     try:
@@ -2100,7 +2107,7 @@ async def api_bcache_info(request: web.Request) -> web.Response:
     if not BCACHE_ENABLED:
         return json_err(_BCACHE_DISABLED_MSG)
     sid = request.query.get("sid", "")
-    session = get_session(sid)
+    session = _tool_session(sid)
     try:
         result = await session.get_bcache_info()
     except Exception as e:  # noqa: BLE001
@@ -2113,7 +2120,7 @@ async def api_bcache_unload(request: web.Request) -> web.Response:
     if not BCACHE_ENABLED:
         return json_err(_BCACHE_DISABLED_MSG)
     sid = request.query.get("sid", "")
-    session = get_session(sid)
+    session = _tool_session(sid)
     try:
         result = await session.bcache_unload()
     except Exception as e:  # noqa: BLE001
@@ -2124,7 +2131,7 @@ async def api_bcache_unload(request: web.Request) -> web.Response:
 # ---------- v1.79：BTRFS 平衡（balance） ----------
 async def api_btrfs_scan(request: web.Request) -> web.Response:
     """扫描 /volume* 挂载点，仅列出 btrfs 文件系统（同设备多挂载点去重）。"""
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     try:
         result = await session.get_btrfs_volumes()
     except Exception as e:  # noqa: BLE001
@@ -2138,7 +2145,7 @@ async def api_btrfs_info(request: web.Request) -> web.Response:
     mount = request.query.get("mount", "")
     if not mount:
         return json_err("缺少 mount 参数")
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     try:
         result = await session.get_btrfs_usage(mount)
     except Exception as e:  # noqa: BLE001
@@ -2149,7 +2156,7 @@ async def api_btrfs_info(request: web.Request) -> web.Response:
 
 async def api_btrfs_overview(request: web.Request) -> web.Response:
     """每卷总览（v1.81）：健康度（建议/紧急平衡）+ balance 进度，前端一次抓全。"""
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     try:
         result = await session.get_btrfs_overview()
     except Exception as e:  # noqa: BLE001
@@ -2160,7 +2167,7 @@ async def api_btrfs_overview(request: web.Request) -> web.Response:
 
 async def api_btrfs_balance_overview(request: web.Request) -> web.Response:
     """v2.14: 轻量 balance 总览（单次批量 SSH 往返），供前端 20 秒 watch 刷新进度百分比。"""
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     try:
         result = await session.get_btrfs_balance_overview()
     except Exception as e:  # noqa: BLE001
@@ -2417,7 +2424,7 @@ async def api_btrfs_balance_start(request: web.Request) -> web.Response:
     dusage = int(raw)
     if any(request.query.get(key, "0") not in ("0", "1") for key in ("musage", "full")):
         return json_err("平衡选项无效，请重新核对")
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2436,7 +2443,7 @@ async def api_btrfs_balance_status(request: web.Request) -> web.Response:
     mount = request.query.get("mount", "")
     if not mount:
         return json_err("缺少 mount 参数")
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     try:
         result = await session.btrfs_balance_status(mount)
     except Exception as e:  # noqa: BLE001
@@ -2450,7 +2457,7 @@ async def api_btrfs_balance_cancel(request: web.Request) -> web.Response:
     mount = request.query.get("mount", "")
     if not mount:
         return json_err("缺少 mount 参数")
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2470,7 +2477,7 @@ async def api_snapshot_create(request: web.Request) -> web.Response:
     img = request.query.get("img", "/overlay/snap.img")
     if not vg or not lv or not size:
         return json_err("缺少参数：vg / lv / size 均为必填")
-    session = get_session(sid)
+    session = _tool_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2489,7 +2496,7 @@ async def api_snapshot_delete(request: web.Request) -> web.Response:
     binding = request.query.get("binding", "")
     if not vg or not snap:
         return json_err("缺少参数：vg / snap")
-    session = get_session(sid)
+    session = _tool_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2508,7 +2515,7 @@ async def api_snapshot_restore(request: web.Request) -> web.Response:
     binding = request.query.get("binding", "")
     if not vg or not snap:
         return json_err("缺少参数：vg / snap")
-    session = get_session(sid)
+    session = _tool_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2522,7 +2529,7 @@ async def api_snapshot_restore(request: web.Request) -> web.Response:
 async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
     """v1.94：快照还原后台合并进度。返回 job 状态（merging/cleaning/done/error/none）。"""
     sid = request.query.get("sid", "")
-    session = get_session(sid)
+    session = _tool_session(sid)
     job = getattr(session, "restore_job", None)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
@@ -2535,11 +2542,11 @@ async def api_snapshot_restore_progress(request: web.Request) -> web.Response:
 
 
 async def api_btdu_info(request: web.Request) -> web.Response:
-    return json_tool(await get_session(request.query.get("sid", "")).btdu_info())
+    return json_tool(await _tool_session(request.query.get("sid", "")).btdu_info())
 
 
 async def api_btdu_install(request: web.Request) -> web.Response:
-    session = get_session(request.query.get("sid", ""))
+    session = _tool_session(request.query.get("sid", ""))
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新检测后操作", code=409)
     return json_tool(await session.btdu_install(request.query.get("mount", "")))
@@ -2549,7 +2556,7 @@ async def api_volume_occupants(request: web.Request) -> web.Response:
     """v1.95：扫描占用指定挂载点的进程（按服务/容器/会话归并）。参数 mount。"""
     sid = request.query.get("sid", "")
     mount = request.query.get("mount", "")
-    session = get_session(sid)
+    session = _tool_session(sid)
     try:
         result = await session.volume_occupants(mount)
     except Exception as e:  # noqa: BLE001
@@ -2567,7 +2574,7 @@ async def api_volume_service(request: web.Request) -> web.Response:
         return json_err("缺少参数：unit / action")
     if not request.query.get('mount') or not request.query.get('scan_id'):
         return json_err('请先扫描目标存储卷', code=409)
-    session = get_session(sid)
+    session = _tool_session(sid)
     if request.query.get("token") != session.tool_token:
         return json_err("连接已改变，请重新探测后操作", code=409)
     try:
@@ -2593,8 +2600,10 @@ async def api_files_upload(request: web.Request) -> web.Response:
         job['written'] = count
     try:
         size = request.content_length
-        if size is None or not 0 <= size <= 256 * 1024 * 1024:
-            return json_err('上传文件长度无效或超过 256 MB')
+        if size is None or size < 0:
+            return json_err('上传文件长度无效')
+        # Read the body as a stream. The transfer checks the exact byte count
+        # before committing the remote staging file.
         real_path, was_renamed = await session.upload(
             path, request.content, cancel_ev=job['cancel'], size=size, progress=progress)
     except asyncio.CancelledError:
@@ -2946,9 +2955,9 @@ def build_app() -> web.Application:
     global _update_runtime, _shutdown_controller
     app = web.Application(middlewares=[_no_store_page, _preview_update_guard] if UI_PREVIEW else [_no_store_page])
     import wake_tool
-    wake_tool.install(app, get_session, _pick_wake_zip)
+    wake_tool.install(app, _tool_session, _pick_wake_zip)
     remote_decoder.install(app)
-    background_tasks.install(app, get_session)
+    background_tasks.install(app, _tool_session)
     _update_runtime = UpdateRuntime(manager, _app_data_dir(), SETTINGS,
                                     _pe_file_version, _flush_for_update, _exit_for_update)
     _update_runtime.install(app)

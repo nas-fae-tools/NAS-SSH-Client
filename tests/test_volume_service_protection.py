@@ -175,7 +175,7 @@ class ProtectedServicesTests(unittest.IsolatedAsyncioTestCase):
         from aiohttp import web
         tree = ast.parse((ROOT / 'source/main.py').read_text('utf-8-sig'))
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-                 and n.name in ('json_err', 'json_tool', 'api_volume_service')]
+                 and n.name in ('_tool_session', 'json_err', 'json_tool', 'api_volume_service')]
         s = session('ctl_serv.service')
         ns = {'web': web, 'get_session': lambda sid: s}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), '<tool-api>', 'exec'), ns)
