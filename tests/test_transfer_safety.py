@@ -33,7 +33,7 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
     async def test_upload_ticket_ownership_progress_and_expiry(self):
         source = Path(__file__).resolve().parents[1] / 'source' / 'main.py'
         tree = ast.parse(source.read_text('utf-8-sig'))
-        names = {'_file_session', '_upload_job', 'json_ok', 'json_err', 'api_files_download_to'}
+        names = {'_tool_session', '_file_session', '_upload_job', 'json_ok', 'json_err', 'api_files_download_to'}
         nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                  and (n.name in names or n.name.startswith('api_files_upload'))]
         self.s.status = 'connected'
@@ -65,6 +65,18 @@ class TransferTests(unittest.IsolatedAsyncioTestCase):
             return path, False
         self.s.upload = upload
         self.assertEqual((await env['api_files_upload'](req)).status,200)
+        self.assertFalse(env['UPLOADS'])
+
+        self.s.light_mode = True
+        with self.assertRaises(web.HTTPForbidden):
+            await env['api_files_upload_begin'](req)
+        self.s.light_mode = False
+        await begin()
+        req.content_length = 257 * 1024 * 1024
+        self.s.upload = AsyncMock(return_value=('/file', False))
+        self.assertEqual((await env['api_files_upload'](req)).status, 200)
+        self.assertIs(self.s.upload.await_args.args[1], req.content)
+        self.assertEqual(self.s.upload.await_args.kwargs['size'], req.content_length)
         self.assertFalse(env['UPLOADS'])
 
         req.query['direction'] = 'download'

@@ -11,7 +11,7 @@
   const info = () => window.__toolSessionInfo?.(window.__currentSid) || {};
   function currentBinding() {
     const live=window.__toolSessionInfo?.(sid)||{};
-    return binding&&window.__currentSid===sid&&live.status==='connected'&&
+    return binding&&window.__currentSid===sid&&live.status==='connected'&&!live.lightMode&&
       live.toolToken===binding.token&&live.host===binding.host&&String(live.port)===binding.port&&live.username===binding.username;
   }
   function invalidateView() {
@@ -256,7 +256,7 @@
     tab='jobs'; $('#bt-filter').value=''; $('#bt-editor').open=false;
     snapshot=null;setBusy(false);clearConfirmation();$('#bt-stop-confirm').hidden=true;loadDraft();
     $('#bt-device').textContent=info().name?`${info().name} · ${info().username}@${info().host}:${info().port}`:'未选择会话';
-    render();if(open()&&currentBinding())refresh();else message('SSH 未连接，请连接后刷新',true);
+    render();if(open()&&currentBinding())refresh();else message(live.lightMode?'轻量连接仅提供终端':'SSH 未连接，请连接后刷新',true);
   }
   function close(){saveDraft();abort();clearConfirmation();modal.classList.remove('show');}
   function create() {

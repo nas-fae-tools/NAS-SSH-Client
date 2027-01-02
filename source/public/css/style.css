@@ -37,14 +37,15 @@ body.resizing .layout {
   overflow: hidden;
 }
 
-/* 窗口边缘专属 8px 热区。滚动条内缩到热区以内，互不抢占。 */
+/* 窗口边缘专属热区。顶部留出更多标题栏拖动空间。 */
 .window-resize-edge { position: fixed; z-index: 2147483600; touch-action: none; user-select: none; }
-.window-resize-edge.edge-e { right: 0; top: 8px; bottom: 8px; width: 8px; }
-.window-resize-edge.edge-w { left: 0; top: 8px; bottom: 8px; width: 8px; }
-.window-resize-edge.edge-n { top: 0; left: 8px; right: 8px; height: 8px; }
+body.window-maximized .window-resize-edge { display: none; }
+.window-resize-edge.edge-e { right: 0; top: 5px; bottom: 8px; width: 8px; }
+.window-resize-edge.edge-w { left: 0; top: 5px; bottom: 8px; width: 8px; }
+.window-resize-edge.edge-n { top: 0; left: 8px; right: 8px; height: 5px; }
 .window-resize-edge.edge-s { bottom: 0; left: 8px; right: 8px; height: 8px; }
-.window-resize-edge.edge-ne { top: 0; right: 0; width: 8px; height: 8px; }
-.window-resize-edge.edge-nw { top: 0; left: 0; width: 8px; height: 8px; }
+.window-resize-edge.edge-ne { top: 0; right: 0; width: 8px; height: 5px; }
+.window-resize-edge.edge-nw { top: 0; left: 0; width: 8px; height: 5px; }
 .window-resize-edge.edge-se { bottom: 0; right: 0; width: 8px; height: 8px; }
 .window-resize-edge.edge-sw { bottom: 0; left: 0; width: 8px; height: 8px; }
 body.saved-reordering, body.saved-reordering * { cursor: grabbing !important; user-select: none !important; }

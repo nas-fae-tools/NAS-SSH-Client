@@ -13,6 +13,7 @@ const DeviceInfo = (() => {
   const lastGoodTime = Object.create(null); // sid -> 最后一次正常内容的时间戳（提示条展示用）
   const failCount = Object.create(null);    // sid -> 连续刷新失败次数（≥2 判定断连，防瞬时卡顿误报）
   const box = document.getElementById("device-info");
+  const refreshButton = document.getElementById('device-refresh');
   const AUTO_REFRESH_INTERVAL = 10000; // 每 10 秒自动刷新
 
   const MCU_V15_UPGRADE_COMMAND = "cd /root/ && wget -c https\\://gitee.com/wqt-nas/nas-fae-tools/raw/dd329b3cef8f89a0e7e90efb609aeeae30ca0f69/MCU_FW_VERSION_15.zip && unzip MCU_FW_VERSION_15.zip && cd MCU_upgrade_tool/ && sh mcu_upgrade.sh";
@@ -385,7 +386,7 @@ const DeviceInfo = (() => {
     const requestSid = sid, generation = refreshGeneration;
     const owner = meta(sid), token = owner?.toolToken || '';
     const current = () => sid === requestSid && generation === refreshGeneration &&
-      owner === meta(requestSid) && token === (owner?.toolToken || '') && !owner?.stopRequested &&
+      owner === meta(requestSid) && token === (owner?.toolToken || '') && !owner?.stopRequested && !owner?.lightMode &&
       !panel.hidden && !document.hidden;
     const controller = new AbortController();
     const request = { sid: requestSid, controller };
@@ -441,6 +442,7 @@ const DeviceInfo = (() => {
   function applySnapshot(d) {
     if (!usable(d)) return false;
     if (d.lightMode) {
+      cancelRefresh();
       clearCache(sid);
       hideBanner();
       box.innerHTML = '<div class="device-empty">轻量连接仅提供终端，不采集设备信息。</div>';
@@ -471,11 +473,12 @@ const DeviceInfo = (() => {
       restoreScroll = true;
     }
     if (status !== undefined || changed) sessionStatus = status;
+    refreshButton.disabled = !!(sid && meta(sid)?.lightMode);
     if (!sid) {
       box.innerHTML = '<div class="device-empty">请先在左侧选择一个已连接的会话。</div>';
       return;
     }
-    if (meta(sid)?.lightMode) { applySnapshot({lightMode:true}); return; }
+    if (refreshButton.disabled) { applySnapshot({lightMode:true}); return; }
     if (changed) {
       if (lastGoodData[sid]) {
         render(lastGoodData[sid]);
@@ -494,6 +497,10 @@ const DeviceInfo = (() => {
     if (!sid || sid !== ownerSid) return;
     const wasOffline = disconnected();
     sessionStatus = status;
+    if (meta(sid)?.lightMode) {
+      applySnapshot({lightMode:true});
+      return;
+    }
     if (wasOffline && !disconnected() && sid && !lastGoodData[sid]) {
       box.innerHTML = '<div class="device-empty">正在读取设备信息…</div>';
     }
@@ -519,7 +526,7 @@ const DeviceInfo = (() => {
     if (!refreshTimer) startAutoRefresh();
   }
 
-  document.getElementById("device-refresh").addEventListener("click", refresh);
+  refreshButton.addEventListener('click', refresh);
 
   // 页面可见性变化时暂停/恢复刷新，避免后台无意义请求
   document.addEventListener("visibilitychange", () => {
